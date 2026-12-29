@@ -1,4 +1,5 @@
 import * as v from 'valibot'
+import { sha256Hex } from '@/core'
 import { DEFAULT_RUN_BUDGET } from './application/runBudget'
 
 export const AGENT_DEFINITION_SCHEMA = 'islemind.agent-definition' as const
@@ -74,6 +75,11 @@ export function encodeAgentDefinition(definition: AgentDefinition): string {
   const json = JSON.stringify(parseAgentDefinition(definition))
   assertDefinitionSize(json)
   return json
+}
+
+/** Pin the strict, compact encoding without persisting a second copy of the instructions. */
+export function agentDefinitionDigest(definition: AgentDefinition): string {
+  return sha256Hex(encodeAgentDefinition(definition))
 }
 
 /** Bounded data-only backup. Strict definition parsing excludes execution/approval state. */

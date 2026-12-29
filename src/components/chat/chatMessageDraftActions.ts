@@ -15,12 +15,12 @@ import {
   toggleSelectedMessageIds,
 } from './messageSelectionFormatting'
 import { buildChatMessageEditPlan } from './chatMessageEditState'
+import type { ApplyWorkspaceDraft } from './useChatWorkspaceDraftSession'
 
 type ChatMessageDraftDialog = {
   toast: (options: { title: string; tone: 'mint' }) => void
 }
 
-type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
 type SetActiveActionMessageId = (value: string | null) => void
 type SetMultiSelectActive = (value: boolean) => void
 type SetSelectedMessageIds = (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
@@ -28,12 +28,12 @@ type SetSelectedMessageIds = (value: Set<string> | ((current: Set<string>) => Se
 interface MessageSelectionDraft {
   content: string
   attachments?: Attachment[]
-  toastKey: string
+  action: 'quote' | 'edit'
 }
 
 interface MessageDraftActionState {
   dialog: ChatMessageDraftDialog
-  onApplyStarter: ApplyStarterDraft
+  onApplyStarter: ApplyWorkspaceDraft
   setActiveActionMessageId: SetActiveActionMessageId
   setMultiSelectActive: SetMultiSelectActive
   setSelectedMessageIds: SetSelectedMessageIds
@@ -51,11 +51,13 @@ export function applyChatMessageDraft({
 }: MessageDraftActionState & {
   draft: MessageSelectionDraft
 }) {
-  onApplyStarter(draft.content, draft.attachments, false)
+  // Only an explicit, confirmed history edit may replace a draft.
+  if (draft.action === 'quote') onApplyStarter(draft.content, undefined, true, t('messageBubble.quoteInserted'))
+  else onApplyStarter(draft.content, draft.attachments, false)
   setActiveActionMessageId(null)
   setMultiSelectActive(false)
   setSelectedMessageIds(new Set())
-  dialog.toast({ title: t(draft.toastKey), tone: 'mint' })
+  if (draft.action === 'edit') dialog.toast({ title: t('messageBubble.editInserted'), tone: 'mint' })
 }
 
 export function quoteChatMessageDraft({
@@ -68,7 +70,7 @@ export function quoteChatMessageDraft({
     ...state,
     draft: {
       content: buildQuotedMessageDraft(message, state.t),
-      toastKey: 'messageBubble.quoteInserted',
+      action: 'quote',
     },
   })
 }
@@ -132,7 +134,7 @@ export function editUserChatMessageDraft({
       ...state,
       draft: {
         ...plan.draft,
-        toastKey: 'messageBubble.editInserted',
+        action: 'edit',
       },
     })
     onTrimSettled?.(plan.messageId)

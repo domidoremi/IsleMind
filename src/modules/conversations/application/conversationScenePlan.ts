@@ -31,6 +31,22 @@ export function conversationScenePlanRevision(conversation: Conversation): strin
     ? normalizeConversationGenerationPreferences(conversation) : conversation[key] ?? null)])
 }
 
+export type ConversationResourceSummary = Pick<Conversation, 'id' | 'resourceScopeOverride' | 'enabledTools' | 'knowledgeSources'>
+
+/** A prepared operation session depends on the selected sets, not list order, title or transcript changes. */
+export function conversationResourceScopeRevision(source: ConversationResourceSummary): string {
+  const scope = normalizeConversationResourceScope(source.resourceScopeOverride)
+  if (source.resourceScopeOverride !== undefined && !scope) throw new Error(CONVERSATION_SCENE_PLAN_INVALID)
+  function references(values?: string[]) {
+    if (values === undefined) return []
+    if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) throw new Error(CONVERSATION_SCENE_PLAN_INVALID)
+    return [...new Set(values)].sort()
+  }
+  // Legacy knowledge lists also narrow Agent access. Formal tool selections require an explicit marker.
+  return JSON.stringify([source.id, scope?.tools, scope?.tools === 'selected' ? references(source.enabledTools) : null,
+    scope?.knowledge, scope?.knowledge === 'none' ? null : references(source.knowledgeSources)])
+}
+
 /** Later explicit edits update an existing restriction; old conversations keep legacy semantics. */
 export function applyConversationResourceSelectionUpdates(conversation: Conversation, updates: Partial<Conversation>): Partial<Conversation> {
   if (!conversation.resourceScopeOverride || Object.hasOwn(updates, 'resourceScopeOverride')) return updates

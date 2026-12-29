@@ -2012,7 +2012,7 @@
           "1.4.0"
         ],
         "currentVersions": [
-          "1.4.4"
+          "1.5.0"
         ],
         "status": "withdrawn-upstream",
         "owner": "dependency-security-maintainer",
@@ -2033,7 +2033,7 @@
         "advisoryUrl": "https://github.com/advisories/GHSA-86w9-cpqp-85rv",
         "reviewedAt": "2026-12-04T00:00:00+09:00",
         "nextReview": "2026-12-11T00:00:00+09:00",
-        "limitations": "GitHub withdrew this advisory on 2026-12-01. Separately detected node-forge advisories were addressed by upgrading to 1.4.4; withdrawal of this identity is not an absence-of-other-vulnerabilities claim.",
+        "limitations": "GitHub withdrew this advisory on 2026-12-01. The 2026-12-29 partial review advances node-forge from 1.4.4 to 1.5.0; seven separately reported registry advisories no longer match the installed version. Withdrawal of this identity is not an absence-of-other-vulnerabilities claim, and its original review deadline is not extended.",
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
         "withdrawnAt": "2026-12-01T17:52:43Z"
       },
@@ -2677,6 +2677,83 @@
         "registryMatchedVersions": 4,
         "nextReview": "2026-12-11T00:00:00+09:00",
         "providerApiSourcesRevalidated": false
+      },
+      {
+        "id": "partial-compatible-upgrades-2026-12-29",
+        "reviewedAt": "2026-12-29T14:29:51.920Z",
+        "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release.",
+        "reviewer": "Codex code-and-dependency review; role owners are not a claimed human approval",
+        "compatibleUpgrades": [
+          {
+            "package": "node-forge",
+            "previousVersions": [
+              "1.4.4"
+            ],
+            "currentVersions": [
+              "1.5.0"
+            ],
+            "lockedConsumers": [
+              "@expo/cli@57.0.27",
+              "@expo/code-signing-certificates@0.0.6"
+            ],
+            "registryAdvisoriesNoLongerMatched": [
+              "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+              "https://github.com/advisories/GHSA-4f24-j528-49r3",
+              "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+              "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+              "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+              "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+              "https://github.com/advisories/GHSA-cr65-7wx4-q5vw"
+            ]
+          },
+          {
+            "package": "semver",
+            "previousVersions": [
+              "6.3.1",
+              "7.8.5"
+            ],
+            "currentVersions": [
+              "6.3.2",
+              "7.8.6"
+            ],
+            "lockedConsumers": [
+              "@babel/core@7.29.7",
+              "@babel/eslint-parser@7.29.9",
+              "@babel/helper-compilation-targets@7.29.7",
+              "@babel/helper-create-class-features-plugin@7.29.7",
+              "@babel/helper-create-regexp-features-plugin@7.29.7",
+              "@babel/plugin-transform-runtime@7.29.7",
+              "@expo/cli@57.0.27",
+              "@expo/config-plugins@57.0.9",
+              "@expo/config@57.0.9",
+              "@expo/fingerprint@0.20.13",
+              "@expo/image-utils@0.11.5",
+              "@expo/prebuild-config@57.0.16",
+              "@react-native/community-cli-plugin@0.86.3",
+              "@typescript-eslint/typescript-estree@8.70.0",
+              "babel-plugin-polyfill-corejs2@0.4.17",
+              "eslint-plugin-react@7.37.5",
+              "istanbul-lib-instrument@5.2.1",
+              "istanbul-lib-instrument@6.0.3",
+              "jest-snapshot@29.7.0",
+              "make-dir@4.0.0",
+              "node-exports-info@1.6.2",
+              "npm-package-arg@11.0.3",
+              "react-native-reanimated@4.5.1",
+              "react-native-worklets@0.10.1",
+              "react-native@0.86.3"
+            ],
+            "registryAdvisoriesNoLongerMatched": [
+              "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+              "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+            ]
+          }
+        ],
+        "registryMatchedAdvisories": 14,
+        "registryMatchedVersions": 14,
+        "decision": "needs-review",
+        "providerApiSourcesRevalidated": false,
+        "limitations": "Four existing exceptions and the wider maintenance review are overdue. Ten newly matched advisory identities remain unresolved. No major parser or Expo/Jest parent migration is adopted in this partial change."
       }
     ],
     "withdrawnAdvisories": [
@@ -2690,17 +2767,29 @@
     "reviewedAt": "2026-12-04T00:00:00+09:00",
     "nextReview": "2026-12-11T00:00:00+09:00",
     "currentRegistryReview": {
-      "checkedAt": "2026-12-07T06:41:36.503Z",
-      "method": "npm public bulk API; exact locked names and versions only; no credentials, dependency installation or lifecycle scripts",
-      "lockSha256": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
-      "lockedPackages": 984,
-      "lockedVersions": 1084,
+      "checkedAt": "2026-12-29T14:29:51.920Z",
+      "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
+      "lockSha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+      "lockedPackages": 985,
+      "lockedVersions": 1085,
       "decision": "needs-review",
-      "registryMatchedAdvisories": 5,
-      "registryMatchedVersions": 6,
+      "registryMatchedAdvisories": 14,
+      "registryMatchedVersions": 14,
       "issues": [
-        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@13.0.7",
-        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@7.2.3"
+        "Expired, overdue, or invalid review dates: GHSA-mrhx-c7xc-m3w5:zod",
+        "Expired, overdue, or invalid review dates: GHSA-g3hv-75wg-m249:minimatch",
+        "Expired, overdue, or invalid review dates: GHSA-qxr8-q827-836c:glob",
+        "Expired, overdue, or invalid review dates: GHSA-c859-jr93-m5j4:minimatch",
+        "Unreviewed advisory/version/severity: GHSA-4x64-245j-54h4:css-what@6.2.2",
+        "Unreviewed advisory/version/severity: GHSA-2xp8-p559-r942:css-what@6.2.2",
+        "Unreviewed advisory/version/severity: GHSA-9j36-46c5-8qff:css-what@6.2.2",
+        "Unreviewed advisory/version/severity: GHSA-42h4-gpjh-8xhf:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-qx47-vpjg-465w:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-f3vc-4w2g-4762:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-5pwf-qwq7-cwxj:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-pvqx-4ghw-x6gp:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-67qx-9g9r-35qr:domutils@3.2.2",
+        "Unreviewed advisory/version/severity: GHSA-wp8c-jm64-5g84:parse5@7.3.0"
       ]
     },
     "unresolvedAdvisories": [
@@ -2718,6 +2807,146 @@
         "nextReview": "2026-12-11T00:00:00+09:00",
         "findings": "Fresh SDK57 parent-supported resolution changes 30 package entries including glob 14.0.8/minimatch 11.0.10 and xcode 4.0.0. The candidate is not adopted: all four glob public/raw CJS/ESM entrypoints leak numeric files for {0..99} and {0..999} ignores in both sync and async walks, while {0..98} passes. Locked 13.0.7 and legacy 7.2.3 pass the same permanent file regressions. Selected candidate Expo iOS/Metro relative exclusions, literal/root-anchored ignores, cancellation and paused streams pass; these do not qualify the full candidate graph or resolve the current glob advisory.",
         "nextAction": "Re-evaluate a parent-supported candidate after numeric-range Ignore reparsing is fixed and the permanent file, legacy callback, cancellation and stream regressions pass; separately retain the absolute-ignore advisory review. Keep root versions and existing four exception deadlines unchanged."
+      },
+      {
+        "id": "GHSA-4x64-245j-54h4",
+        "package": "css-what",
+        "versions": [
+          "6.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-4x64-245j-54h4",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
+      },
+      {
+        "id": "GHSA-2xp8-p559-r942",
+        "package": "css-what",
+        "versions": [
+          "6.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-2xp8-p559-r942",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
+      },
+      {
+        "id": "GHSA-9j36-46c5-8qff",
+        "package": "css-what",
+        "versions": [
+          "6.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-9j36-46c5-8qff",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
+      },
+      {
+        "id": "GHSA-42h4-gpjh-8xhf",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "high",
+        "advisoryUrl": "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-qx47-vpjg-465w",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-qx47-vpjg-465w",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-f3vc-4w2g-4762",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-f3vc-4w2g-4762",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-5pwf-qwq7-cwxj",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-5pwf-qwq7-cwxj",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-pvqx-4ghw-x6gp",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-pvqx-4ghw-x6gp",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-67qx-9g9r-35qr",
+        "package": "domutils",
+        "versions": [
+          "3.2.2"
+        ],
+        "severity": "high",
+        "advisoryUrl": "https://github.com/advisories/GHSA-67qx-9g9r-35qr",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
+      },
+      {
+        "id": "GHSA-wp8c-jm64-5g84",
+        "package": "parse5",
+        "versions": [
+          "7.3.0"
+        ],
+        "severity": "high",
+        "advisoryUrl": "https://github.com/advisories/GHSA-wp8c-jm64-5g84",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "detectedAt": "2026-12-29T14:29:51.920Z",
+        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
+        "nextAction": "Review a supported Jest/jsdom parent migration before selecting parse5 8.1.1 or newer; do not force an ESM major override into jsdom 20."
       }
     ]
   },

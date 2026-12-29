@@ -222,8 +222,10 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     replaceDraft({ form: agentDefinitionToForm(definition), mode, dirty: mode === 'new' })
   }
   const update = (key: TextField, value: string) => {
+    // Selectors also emit the current option. Only a real switch invalidates the reviewed binding.
+    if ((key === 'providerId' || key === 'modelId') && draftRevision.current.form?.[key] === value) return
     changeForm((current) => {
-      const providerChanged = key === 'providerId' && value !== current.providerId
+      const providerChanged = key === 'providerId'
       const nextProvider = providerChanged ? providers.find(provider => provider.id === value) : undefined
       const selectableModels = nextProvider ? getProviderSelectableModels(nextProvider) : []
       return { ...current, [key]: value,

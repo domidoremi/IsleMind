@@ -1,7 +1,8 @@
 import type { MemoryCandidateMessage } from '../domain/memoryCandidatePolicy'
 import {
-  extractDeterministicStructuredMemoryCandidates,
+  collectDeterministicStructuredMemoryCandidates,
   isUsefulMemoryCandidate,
+  MEMORY_CANDIDATE_BATCH_SIZE,
   normalizeMemoryCandidateText,
   parseMemoryCandidateFact,
 } from '../domain/memoryCandidatePolicy'
@@ -49,11 +50,11 @@ export function createMemoryExtractionUseCase(
         const messageId = message.role === 'user' ? message.id?.trim() : undefined
         return messageId ? [messageId] : []
       })
-      const deterministicItems = extractDeterministicStructuredMemoryCandidates(input.messages)
+      const deterministicItems = collectDeterministicStructuredMemoryCandidates(input.messages)
       let modelItems: string[] = []
       if (input.modelExtraction) {
         try {
-          modelItems = parseMemoryExtractionItems(await input.modelExtraction.generate(recent, input.signal))
+          modelItems = collectMemoryExtractionItems(await input.modelExtraction.generate(recent, input.signal))
         } catch (error) {
           if (isMemoryExtractionCancellation(error, input.signal)) throw toMemoryExtractionAbortError(error)
           try {
@@ -95,6 +96,10 @@ export function createMemoryExtractionUseCase(
 }
 
 export function parseMemoryExtractionItems(raw: string): string[] {
+  return collectMemoryExtractionItems(raw).slice(0, MEMORY_CANDIDATE_BATCH_SIZE)
+}
+
+function collectMemoryExtractionItems(raw: string): string[] {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
   const jsonCandidates = [
     cleaned,
@@ -118,7 +123,6 @@ export function parseMemoryExtractionItems(raw: string): string[] {
           .filter((item): item is string => typeof item === 'string')
           .map(normalizeMemoryCandidateText)
           .filter(isUsefulMemoryCandidate)
-          .slice(0, 5)
       }
     } catch {}
   }
@@ -128,7 +132,6 @@ export function parseMemoryExtractionItems(raw: string): string[] {
     .map((line) => line.replace(/^[-*\d.\s]+/, '').trim())
     .map(normalizeMemoryCandidateText)
     .filter(isUsefulMemoryCandidate)
-    .slice(0, 5)
 }
 
 function throwIfMemoryExtractionAborted(signal: AbortSignal | undefined): void {

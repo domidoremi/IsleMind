@@ -155,7 +155,7 @@ export function McpSettingsContent() {
   async function reloadConfiguration() {
     const editingId = liveDraft.current.editingServer?.id
     if (!isCurrentDraftVisit() || operationLock.current || saveLock.current) return
-    await requestCloseDraft(() => {
+    const reload = () => {
       const signal = lifetime.current?.signal
       if (signal?.aborted || operationLock.current || saveLock.current) return
       operationLock.current = true
@@ -174,7 +174,9 @@ export function McpSettingsContent() {
         } catch { if (!signal?.aborted) setLoadFailed(true) }
         finally { operationLock.current = false; if (!signal?.aborted) setPendingServerId(null) }
       })()
-    })
+    }
+    if (activeTask === 'mcp-presets' && !readDirty()) reload()
+    else await requestCloseDraft(reload)
   }
 
   async function addServer() {
@@ -238,7 +240,7 @@ export function McpSettingsContent() {
 
   async function installPreset(preset: McpRemotePreset) {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || operationLock.current || saveLock.current || installedPresetIds.has(preset.id)) return
+    if (!isCurrentDraftVisit() || signal?.aborted || operationLock.current || saveLock.current || installedPresetIds.has(preset.id)) return
     operationLock.current = true
     readGeneration.current += 1
     setInstallingPresetId(preset.id)
@@ -259,7 +261,7 @@ export function McpSettingsContent() {
         approvedToolNames: [],
         createdAt: now,
         updatedAt: now,
-      }, { expectedServer: null, signal })
+      }, { expectedServer: null, installPreset: true, signal })
       if (signal?.aborted) return
       // Installing records configuration only. Connection is a separate explicit action.
       setServers(current => [...current.filter(item => item.id !== server.id), server])
@@ -443,6 +445,7 @@ export function McpSettingsContent() {
                     {remotePresets.map((preset) => {
                       const installed = installedPresetIds.has(preset.id)
                       const installing = installingPresetId === preset.id
+                      const action = t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')
                       return (
                         <SettingsCapabilityCard
                           key={preset.id}
@@ -451,7 +454,8 @@ export function McpSettingsContent() {
                           metadata={<IsleChip active={installed}>{t(installed ? 'mcp.presetInstalledState' : 'mcp.presetAvailable')}</IsleChip>}
                           children={
                             <IsleButton
-                              label={t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')}
+                              label={action}
+                              accessibilityLabel={`${action} · ${preset.name}`}
                               compact
                               disabled={installed || saving || pendingServerId !== null || installingPresetId !== null}
                               icon={foreground => <AppIcon name={installed ? 'check' : 'add'} color={foreground} size={14} />}

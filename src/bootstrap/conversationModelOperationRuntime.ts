@@ -22,6 +22,7 @@ import {
   parseModelOperationProposal,
   stableIdentityHash,
   stableIdentityDigest,
+  stableIdentityString,
   validateToolInputSchema,
   createModelOperationCatalogSnapshot,
   formatTaggedModelOperationPrompt,
@@ -150,6 +151,14 @@ export async function createConversationModelOperationSession(
   const scope = input.agentScope
   if (scope) assertAgentModelBinding(input.provider, scope)
   if (scope && (scope.modelBinding.providerId !== input.provider.id || scope.modelBinding.modelId !== input.conversation.model)) throw new Error('Agent model binding does not match its operation session')
+  const { knowledgeSources, resourceScopeOverride } = input.conversation
+  function allowsKnowledge(id: string) {
+    if (resourceScopeOverride?.knowledge === 'none') return false
+    if (scope) return scope.knowledgeIds.includes(id)
+    // Only an unmarked legacy conversation treats an empty list as unrestricted.
+    if (!knowledgeSources?.length) return resourceScopeOverride?.knowledge !== 'selected'
+    return Array.isArray(knowledgeSources) && knowledgeSources.includes(id)
+  }
   const createdSnapshot = created.catalog.snapshot
   const selectedOperationIds = input.conversation.resourceScopeOverride?.tools === 'selected'
     ? new Set((input.conversation.enabledTools ?? []).flatMap(reference => {
@@ -278,7 +287,26 @@ export async function createConversationModelOperationSession(
       },
     })),
   })
+  function declaredCatalog(declared: ReadonlySet<string>) {
+    return createFrozenModelOperationCatalog({
+      revision: frozenCatalog.revision,
+      entries: frozenCatalog.entries.map(entry => ({ ...entry, available: entry.available && declared.has(entry.operationId) })),
+    })
+  }
   function turnCatalog(request: ChatRequest) {
+    // A resumed Agent may have a broader session than the original read-only
+    // run. Keep only unchanged direct declarations, ignoring Harness-only tools.
+    if (scope && !requestUsesDiscovery(request)) {
+      const definitions = request.toolDefinitions ?? []
+      const declared = new Set<string>()
+      if (new Set(definitions.map(tool => tool.operationId)).size === definitions.length) {
+        for (const tool of definitions) {
+          const expected = definitionById.get(tool.operationId)
+          if (expected && stableIdentityString(expected) === stableIdentityString(tool)) declared.add(tool.operationId)
+        }
+      }
+      return declaredCatalog(declared)
+    }
     if (requestMatchesFullDeclarations(request) || !usesDiscovery && !requestUsesDiscovery(request)) return createFrozenModelOperationCatalog({
       revision: frozenCatalog.revision,
       entries: frozenCatalog.entries.filter(entry => entry.operationId !== MODEL_OPERATION_DISCOVERY_ID),
@@ -287,11 +315,7 @@ export async function createConversationModelOperationSession(
     // the exact frozen definitions and revision. It cannot supply a new schema.
     const publication = requestPublication(request)
     const valid = publication !== undefined && request.systemPrompt?.endsWith(declarationPlan(request).prompt)
-    const declared = new Set(valid ? [MODEL_OPERATION_DISCOVERY_ID, ...publication] : [])
-    return createFrozenModelOperationCatalog({
-      revision: frozenCatalog.revision,
-      entries: frozenCatalog.entries.map(entry => ({ ...entry, available: entry.available && declared.has(entry.operationId) })),
-    })
+    return declaredCatalog(new Set(valid ? [MODEL_OPERATION_DISCOVERY_ID, ...publication] : []))
   }
   const limits = snapshotPlainData(resolveWorkflowRunLimitsFromSettings(input.settings))
   const permissionCeiling = resolvePermissionCeiling(limits)
@@ -412,7 +436,8 @@ export async function createConversationModelOperationSession(
         permissionCeiling,
         confirmationStatus,
       }
-      const ragRuntime = await dependencies.createRagRuntime(input)
+      // Discovery may already be over when a turn starts or a confirmation resumes.
+      const ragRuntime = await dependencies.createRagRuntime({ ...input, signal: dispatchInput.signal })
       if (dispatchInput.signal.aborted) throw new DOMException('Operation cancelled.', 'AbortError')
       const taskInput = {
         stepId: attested.value.idempotencyKey,
@@ -486,9 +511,7 @@ export async function createConversationModelOperationSession(
       })
     },
     async forAgent(definition, options) {
-      const parentKnowledge = scope?.knowledgeIds ?? input.conversation.knowledgeSources
-      const knowledgeIds = definition.knowledgeIds.filter((id) =>
-        scope ? scope.knowledgeIds.includes(id) : !parentKnowledge?.length || parentKnowledge.includes(id))
+      const knowledgeIds = definition.knowledgeIds.filter(allowsKnowledge)
       const narrowed = { ...definition, knowledgeIds }
       return createConversationModelOperationSession({ ...input, agentScope: narrowed,
         independentReadOnly: input.independentReadOnly || options?.independentReadOnly,
@@ -673,9 +696,7 @@ export async function createConversationModelOperationSession(
   }
   independentSessionBindings.set(session, async (definition, parent) => {
     if (parent.conversationId !== input.conversation.id) return undefined
-    const candidateKnowledge = scope?.knowledgeIds ?? input.conversation.knowledgeSources
-    const knowledgeIds = definition.knowledgeIds.filter((id) => parent.knowledgeIds.includes(id)
-      && (scope ? scope.knowledgeIds.includes(id) : !candidateKnowledge?.length || candidateKnowledge.includes(id)))
+    const knowledgeIds = definition.knowledgeIds.filter((id) => parent.knowledgeIds.includes(id) && allowsKnowledge(id))
     const shared = createModelOperationCatalogSnapshot(snapshot.operations.filter((operation) =>
       parent.operationIdentities.get(operation.id) === operationIdentities.get(operation.id)))
     if (!shared.ok) throw new Error(shared.message)
@@ -1047,6 +1068,7 @@ function boundedObservationOutput(observation: {
 
 async function createModelOperationConversationRagRuntime(input: ConversationModelOperationRuntimeInput) {
   const [{ createConversationRagRuntime: createKnowledgeConversationRagRuntime, buildKnowledgeScope, buildExactKnowledgeScope, resolveKnowledgeScopeReferences }, {
+    filterCurrentKnowledgeFtsSources,
     searchKnowledgeWithFallback,
   }, { knowledgeRepository }] = await Promise.all([
     import('@/modules/knowledge'),
@@ -1066,6 +1088,7 @@ async function createModelOperationConversationRagRuntime(input: ConversationMod
     conversationTitle: input.conversation.title,
     systemPrompt: input.conversation.systemPrompt,
     memorySources: [],
+    filterCurrentKnowledge: filterCurrentKnowledgeFtsSources,
     retrieveKnowledge: (query, limit, options) => {
       if (options?.signal?.aborted || !input.settings.knowledgeEnabled || input.settings.ragMode === 'off' || selectedKnowledge?.length === 0) {
         return Promise.resolve([])

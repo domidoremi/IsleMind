@@ -1,4 +1,4 @@
-import { useRef, type Dispatch } from 'react'
+import { useRef, useState, type Dispatch } from 'react'
 import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -7,11 +7,12 @@ import { IsleButton, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { DocumentDraft, DocumentRevisionPort, DocumentRevisionSource, SavedDocument } from '@/modules/documents'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { DocumentRevisionComparison } from './DocumentRevisionComparison'
 import { DocumentRevisionPanel, type DocumentRevisionBase } from './DocumentRevisionPanel'
 import { DocumentSourceContext } from './DocumentSourceContext'
 import type { DocumentEditorViewAction, DocumentEditorViewState } from './documentEditorViewState'
 
-export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, onAccept, onDelete, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
+export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, onAccept, onDelete, onRestoreReview, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
   draft: DocumentDraft
   saved: SavedDocument | null
   busy: boolean
@@ -22,6 +23,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   wide: boolean
   onAccept: (base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]) => Promise<boolean>
   onDelete: () => void
+  onRestoreReview?: () => Promise<boolean>
   onRemoveReview: () => void
   onInputFocus?: () => void
   onInputBlur?: () => void
@@ -31,6 +33,8 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const toolRefs = useRef<Record<string, View | null>>({})
+  // This workspace survives adoption of its saved ID, but unmounts on a different document.
+  const [revisionInstruction, setRevisionInstruction] = useState('')
   const originOpen = view.panel === 'sources' && view.sourceTab === 'origin'
   const reviewOpen = view.panel === 'sources' && view.sourceTab === 'review'
   const selectSource = (tab: 'origin' | 'review') => dispatch(
@@ -71,14 +75,18 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
         </IslePressable>
       </View>
       {view.panel === 'sources' ? <DocumentSourceContext key={view.sourceTab} draft={draft} tab={view.sourceTab}
-        busy={busy} onRemoveReview={onRemoveReview} /> : null}
+        busy={busy} onRestoreReview={onRestoreReview} onRemoveReview={onRemoveReview} /> : null}
       <DocumentRevisionPanel key={routeKey} draft={draft} saved={saved} port={revision} disabled={busy}
+        instruction={revisionInstruction} onInstructionChange={setRevisionInstruction}
         open={view.panel === 'revision'} embedded onAccept={onAccept}
         onInputFocus={onInputFocus} onInputBlur={onInputBlur} onInputLayout={onInputLayout} />
       <View style={view.panel === 'details' ? { gap: 16 } : styles.hidden}
         accessibilityElementsHidden={view.panel !== 'details'} importantForAccessibility={view.panel === 'details' ? 'auto' : 'no-hide-descendants'}>
         <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.retentionNotice')}</Text>
         <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.copyNotice')}</Text>
+        {view.panel === 'details' && saved ? <DocumentRevisionComparison source="saved" before={saved.body} proposed={draft.body}
+          savedAt={saved.updatedAt}
+          titles={draft.title === saved.title ? undefined : { before: saved.title, proposed: draft.title }} /> : null}
         {saved ? <View style={{ paddingTop: 12, alignItems: 'flex-start' }}>
           <IsleButton compact label={t('common.delete')} tone="danger" disabled={busy} onPress={onDelete} />
         </View> : null}

@@ -76,6 +76,11 @@ export interface McpCatalogMutationOptions extends McpCatalogOperationOptions {
   expectedServer?: McpCatalogServer | null
 }
 
+export type McpCatalogUpsertOptions = McpCatalogMutationOptions & (
+  | { installPreset?: false }
+  | { installPreset: true; expectedServer: null }
+)
+
 export class McpCatalogConflictError extends Error {
   constructor(readonly serverId: string) {
     super('mcp_catalog_conflict')
@@ -120,7 +125,7 @@ export interface McpCatalogPolicy<TServer extends McpCatalogServer> {
   listServers(options?: McpCatalogOperationOptions): Promise<TServer[]>
   saveServers(servers: readonly TServer[], options?: McpCatalogOperationOptions): Promise<void>
   clearServers(clearRecord: () => Promise<void>): Promise<void>
-  upsertServer(server: TServer, options?: McpCatalogMutationOptions): Promise<TServer>
+  upsertServer(server: TServer, options?: McpCatalogUpsertOptions): Promise<TServer>
   removeServer(serverId: string, options?: McpCatalogMutationOptions): Promise<boolean>
   refreshManifest(server: TServer, options?: McpCatalogOperationOptions): Promise<TServer>
   needsManifestRefresh(server: TServer): boolean
@@ -269,7 +274,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
 
   const upsertServer = async (
     server: TServer,
-    options: McpCatalogMutationOptions = {},
+    options: McpCatalogUpsertOptions = {},
     assertRefreshCurrent?: () => void,
   ): Promise<TServer> => {
     const signal = options.signal
@@ -277,16 +282,27 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
     // Capture portable values and consent before waiting on another mutation.
     const normalized = requireServer(server)
     const expectedServer = captureExpectedServer(options.expectedServer)
+    const installPreset = options.installPreset === true
     return mutate(async () => {
       throwIfAborted(signal)
       assertRefreshCurrent?.()
       const servers = await listServers({ signal })
-      if (expectedServer !== undefined) assertExpected(servers, normalized.id, expectedServer)
+      let next = normalized
+      if (installPreset) {
+        // An edited connection keeps its ID. Check the endpoint and allocate a free ID in the same queued write.
+        const installed = servers.find(item => item.url === normalized.url)
+        if (installed) throw new McpCatalogConflictError(installed.id)
+        const ids = new Set(servers.map(item => item.id))
+        let id = normalized.id
+        for (let suffix = 2; ids.has(id); suffix++) id = `${normalized.id}-${suffix}`
+        if (id !== normalized.id) next = requireServer({ ...normalized, id })
+      }
+      if (expectedServer !== undefined) assertExpected(servers, next.id, expectedServer)
       await persistServers([
-        normalized,
-        ...servers.filter((item) => item.id !== normalized.id && item.id !== dependencies.builtinServerId),
+        next,
+        ...servers.filter((item) => item.id !== next.id && item.id !== dependencies.builtinServerId),
       ], { signal })
-      return normalized
+      return next
     })
   }
 

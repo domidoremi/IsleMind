@@ -26,6 +26,8 @@ import {
   knowledgeColbertIndex,
   knowledgeHybridIndex,
   knowledgeRepository,
+  rebuildKnowledgeEmbeddings,
+  synchronizeKnowledgeChunkIndexes,
 } from './knowledgeRepository'
 import { loadRagDebugSnapshot, loadRagEmbeddingJobSummary } from './knowledgeRagEvaluation'
 import { loadCapabilityReferenceCatalog } from './settingsReferenceCatalog'
@@ -223,8 +225,10 @@ beforeEach(async () => {
   const tables: { name: string }[] = host.native.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
   ).all()
+  // The shared migration cache will not recreate singleton revision rows between tests.
+  const indexStates = ['knowledge_hybrid_cache_state', 'knowledge_colbert_index_state', 'knowledge_agentic_index_state']
   const roots = tables.filter(({ name }) =>
-    !name.startsWith('platform_') && !/_(?:data|idx|content|docsize|config)$/.test(name))
+    !name.startsWith('platform_') && !indexStates.includes(name) && !/_(?:data|idx|content|docsize|config)$/.test(name))
   for (const { name } of roots) await host.database.exec(`DELETE FROM "${name.replaceAll('"', '""')}"`)
   host.events.length = 0
   jest.clearAllMocks()
@@ -346,6 +350,7 @@ function selectedFile(text: string, name = 'Reviewed notes.md', mimeType = 'text
   return uri
 }
 const writes = (fragment: string) => host.events.filter(event => event.sql.includes(fragment))
+const isKnowledgeCatalogRead = (source: string) => source.endsWith('FROM knowledge_documents ORDER BY updatedAt DESC')
 async function reviewQueue(screen: ManagementScreen) {
   await fireEvent.press(screen.getByTestId('memory-review-disclosure'))
   await waitFor(() => expect(screen.getByTestId('memory-review-summary')).toBeTruthy())
@@ -374,9 +379,10 @@ function indexedChunks(documentId: string) {
     'SELECT e.chunkId,e.source,e.status FROM chunk_embeddings e JOIN knowledge_chunks c ON e.chunkId = c.id WHERE c.documentId = ? ORDER BY e.chunkId',
   ).all(documentId)
 }
-async function seedPendingQueue() {
-  const imported = await knowledgeRepository.saveMemory(memory('imported-pending', { sourceKind: 'imported', confidence: 0.45 }))
-  const modeled = await knowledgeRepository.saveMemory(memory('model-pending', { sourceKind: 'model', confidence: 0.9 }))
+async function seedPendingQueue({ competingFacts = false } = {}) {
+  const fact = (value: string) => competingFacts ? { subject: 'User', key: 'color', value } : {}
+  const imported = await knowledgeRepository.saveMemory(memory('imported-pending', { sourceKind: 'imported', confidence: 0.45, ...fact('Blue') }))
+  const modeled = await knowledgeRepository.saveMemory(memory('model-pending', { sourceKind: 'model', confidence: 0.9, ...fact('Amber') }))
   const active = await knowledgeRepository.saveMemory(memory('queue-active', { status: 'active' }))
   return { imported, modeled, active }
 }
@@ -410,6 +416,34 @@ it('skips a cancelled embedding summary and reports cancellation during a SQLite
   options.signal = new AbortController().signal
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(writes('FROM embedding_jobs')).toHaveLength(1)
+})
+
+it('commits and reloads a memory review without rewriting an unreadable knowledge document', async () => {
+  const { document, pending } = await seed()
+  host.native.prepare('UPDATE knowledge_documents SET size = -1 WHERE id = ?').run(document.id)
+  await expect(freshRepository().listDocuments()).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+  const screen = await managementScreen('memory')
+  await ready(screen, pending.content)
+  await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
+  await waitFor(() => expect(itemRow(screen, pending.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+  expect(await persistedMemory(pending.id)).toMatchObject({ status: 'active' })
+  expect(host.native.prepare('SELECT size FROM knowledge_documents WHERE id = ?').get(document.id).size).toBe(-1)
+})
+
+it('imports and reloads knowledge without dropping or repairing an unreadable memory', async () => {
+  const { document, pending } = await seed()
+  host.native.prepare('UPDATE memories SET validFrom = 100, validUntil = 100 WHERE id = ?').run(pending.id)
+  await expect(freshRepository().listMemories()).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+  const screen = await managementScreen('knowledge', 'import')
+  await ready(screen, document.title)
+  await pasteDraft(screen)
+  await importText(screen)
+  await ready(screen, 'New reviewed notes')
+  expect(await freshRepository().listDocuments()).toEqual(expect.arrayContaining([
+    document, expect.objectContaining({ title: 'New reviewed notes', status: 'ready' }),
+  ]))
+  expect(host.native.prepare('SELECT validFrom, validUntil FROM memories WHERE id = ?').get(pending.id))
+    .toEqual({ validFrom: 100, validUntil: 100 })
 })
 
 it('confirms, disables and restores a nonempty memory through the actual page and reloads its SQLite status without enabling memory', async () => {
@@ -598,6 +632,7 @@ it('waits for admitted real index work after cancellation and reads its retained
     expect(screen.getByLabelText('contextPanel.knowledgeTitle').props.value).toBe('Cancelled reviewed notes')
     expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
     expect(page(screen).getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
     expect(screen.queryByRole('button', { name: 'contextPanel.importPastedText' })).toBeNull()
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
     expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
@@ -622,6 +657,39 @@ it('imports a selected text file through the actual bounded reader and indexes w
   expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
 })
 
+it('reveals hidden pending memories before batch review and rejects only the expanded search result', async () => {
+  const pending = await knowledgeRepository.saveMemory(memory('queue-pending'))
+  const other = await knowledgeRepository.saveMemory(memory('outside-pending'))
+  for (let i = 0; i < 6; i++) {
+    await knowledgeRepository.saveMemory(memory(`queue-active-${i}`, { status: 'active', updatedAt: 200 + i }))
+  }
+  const screen = await managementScreen()
+  await ready(screen, 'Reviewed memory queue-active-5')
+  await reviewQueue(screen)
+  expect(screen.queryByText(pending.content)).toBeNull()
+  expect(screen.queryByLabelText('contextPanel.confirmPendingMemoriesTitle:2')).toBeNull()
+  await fireEvent.changeText(screen.getByTestId('memory-search'), 'queue')
+  const reject = 'contextPanel.rejectFilteredPendingMemoriesTitle:1'
+  expect(screen.queryByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1')).toBeNull()
+  expect(screen.queryByLabelText(reject)).toBeNull()
+  const show = () => screen.getByRole('button', { name: /contextPanel.pendingMemory.*contextPanel.showAllMemories:7/ })
+  await fireEvent.press(show())
+  expect(screen.getByTestId('memory-search')).toHaveProp('value', 'queue')
+  expect(screen.getByText(pending.content)).toBeVisible()
+  expect(screen.queryByText(other.content)).toBeNull()
+  expect(await persistedMemory(pending.id)).toEqual(pending)
+  expect(screen.getByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1')).toBeEnabled()
+  await fireEvent.press(screen.getByTestId('memory-list-toggle'))
+  expect(screen.queryByLabelText(reject)).toBeNull()
+  await fireEvent.press(show())
+  await fireEvent.press(screen.getByLabelText(reject))
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.rejectFilteredPendingMemories:1' }))
+  await waitFor(() => expect(screen.getByText('contextPanel.pendingMemoriesRejected:1')).toBeTruthy())
+  expect(await persistedMemory(pending.id)).toBeUndefined()
+  expect(await persistedMemory(other.id)).toEqual(other)
+  expect((await freshRepository().listMemories()).filter(item => item.status === 'active')).toHaveLength(6)
+})
+
 it('cancels then confirms the actual nonempty pending-memory batch and reloads both active records without execution grants', async () => {
   const saved = await seedPendingQueue()
   const screen = await managementScreen()
@@ -641,6 +709,34 @@ it('cancels then confirms the actual nonempty pending-memory batch and reloads b
   expect(reloaded.filter(item => item.status === 'active')).toHaveLength(3)
   expect(reloaded.every(item => !('grants' in item))).toBe(true)
   expect(await persistedMemory(saved.active.id)).toEqual(saved.active)
+})
+
+it('does not pick a winning fact or write unrelated memories when a batch contains competing facts', async () => {
+  const blue = await knowledgeRepository.saveMemory(memory('batch-blue', { subject: 'User', key: 'favorite color', value: 'Blue' }))
+  const amber = await knowledgeRepository.saveMemory(memory('batch-amber', { subject: 'ＵＳＥＲ', key: 'Favorite_Color', value: 'Amber' }))
+  const unrelated = await knowledgeRepository.saveMemory(memory('batch-independent'))
+  const screen = await managementScreen()
+  await ready(screen, blue.content)
+  await reviewQueue(screen)
+  const baseline = writes('INSERT INTO memories').length
+  await fireEvent.press(screen.getByLabelText('contextPanel.confirmPendingMemoriesTitle:3'))
+  const notice = dialogPanel(screen)
+  expect(notice.getByText('contextPanel.competingMemoriesTitle')).toBeTruthy()
+  expect(notice.getByText(blue.content, { exact: false })).toBeTruthy()
+  expect(notice.getByText(amber.content, { exact: false })).toBeTruthy()
+  expect(notice.queryByText(unrelated.content, { exact: false })).toBeNull()
+  expect(notice.queryByRole('button', { name: 'contextPanel.confirmPendingMemories:3' })).toBeNull()
+  await fireEvent.press(notice.getByRole('button', { name: 'dialog.ok' }))
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+  expect(await persistedMemory(blue.id)).toEqual(blue)
+  expect(await persistedMemory(amber.id)).toEqual(amber)
+  expect(await persistedMemory(unrelated.id)).toEqual(unrelated)
+
+  await fireEvent.press(itemRow(screen, amber.content).getByLabelText('contextPanel.confirmMemory'))
+  await waitFor(() => expect(itemRow(screen, amber.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+  expect(await persistedMemory(amber.id)).toMatchObject({ status: 'active' })
+  expect(await persistedMemory(blue.id)).toEqual(blue)
+  expect(await persistedMemory(unrelated.id)).toEqual(unrelated)
 })
 
 it('previews only the affected memory replacement in a mixed batch and writes nothing if cancelled', async () => {
@@ -737,7 +833,7 @@ it('keeps the entire rejected batch when one pending memory changes after review
 })
 
 it('confirms only the actual filtered imported memory and leaves the other pending queue unapproved', async () => {
-  const saved = await seedPendingQueue()
+  const saved = await seedPendingQueue({ competingFacts: true })
   const screen = await managementScreen('memory', 'review')
   await ready(screen, saved.imported.content)
   await fireEvent.press(screen.getByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1'))
@@ -940,6 +1036,40 @@ it('retains an actual pasted draft after canonical SQL save failure and explicit
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe('')
 })
 
+it('keeps healthy vectors and receipts when cancelling a failed document rebuild before its first write', async () => {
+  const { document } = await seed()
+  const [chunk] = await knowledgeRepository.listChunks(document.id)
+  const failed = { ...document, id: 'failed', title: 'Pending recovery', status: 'error' as const, error: 'Interrupted' }
+  await knowledgeRepository.saveDocument(failed, [{ ...chunk, id: 'failed-chunk', documentId: failed.id, summaryNodeId: undefined }])
+  // Seed a completed provider upgrade without permitting an external call in this fixture.
+  host.native.prepare("UPDATE chunk_embeddings SET source = 'provider', model = 'saved-space', embeddingJson = '[1,0]', dimension = 2 WHERE chunkId = ?").run(chunk.id)
+  host.native.prepare("UPDATE knowledge_chunks SET embeddingProvider = 'provider' WHERE id = ?").run(chunk.id)
+  host.native.prepare("INSERT INTO embedding_jobs (id, chunkId, status, source, updatedAt) VALUES ('done-job', ?, 'done', 'provider', 2)").run(chunk.id)
+  const screen = await managementScreen('knowledge')
+  await ready(screen, document.title)
+  const revision = () => host.native.prepare('SELECT revision FROM knowledge_hybrid_cache_state').get().revision
+  const before = revision()
+  const entered = deferred<void>(), release = deferred<void>()
+  host.hooks.beforeSql = async source => {
+    if (source.includes('INSERT INTO chunk_embeddings')) { entered.resolve(); await release.promise }
+  }
+  try {
+    await fireEvent.press(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild'))
+    await entered.promise
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.cancelKnowledgeRebuild' }))
+    expect(screen.getByRole('button', { name: 'contextPanel.cancellingKnowledgeRebuild' })).toBeDisabled()
+    release.resolve()
+    await waitFor(() => expect(screen.getByText('contextPanel.knowledgeRebuildCancelled')).toBeTruthy())
+    expect(screen.queryByText('contextPanel.localModel.rebuildDone')).toBeNull()
+    expect(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild')).toBeEnabled()
+    expect(await freshRepository().listDocuments()).toEqual(expect.arrayContaining([document, failed]))
+    expect(indexedChunks(document.id)).toEqual([expect.objectContaining({ chunkId: chunk.id, source: 'provider' })])
+    expect(indexedChunks(failed.id)).toHaveLength(0)
+    expect((await loadRagEmbeddingJobSummary()).jobs).toEqual([expect.objectContaining({ id: 'done-job', status: 'done' })])
+    expect(revision()).toBe(before)
+  } finally { release.resolve(); await host.idle() }
+})
+
 it.each([false, true])('recovers a saved text import in place after index failure (catalog retry: %s)', async retryCatalog => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
@@ -950,7 +1080,7 @@ it.each([false, true])('recovers a saved text import in place after index failur
   let failRead = retryCatalog
   host.hooks.beforeSql = async source => {
     if (fail && source.includes('INSERT INTO chunk_embeddings')) { fail = false; throw new Error('Local index write failed') }
-    if (!fail && failRead && source.includes('FROM memories WHERE status')) { failRead = false; throw new Error('Catalog unavailable') }
+    if (!fail && failRead && isKnowledgeCatalogRead(source)) { failRead = false; throw new Error('Catalog unavailable') }
   }
   await importText(screen)
   if (retryCatalog) {
@@ -1001,7 +1131,7 @@ it('does not repeat a successful actual text import when catalog readback fails 
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Import readback failed') }
+    if (written && fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Import readback failed') }
   }
   const baseline = writes('INSERT INTO knowledge_documents').length
   await importText(screen)
@@ -1124,7 +1254,7 @@ it('refuses a second actual pasted import until a successful catalog retry resol
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && fail && source.includes('FROM memories WHERE status')) {
+    if (written && fail && isKnowledgeCatalogRead(source)) {
       fail = false
       throw new Error('Committed import catalog remains unread')
     }
@@ -1175,6 +1305,84 @@ it('rejects an invalid actual picker filename after owning its copy and cleans t
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each(['cancelled', 'unacknowledged'] as const)('ends indexing after a %s canonical commit and recovers the retained import without importing it again', async boundary => {
+  const saved = await seed()
+  const controller = new AbortController()
+  const failure = new Error('Canonical commit acknowledgment unavailable')
+  const transaction = host.database.transaction
+  const commit = jest.spyOn(host.database, 'transaction').mockImplementationOnce(async work => {
+    const value = await transaction(work)
+    if (boundary === 'cancelled') controller.abort()
+    else throw failure
+    return value
+  })
+  try {
+    const pending = importKnowledgePlainText('Committed recovery notes', 'Retained yellow chair observation.', undefined, { signal: controller.signal })
+    if (boundary === 'cancelled') await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    else await expect(pending).rejects.toBe(failure)
+    const documents = await freshRepository().listDocuments()
+    const retained = documents.find(document => document.id !== saved.document.id)!
+    expect(documents).toHaveLength(2)
+    expect(retained).toMatchObject({ title: 'Committed recovery notes', status: 'error', error: expect.any(String) })
+    expect(await freshRepository().listChunks(retained.id)).toEqual([expect.objectContaining({ content: 'Retained yellow chair observation.' })])
+    expect(indexedChunks(retained.id)).toEqual([])
+    expect(await freshRepository().searchFts({ query: 'yellow chair', limit: 5 })).toEqual([])
+    const writesBeforeRecovery = writes('INSERT INTO knowledge_documents').length
+    await expect(rebuildKnowledgeEmbeddings({ embeddingMode: 'local', localEmbeddingModelSource: 'none' }, { expectedDocuments: [retained] })).resolves.toBe(1)
+    const recovered = (await freshRepository().listDocuments()).find(document => document.id === retained.id)
+    expect(recovered).toMatchObject({ id: retained.id, status: 'ready' })
+    expect(recovered).not.toHaveProperty('error')
+    expect(await freshRepository().searchFts({ query: 'yellow chair', limit: 5 })).toEqual([expect.objectContaining({ documentId: retained.id })])
+    expect(indexedChunks(retained.id)).toHaveLength(1)
+    expect(writes('INSERT INTO knowledge_documents')).toHaveLength(writesBeforeRecovery)
+    expect(await freshRepository().listDocuments()).toContainEqual(saved.document)
+  } finally { commit.mockRestore(); await host.idle() }
+})
+
+it.each(['deletion', 'ready completion', 'same-metadata chunk replacement'] as const)('preserves a competing %s after an unacknowledged canonical import', async change => {
+  const saved = await seed()
+  const retainedIndexes = indexedChunks(saved.document.id)
+  const failure = new Error('Canonical commit acknowledgment unavailable')
+  let expected = await freshRepository().loadSnapshot()
+  let interruptedId: string | undefined
+  const transaction = host.database.transaction
+  const commit = jest.spyOn(host.database, 'transaction').mockImplementationOnce(async work => {
+    await transaction(work)
+    const writer = freshRepository()
+    const document = (await writer.listDocuments()).find(item => item.id !== saved.document.id)!
+    interruptedId = document.id
+    if (change === 'deletion') await writer.deleteDocument(document.id)
+    else if (change === 'ready completion') await writer.updateDocumentStatus(document.id, 'ready')
+    else await writer.saveDocument(document, (await writer.listChunks(document.id)).map(chunk => ({ ...chunk, content: 'Competing blue cup observation.' })))
+    expected = await writer.loadSnapshot()
+    throw failure
+  })
+  try {
+    await expect(importKnowledgePlainText('Interrupted notes', 'Retained yellow chair observation.', undefined, { signal: new AbortController().signal })).rejects.toBe(failure)
+    expect(interruptedId).toBeDefined()
+    expect(await freshRepository().loadSnapshot()).toEqual(expected)
+    expect(await freshRepository().listDocuments()).toContainEqual(saved.document)
+    expect(indexedChunks(saved.document.id)).toEqual(retainedIndexes)
+  } finally { commit.mockRestore(); await host.idle() }
+})
+
+it('keeps a rolled-back canonical import absent and preserves its original error and existing local indexes', async () => {
+  const saved = await seed()
+  const expected = await freshRepository().loadSnapshot()
+  const retainedIndexes = indexedChunks(saved.document.id)
+  const statusWrites = writes('UPDATE knowledge_documents SET status').length
+  const failure = new Error('Canonical chunk write unavailable')
+  let failed = false
+  host.hooks.afterSql = async source => {
+    if (!failed && source.includes('INSERT INTO knowledge_chunks')) { failed = true; throw failure }
+  }
+  await expect(importKnowledgePlainText('Rolled-back notes', 'Retained yellow chair observation.', undefined, { signal: new AbortController().signal })).rejects.toBe(failure)
+  expect(failed).toBe(true)
+  expect(await freshRepository().loadSnapshot()).toEqual(expected)
+  expect(indexedChunks(saved.document.id)).toEqual(retainedIndexes)
+  expect(writes('UPDATE knowledge_documents SET status')).toHaveLength(statusWrites)
 })
 
 it('retains the actual knowledge catalog after native text-read failure and retries a separately selected file without leaking owned copies', async () => {
@@ -1344,7 +1552,7 @@ it('blocks actual file import after an initial SQL catalog failure until explici
   const saved = await seed()
   let fail = true
   host.hooks.beforeSql = async source => {
-    if (fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Initial catalog unavailable') }
+    if (fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Initial catalog unavailable') }
   }
   const screen = await managementScreen('knowledge')
   await waitFor(() => expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy())
@@ -1364,7 +1572,7 @@ it('keeps actual import admission closed while the first nonempty SQL catalog re
   const entered = deferred<void>()
   const release = deferred<void>()
   host.hooks.beforeSql = async source => {
-    if (source.includes('FROM memories WHERE status')) { entered.resolve(); await release.promise }
+    if (isKnowledgeCatalogRead(source)) { entered.resolve(); await release.promise }
   }
   const screen = await managementScreen('knowledge')
   try {
@@ -1412,23 +1620,25 @@ it('keeps actual file import readback debt through a second failed catalog retry
   await ready(screen, saved.document.title)
   selectedFile('File remains committed when acknowledgment cannot be read.')
   let written = false
-  let remainingFailures = 2
+  let failReadback = true
   host.hooks.afterSql = async source => {
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && remainingFailures > 0 && source.includes('FROM memories WHERE status')) {
-      remainingFailures -= 1
+    if (written && failReadback && isKnowledgeCatalogRead(source)) {
+      failReadback = false
       throw new Error('File catalog readback remains unavailable')
     }
   }
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
+  expect(failReadback).toBe(false)
   const documents = await freshRepository().listDocuments()
   expect(documents).toHaveLength(2)
+  failReadback = true
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
-  await waitFor(() => expect(remainingFailures).toBe(0))
+  await waitFor(() => expect(failReadback).toBe(false))
   await waitFor(() => expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
@@ -1464,8 +1674,62 @@ it('cancels actual file reading without releasing admission before the owned nat
     release.resolve()
     await waitFor(() => expect(screen.getByText('contextPanel.knowledgeImportCancelled')).toBeTruthy())
     expect(await freshRepository().listDocuments()).toEqual([saved.document])
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
+  } finally { release.resolve(); await host.idle(); await settledTurn() }
+})
+
+it.each([false, true])('confirms a saved file hidden by the current filter when cancellation reaches cleanup (retry: %s)', async retry => {
+  const saved = await seed()
+  const screen = await managementScreen('knowledge')
+  await ready(screen, saved.document.title)
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeFilter'), saved.document.title)
+  const uri = selectedFile('The file was indexed before cancellation.')
+  const before = writes('INSERT INTO knowledge_documents').length
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async selected => {
+    expect(selected).toBe(uri)
+    entered.resolve(); await release.promise
+  })
+  const importButton = () => screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })
+  try {
+    await fireEvent.press(importButton())
+    await entered.promise
+    const documents = await freshRepository().listDocuments()
+    const added = documents.find(item => item.id !== saved.document.id)!
+    expect(added).toMatchObject({ title: 'Reviewed notes.md', status: 'ready', chunkCount: 1 })
+    expect(await freshRepository().listChunks(added.id)).toHaveLength(1)
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.cancelKnowledgeImport' }))
+    expect(importButton()).toBeDisabled()
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
+    let failReadback = retry
+    host.hooks.beforeSql = async source => {
+      if (failReadback && isKnowledgeCatalogRead(source)) {
+        failReadback = false
+        throw new Error('Catalog unavailable')
+      }
+    }
+    release.resolve()
+    if (retry) {
+      await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportUnverified')).toBeTruthy())
+      expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
+      expect(importButton()).toBeDisabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    }
+    await waitFor(() => expect(importButton()).not.toBeDisabled())
+    expect(screen.getByText('contextPanel.knowledgeImportSaved')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportCancelled')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportNeedsIndex')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportUnverified')).toBeNull()
+    expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toHaveProp('value', saved.document.title)
+    expect(screen.queryByText(added.title)).toBeNull()
+    expect(await freshRepository().listDocuments()).toEqual(documents)
+    expect(writes('INSERT INTO knowledge_documents')).toHaveLength(before + 1)
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
   } finally { release.resolve(); await host.idle(); await settledTurn() }
 })
 
@@ -1505,7 +1769,7 @@ it('keeps actual cancelled-import readback debt after its adapter settles and re
   let failReadback = false
   host.hooks.beforeSql = async source => {
     if (source.includes('INSERT INTO chunk_embeddings')) { entered.resolve(); await release.promise }
-    if (failReadback && source.includes('FROM memories WHERE status')) {
+    if (failReadback && isKnowledgeCatalogRead(source)) {
       failReadback = false
       throw new Error('Cancelled import readback unavailable')
     }
@@ -1532,31 +1796,67 @@ it('keeps actual cancelled-import readback debt after its adapter settles and re
   } finally { release.resolve(); await host.idle() }
 })
 
-it('repairs actual knowledge indexes when a late canonical deletion conflict wins after derived-index cleanup', async () => {
+it('preserves the new owner’s actual indexes on a late canonical knowledge deletion conflict', async () => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
   await ready(screen, saved.document.title)
   await deleteDialog(screen, saved.document.title)
-  let changed = false
-  host.hooks.afterSql = async (source, parameters) => {
-    if (!changed && source.includes("DELETE FROM indexing_jobs") && source.includes('raptor-lite') &&
-      parameters[0] === saved.document.id) {
-      changed = true
-      host.native.prepare('UPDATE knowledge_documents SET sourceUri = ? WHERE id = ?').run(
-        'Late canonical deletion owner', saved.document.id,
-      )
-    }
-  }
-  await confirmDelete(screen)
-  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
-  expect(changed).toBe(true)
-  expect(await freshRepository().listDocuments()).toEqual([{ ...saved.document, sourceUri: 'Late canonical deletion owner' }])
+  const changed = { ...saved.document, sourceUri: 'Late canonical deletion owner' }
+  const readRevision = () => host.native.prepare('SELECT revision FROM knowledge_hybrid_cache_state').get().revision
+  const remove = knowledgeRepository.deleteDocument
+  let replacementRevision: string | undefined
+  const deletion = jest.spyOn(knowledgeRepository, 'deleteDocument').mockImplementationOnce(async (...args) => {
+    // A competing import commits after the preflight, before the guarded delete transaction.
+    const writer = freshRepository()
+    const chunks = await writer.listChunks(changed.id)
+    await writer.saveDocument(changed, chunks)
+    await synchronizeKnowledgeChunkIndexes(chunks, { embeddingMode: 'local', localEmbeddingModelSource: 'none' })
+    replacementRevision = readRevision()
+    mockLocalEmbeddingResolution.mockClear()
+    return remove(...args)
+  })
+  try {
+    await confirmDelete(screen)
+    await waitFor(() => expect(deletion).toHaveBeenCalledTimes(1))
+    await expect(deletion.mock.results[0].value).rejects.toMatchObject({ name: 'KnowledgeRepositoryConflictError' })
+    await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
+  } finally { deletion.mockRestore() }
+  expect(replacementRevision).toBeDefined()
+  expect(readRevision()).toBe(replacementRevision)
+  expect(await freshRepository().listDocuments()).toEqual([changed])
   expect(await freshRepository().listChunks(saved.document.id)).toHaveLength(1)
   expect(indexedChunks(saved.document.id)).toHaveLength(1)
   expect(host.native.prepare('SELECT count(*) AS count FROM colbert_embeddings').get().count).toBeGreaterThan(0)
   expect(host.native.prepare('SELECT count(*) AS count FROM raptor_nodes WHERE documentId = ?').get(saved.document.id).count).toBeGreaterThan(0)
-  expect(mockLocalEmbeddingResolution).toHaveBeenCalled()
+  expect(mockLocalEmbeddingResolution).not.toHaveBeenCalled()
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
+})
+
+it('keeps knowledge deletion verifiable when the separate RAG evaluation history is unavailable', async () => {
+  const saved = await seed()
+  const retained = 'Retained research'
+  const imported = await importKnowledgePlainText(retained, 'Keep this independent local source.',
+    undefined, { signal: new AbortController().signal, settings: useSettingsStore.getState().settings })
+  expect(imported.ok).toBe(true)
+  const screen = await managementScreen('knowledge')
+  await ready(screen, saved.document.title)
+  await deleteDialog(screen, saved.document.title)
+  const jobReads = () => writes('FROM indexing_jobs').filter(event => event.sql.startsWith('SELECT')).length
+  const before = jobReads()
+  expect(before).toBeGreaterThan(0)
+  expect(writes('FROM rag_evaluation_logs')).toHaveLength(0)
+  host.hooks.beforeSql = async source => {
+    if (source.includes('FROM rag_evaluation_logs')) throw new Error('Evaluation history unavailable')
+  }
+  await confirmDelete(screen)
+  await waitFor(() => expect(writes('DELETE FROM knowledge_documents')).toHaveLength(1))
+  expect((await freshRepository().listDocuments()).map(item => item.title)).toEqual([retained])
+  await waitFor(() => expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeEnabled())
+  expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull()
+  await ready(screen, retained)
+  expect(screen.queryByText(saved.document.title)).toBeNull()
+  expect(jobReads()).toBeGreaterThan(before)
+  await expect(loadRagDebugSnapshot()).rejects.toThrow('Evaluation history unavailable')
 })
 
 it('distinguishes an actual canonical knowledge deletion from failed catalog readback and retries no destructive operation', async () => {
@@ -1570,7 +1870,7 @@ it('distinguishes an actual canonical knowledge deletion from failed catalog rea
     if (source.startsWith('DELETE FROM knowledge_documents')) deleted = true
   }
   host.hooks.beforeSql = async source => {
-    if (deleted && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Deletion catalog readback failed') }
+    if (deleted && fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Deletion catalog readback failed') }
   }
   await confirmDelete(screen)
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())

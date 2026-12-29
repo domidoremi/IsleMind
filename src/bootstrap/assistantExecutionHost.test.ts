@@ -261,6 +261,69 @@ test('publishes only aggregate invocation activity, including delegated children
   f.host.stop()
 })
 
+test('signals Agent status changes and last-scope gaps without polling checkpoints or unrelated work', async () => {
+  const f = fixture(), changed = jest.fn()
+  const root = asAssistantRunId('unconfirmed'), other = asAssistantRunId('other')
+  const snapshot = { ...f.snapshot(root), agentId: 'agent' }
+  f.host.subscribeAgentStatus(() => { throw new Error('Broken observer') })
+  const unsubscribe = f.host.subscribeAgentStatus(changed)
+  const busy = f.host.executionStarted({ runId: other, rootRunId: other })
+  const finish = f.host.executionStarted({ runId: root, rootRunId: root })
+  const child = f.host.executionStarted({ runId: asAssistantRunId('child'), rootRunId: root })
+  await f.host.persisted(snapshot)
+  expect(changed.mock.calls).toEqual([[root, 'persisted']])
+  changed.mockClear()
+  await f.host.persisted({ ...snapshot, sequence: 2 })
+  finish()
+  expect(f.host.hasUnconfirmedExecution(root)).toBe(false)
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(false) // The child still owns a scope.
+  expect(changed).not.toHaveBeenCalled()
+  child(); child()
+  expect(f.host.isBusy()).toBe(true)
+  expect(f.host.hasUnconfirmedExecution(root)).toBe(true)
+  expect(f.host.hasUnconfirmedExecution(other)).toBe(false)
+  expect(changed.mock.calls).toEqual([[root, 'check']])
+  await f.host.persisted({ ...snapshot, status: 'paused', waiting: true })
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(true)
+  expect(f.host.hasUnconfirmedExecution(root)).toBe(false)
+  expect(() => f.host.prepareUserResume(root)).not.toThrow() // The observation grants no execution authority.
+  expect(changed.mock.calls).toEqual([[root, 'check'], [root, 'persisted']])
+  changed.mockClear()
+  const completed = f.host.executionStarted({ runId: root, rootRunId: root })
+  await f.host.persisted({ ...snapshot, status: 'succeeded' })
+  completed()
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(false) // Stale read after terminal cleanup.
+  await f.host.persisted(f.snapshot(other))
+  busy()
+  expect(changed).toHaveBeenCalledTimes(1)
+  unsubscribe()
+  const queued = f.host.executionStarted({ runId: root, rootRunId: root })
+  await f.host.persisted({ ...snapshot, status: 'queued' })
+  queued()
+  expect(f.host.hasUnconfirmedExecution(root)).toBe(true)
+  expect(changed).toHaveBeenCalledTimes(1)
+  f.host.stop()
+})
+
+test('announces a newly persisted stop once for a root Agent without treating ordinary checkpoints as changes', async () => {
+  const f = fixture(), changed = jest.fn()
+  const root = { ...f.snapshot('waiting-root', 'paused'), agentId: 'agent' }
+  const unsubscribe = f.host.subscribeAgentStatus(changed)
+  try {
+    await f.host.persisted(root)
+    changed.mockClear()
+    const request = { ...root, sequence: 2, cancellationRequested: true as const }
+    await f.host.persisted(request)
+    await f.host.persisted({ ...request, sequence: 3 })
+    await f.host.persisted({ ...request, id: asAssistantRunId('child'), parentRunId: root.id })
+    await f.host.persisted({ ...request, id: asAssistantRunId('chat'), agentId: undefined })
+    expect(changed.mock.calls).toEqual([[root.id, 'persisted']])
+    expect(f.host.hasUnconfirmedExecution(root.id)).toBe(false)
+    expect(f.acquire).not.toHaveBeenCalled()
+    expect(f.pause).not.toHaveBeenCalled()
+  } finally { unsubscribe(); f.host.stop() }
+})
+
 test('does not let a broken activity observer interrupt execution scopes', () => {
   const f = fixture()
   f.host.subscribeActivity(() => { throw new Error('Broken UI observer') })

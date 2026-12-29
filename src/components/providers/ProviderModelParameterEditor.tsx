@@ -15,6 +15,7 @@ import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import { getProviderDisplayModel } from '@/utils/providerModels'
 import { ProviderModelPagination, PROVIDER_MODEL_PAGE_SIZE } from './ProviderModelSourceFilter'
 import { ProviderModelDeploymentEditor, parseModelDeploymentDrafts, type ProviderModelDeploymentDrafts } from './ProviderModelDeploymentEditor'
+import { formatModelOverrideDraft } from './modelOverrideDraft'
 
 export type ProviderModelParameterDrafts = Record<string, Partial<Record<GenerationParameterKey, string>>>
 const parameterKeys: readonly GenerationParameterKey[] = ['temperature', 'topP', 'topK', 'maxTokens']
@@ -23,7 +24,7 @@ const chooseModelTestId = 'provider-parameter-choose-model'
 export function modelParameterDrafts(configuration: AIProvider['modelParameterOverrides']): ProviderModelParameterDrafts {
   const drafts: ProviderModelParameterDrafts = {}
   for (const [model, values] of Object.entries(parseProviderModelParameterConfiguration(configuration)?.models ?? {})) {
-    drafts[model] = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]))
+    drafts[model] = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, formatModelOverrideDraft(value)]))
   }
   return drafts
 }

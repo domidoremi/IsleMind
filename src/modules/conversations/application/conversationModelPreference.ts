@@ -1,5 +1,6 @@
 import type { Conversation } from '@/types/chatContracts'
-import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, sameModelRoutingPlan, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { normalizeConversationGenerationPreferences } from '../domain/conversationGenerationPreference'
 
 /** Blank/partial legacy pairs are readable, but cannot be dispatched. */
 export function hasConversationModelPreference<T extends { providerId?: string | null; model?: string | null }>(
@@ -22,4 +23,30 @@ export function applyConversationModelPreference(
   if (routingPlan) next.routingPlan = routingPlan
   else delete next.routingPlan
   return next
+}
+
+/** Admission may normalize a model and its parameters, never a later user edit. */
+export function mergeConversationAdmission(
+  latest: Conversation,
+  input: Conversation,
+  admitted: Conversation,
+): Conversation {
+  if (latest.providerId !== input.providerId || latest.model !== input.model
+    || latest.providerModelMode !== input.providerModelMode || latest.reasoningEffort !== input.reasoningEffort
+    || !sameModelRoutingPlan(latest.routingPlan, input.routingPlan)) return latest
+
+  const before = normalizeConversationGenerationPreferences(input)
+  const current = normalizeConversationGenerationPreferences(latest)
+  for (const key of ['temperature', 'topP', 'topK', 'maxTokens'] as const) {
+    if (latest[key] !== input[key] || current[key] !== before[key]) return latest
+  }
+  return {
+    ...latest,
+    providerId: admitted.providerId,
+    model: admitted.model,
+    temperature: admitted.temperature,
+    topP: admitted.topP,
+    topK: admitted.topK,
+    maxTokens: admitted.maxTokens,
+  }
 }

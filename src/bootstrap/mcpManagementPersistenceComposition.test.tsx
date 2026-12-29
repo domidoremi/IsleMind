@@ -333,6 +333,63 @@ it('reads back an already-started MCP write after unmount without treating scree
   }
 })
 
+it('reinstalls a preset after changing its endpoint and reopens both distinct connections offline', async () => {
+  const screen = await managementScreen()
+  const endpoint = 'https://mcp.context7.com/mcp'
+  const changed = 'https://changed-fixture.invalid/mcp'
+  try {
+    const install = async () => {
+      await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
+      await fireEvent.press(screen.getByRole('button', { name: 'mcp.installPreset · Context7' }))
+      expect(screen.queryByText('settingsWorkspace.conflict')).toBeNull()
+      await waitFor(() => expect(storedServers().some(item => item.url === endpoint)).toBe(true))
+    }
+    await install()
+    const first = storedServers().find(item => item.url === endpoint)!
+    expect(first).toMatchObject({ name: 'Context7', id: 'mcp-preset-context7', approvedToolNames: [] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.configuration' }))
+    await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'My documents')
+    await fireEvent.changeText(screen.getByLabelText('mcp.url'), changed)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    await waitFor(() => expect(screen.queryByLabelText('mcp.url')).toBeNull())
+    const custom = storedServers().find(item => item.id === first.id)
+    expect(custom).toMatchObject({ name: 'My documents', url: changed, createdAt: first.createdAt })
+    await fireEvent.press(screen.getByRole('button', { name: 'common.back' }))
+    await install()
+    const reinstalled = storedServers().find(item => item.url === endpoint)!
+    expect(reinstalled.id).not.toBe(first.id)
+    expect(reinstalled).toMatchObject({ name: 'Context7', enabled: true, status: 'disconnected', tools: [],
+      resources: [], prompts: [], approvedToolNames: [] })
+    expect(storedServers()).toHaveLength(3)
+    expect(storedServers()).toContainEqual(custom)
+    expect(storedServers()).toContainEqual(normalizedSavedServer)
+    expect(mcpWrites()).toHaveLength(3)
+  } finally { await screen.unmount() }
+  const reopened = await managementScreen()
+  try {
+    expect(reopened.getByRole('button', { name: 'My documents' })).toBeVisible()
+    expect(reopened.getByRole('button', { name: 'Context7' })).toBeVisible()
+    await fireEvent.press(reopened.getByTestId('settings-task-mcp-presets'))
+    expect(reopened.getByRole('button', { name: 'mcp.presetInstalledState · Context7' })).toBeDisabled()
+    expect(reopened.getByRole('button', { name: 'mcp.installPreset · Microsoft Learn' })).toBeEnabled()
+    expect(mcpWrites()).toHaveLength(3)
+  } finally { await reopened.unmount() }
+})
+
+it('reloads an externally installed preset without duplicating it or changing its approvals', async () => {
+  const screen = await managementScreen()
+  try {
+    await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
+    const competing = { ...savedServer, url: 'https://mcp.context7.com/mcp' }
+    records.set(mcpKey, JSON.stringify([competing]))
+    await fireEvent.press(screen.getByRole('button', { name: 'mcp.installPreset · Context7' }))
+    await fireEvent.press(await screen.findByRole('button', { name: 'settingsWorkspace.reload' }))
+    expect(await screen.findByRole('button', { name: 'mcp.presetInstalledState · Context7' })).toBeDisabled()
+    expect(storedServers()).toEqual([competing])
+    expect(mcpWrites()).toHaveLength(0)
+  } finally { await screen.unmount() }
+})
+
 it('saves an edited MCP endpoint with the same identity, clears old tool approvals and preserves unrelated stored servers', async () => {
   const unrelated = { ...savedServer, id: 'unrelated-mcp', name: 'Unrelated MCP', tools: [], approvedToolNames: [] }
   records.set(mcpKey, JSON.stringify([savedServer, unrelated]))

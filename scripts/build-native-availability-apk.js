@@ -10,7 +10,7 @@ const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, qualificationInputFingerprint, configureQualificationGradle, configureQualificationManifest,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute, instrumentQualificationStreamText, instrumentQualificationHistoryHome,
-  instrumentQualificationHistoryStreamList } = require('./native-availability-qualification')
+  instrumentQualificationHistoryStreamList, instrumentQualificationAdmittedStarts } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -133,6 +133,7 @@ object Stage9Environment {
   var activityRecreated = false
   var mode = "bench"
   var runId = "manual"
+  var restartScheduleLaunchId = ""
 }
 // Activity creation precedes React module initialization. Keep the PSS reader
 // off the UI thread, bounded even if React never mounts or acknowledges a frame.
@@ -193,7 +194,7 @@ internal object Stage9WarmStart {
   @Synchronized fun resumeTime(key: String, window: Any, end: Long): Long? {
     val attempt = active ?: return null
     if (attempt.key != key || attempt.window.get() !== window || end - attempt.armedAt !in 0 until Stage9ProcessSampler.TIMEOUT_MS) return null
-    return attempt.resumedAt?.takeIf { it <= end }
+    return attempt.resumedAt?.takeIf { it < end }
   }
   @Synchronized private fun expire(attempt: Attempt) { if (active === attempt) stop() }
   @Synchronized fun stop(key: String? = null) {
@@ -221,6 +222,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
   override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
     "packageName" to reactApplicationContext.packageName,
     "mode" to Stage9Environment.mode, "runId" to Stage9Environment.runId,
+    "restartScheduleLaunchId" to Stage9Environment.restartScheduleLaunchId,
     "startupPssRequested" to Stage9Environment.startupPssRequested,
     "activityStartUptimeMs" to Stage9Environment.startedAt.toDouble(),
     "processStartUptimeMs" to Process.getStartUptimeMillis().toDouble())
@@ -387,6 +389,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
 `)
 // Source-copy callbacks measure production bootstrap; the isolated SQL inspector owns its UI callbacks.
 edit('src/hooks/useBootstrap.ts', instrumentQualificationStartupBootstrap)
+if (!profile.internet) edit('src/bootstrap/agentTaskRuntime.ts', instrumentQualificationAdmittedStarts)
 edit('src/theme/useAppFontsReady.ts', instrumentQualificationStartupFonts)
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
@@ -422,7 +425,7 @@ for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-ava
   'src/components/chat/MessageContent.tsx', 'src/components/chat/MessageBubble.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',
-  'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',
+  'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts', 'src/bootstrap/agentTaskRuntime.ts',
   'src/bootstrap/knowledgeEmbeddingProvider.ts', 'src/bootstrap/providerModelAvailabilityRuntime.ts',
   'src/modules/providers/adapters/sqliteModelAvailabilityRepository.ts', 'src/platform/storage/expoSqliteDatabase.ts',
   'src/hooks/useBootstrap.ts', 'src/theme/useAppFontsReady.ts', 'src/theme/appFontAssets.ts',

@@ -727,7 +727,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     if (conflict) throw conflict
     const resetRevision = getSettingsResetRevision()
     const assertCurrent = (expected: string | undefined) => {
-      if (!get().providers.some(provider => provider.id === providerId)) throw new SettingsModelDisplayAliasConflictError('connection')
+      // A saved name can outlive its connection. Only a reset may target it then.
+      if (displayName !== '' && !get().providers.some(provider => provider.id === providerId)) {
+        throw new SettingsModelDisplayAliasConflictError('connection')
+      }
       if (resetRevision !== getSettingsResetRevision()
         || getSettingsModelDisplayAlias(get().settings.modelDisplayAliases, providerId, modelId) !== expected) {
         throw new SettingsModelDisplayAliasConflictError('changed')

@@ -22,6 +22,7 @@ export function ChatActiveControlsLayer({
       {messageSelectionController.multiSelectActive ? (
         <MessageMultiSelectBar
           count={messageSelectionController.selectedMessages.length}
+          exportPending={messageSelectionController.exportPending}
           bottomOffset={composerBottomInset + keyboardLift + 8}
           onCancel={messageSelectionController.clearMessageSelection}
           onCopy={() => void messageSelectionController.copySelectedMessages()}

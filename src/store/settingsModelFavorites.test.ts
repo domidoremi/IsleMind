@@ -461,6 +461,24 @@ it('rejects a stale display name edit before publishing or writing another setti
   expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writes)
 })
 
+it('resets only the selected saved display name after connection removal and preserves the change on reload', async () => {
+  const store = useSettingsStore.getState()
+  await store.setModelDisplayAlias('b', 'routing-alias', 'Friendly', undefined)
+  await store.removeProvider('a')
+  await store.flushProviderPersistence()
+  await flushPersistedSettings()
+  await expect(store.setModelDisplayAlias('a', 'routing-alias', '', 'Old')).rejects.toMatchObject({ reason: 'changed' })
+  expect(savedSettings().modelDisplayAliases).toHaveLength(2)
+  await store.setModelDisplayAlias('a', 'routing-alias', '', 'Friendly')
+  await store.load()
+  expect(useSettingsStore.getState().providers.map(item => item.id)).toEqual(['b'])
+  expect(useSettingsStore.getState().settings.modelDisplayAliases).toEqual([
+    { providerId: 'b', modelId: 'routing-alias', displayName: 'Friendly' },
+  ])
+  await expect(store.setModelDisplayAlias('a', 'routing-alias', 'New', undefined)).rejects.toMatchObject({ reason: 'connection' })
+  expect(savedSettings().modelDisplayAliases).toEqual(useSettingsStore.getState().settings.modelDisplayAliases)
+})
+
 it('rejects a display name retry after the actual connection deletion without recreating a preference', async () => {
   failSettingsWrite = true
   await expect(useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Local name', 'Friendly')).rejects.toThrow()

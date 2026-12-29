@@ -44,7 +44,7 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
     exportWorkspaceState: exportTavernWorkspaceState,
     loadRestoreSource: loadTavernRestoreSource,
   },
-  usage: { ...usagePortableSnapshotRepository, load: loadUsagePortableSnapshotForExport },
+  usage: { ...usagePortableSnapshotRepository, loadForExport: loadUsagePortableSnapshotForExport },
   documents: documentLibrary,
   recovery: {
     importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options),

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { View } from 'react-native'
 import type { TFunction } from 'i18next'
 
 import type { ComposerCommand } from '@/components/chat/Composer'
@@ -15,10 +16,14 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Settings, SettingsModelDisplayAlias } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
-import { buildComposerCommands, buildComposerMemoryReferences, buildComposerReferences, collectSkillVariableDefaults, orderComposerReferences } from './chatComposerData'
+import {
+  buildComposerCommands, buildComposerMemoryReferences, buildComposerReferences, buildComposerWorkflowReview,
+  collectSkillVariableDefaults, orderComposerReferences,
+} from './chatComposerData'
 import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type ComposerSourceSnapshot } from './chatComposerSourceCache'
 import { providerHasSpecificPolicyModel, type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
+import { WorkflowSkillSaveReview } from './WorkflowSkillSaveReview'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
 import { useComposerMemoryWindow } from './useComposerMemoryWindow'
 
@@ -83,7 +88,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   const skillsRefreshRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
   const skillsEnabled = settings.skillsEnabled ?? true
-  const lifetime = useChatMessageLifetime(pageActive && skillsEnabled, runtimeConversation?.id ?? '__setup__')
+  const lifetime = useChatMessageLifetime(pageActive && skillsEnabled, runtimeConversation?.id)
   const sourceRevision = pageActive ? lifetime.revision : null
   const active = sourceRevision !== null
   const [displayedRevision, setDisplayedRevision] = useState(sourceRevision)
@@ -112,21 +117,27 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   const skillTarget = useRef({ options, selectableSkills })
   useLayoutEffect(() => { skillTarget.current = { options, selectableSkills } }, [options, selectableSkills])
 
-  const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
-    const fields = skillVariableFields(nextSkills, extractSkillVariables)
+  const confirmSkillApplication = useCallback(async (
+    skill: SkillDefinition, isSetup: boolean, signal: AbortSignal,
+  ): Promise<Record<string, string | number | boolean> | null> => {
+    const fields = skillVariableFields([skill], extractSkillVariables)
     if (!fields) {
-      dialog.toast({ title: t('scenes.issues.skill-variable', { label: nextSkills.map(skill => skill.name).join(' + ') }), tone: 'amber' })
+      dialog.toast({ title: t('scenes.issues.skill-variable', { label: skill.name }), tone: 'amber' })
       return null
     }
-    const defaults = collectSkillVariableDefaults(nextSkills)
-    if (!fields.length) return defaults
+    const defaults = collectSkillVariableDefaults([skill])
+    const review = buildComposerWorkflowReview(skill, isSetup, t)
+    if (!fields.length && !review) return defaults
     const drafts = Object.fromEntries(fields.map(({ name }) => [name, Object.hasOwn(defaults, name) ? String(defaults[name]) : '']))
     let accepted: Record<string, string | number | boolean> | null = null
     const confirmed = await dialog.confirm({
       signal,
-      title: t('skills.fillVariables'),
-      message: t('skills.fillVariablesMessage'),
-      confirmLabel: t('common.confirm'),
+      title: review ? t('skills.switchSkill', { name: skill.name }) : t('skills.fillVariables'),
+      message: [
+        review && t('capabilityExperience.skillScope'),
+        fields.length > 0 && t('skills.fillVariablesMessage'),
+      ].filter(Boolean).join('\n'),
+      confirmLabel: t(review ? 'scenes.apply' : 'common.confirm'),
       cancelLabel: t('common.cancel'),
       validate: () => {
         const values = { ...defaults }
@@ -144,8 +155,11 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
         accepted = values
         return undefined
       },
-      renderBody: clearValidation => <SkillVariableDialogBody fields={fields} initialValues={drafts}
-        onChange={(name, value) => { drafts[name] = value; clearValidation?.() }} />,
+      renderBody: clearValidation => <View style={{ gap: 14 }}>
+        {review ? <WorkflowSkillSaveReview sections={review} /> : null}
+        {fields.length ? <SkillVariableDialogBody fields={fields} initialValues={drafts}
+          onChange={(name, value) => { drafts[name] = value; clearValidation?.() }} /> : null}
+      </View>,
     })
     return confirmed ? accepted : null
   }, [dialog, t])
@@ -163,8 +177,9 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       }
       return { options, targetConversation }
     }
-    if (!currentTarget()) return
-    const variableValues = await collectSkillVariableValues([skill], signal)
+    const initial = currentTarget()
+    if (!initial) return
+    const variableValues = await confirmSkillApplication(skill, !initial.options.runtimeConversation, signal)
     if (!variableValues) return
     const target = currentTarget()
     if (!target) return
@@ -193,9 +208,9 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       dialog.toast({ title: t('skills.chatUnavailable'), tone: 'amber' })
       return
     }
-    if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
+    if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage, [], true)
     dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })
-  }, [collectSkillVariableValues, dialog, t])
+  }, [confirmSkillApplication, dialog, t])
 
   const createDefaultSkill = useCallback(async () => {
     const { signal } = lifetime.controller
@@ -252,6 +267,8 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       ? []
       : (settings.commandPaletteEnabled ?? true) ? buildComposerCommands({
       skills: selectableSkills,
+      providers,
+      modelDisplayAliases: settings.modelDisplayAliases,
       t,
       onOpenKnowledge,
       onOpenModelPicker,
@@ -265,8 +282,10 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       lifetime,
       onOpenKnowledge,
       onOpenModelPicker,
+      providers,
       selectableSkills,
       settings.commandPaletteEnabled,
+      settings.modelDisplayAliases,
       skillsEnabled,
       t,
     ]

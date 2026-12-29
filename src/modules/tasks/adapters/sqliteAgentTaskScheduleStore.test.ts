@@ -76,6 +76,9 @@ function fixture() {
     `, [plan.planId, plan.planRevision, plan.dueAt])
     return updated.changes === 1
   }
+  const isAdmitted = async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number }) =>
+    !!await transaction.getFirst('SELECT id FROM schedule_test_plans WHERE id = ? AND revision = ? AND enabled = 1',
+      [plan.planId, plan.planRevision])
   const plans = {
     nextDueAt: jest.fn(async (transaction: SqliteExecutor, _input: AgentTaskSchedulerOperationOptions) => {
       const row = await transaction.getFirst<{ nextDueAt: number | null }>(`
@@ -99,13 +102,13 @@ function fixture() {
       return rows
     }),
     advance: jest.fn(advance),
-    isAdmitted: jest.fn(async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number }) =>
-      !!await transaction.getFirst('SELECT id FROM schedule_test_plans WHERE id = ? AND revision = ? AND enabled = 1',
-        [plan.planId, plan.planRevision])),
+    // The fixture's fixed interval never skips dates; only admission needs checking.
+    restoreSkippedDates: jest.fn(isAdmitted),
+    isAdmitted: jest.fn(isAdmitted),
   } satisfies SqliteAgentTaskSchedulePlansPort
   let sequence = 0
-  const store = (ownerId = 'dispatcher-a') => createSqliteAgentTaskScheduleStore(
-    { get: async () => database }, plans, { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-${++sequence}` } },
+  const store = (ownerId = 'dispatcher-a', leaseMs = 100, clock?: { now(): number }, newRunsEnabled = true) => createSqliteAgentTaskScheduleStore(
+    { get: async () => database }, plans, { ownerId, leaseMs, clock, newRunsEnabled, ids: { next: prefix => `${prefix}-${++sequence}` } },
   )
   const runs = new Map<string, AgentTaskSchedulerRunSnapshot>()
   const read = jest.fn(async (runId: string) => runs.get(runId) ?? null)
@@ -140,6 +143,31 @@ for (const repeatMs of [null, 86_400_000, 7 * 86_400_000]) {
     } finally { f.dispose() }
   })
 }
+
+test('rollback excludes reservations before the recovery limit but retains a lost dispatch deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed('a-reserved')
+    await f.seed('b-dispatched')
+    await f.seed('c-due', 1_001)
+    const previous = f.store()
+    const [reserved, second] = await previous.claimDue({ now: 1_000, limit: 2 })
+    const dispatched = await previous.compareAndSet(second, { state: 'dispatching' }, { now: 1_000 })
+    expect(dispatched?.state).toBe('dispatching')
+    f.reopen()
+    const rollback = f.store('dispatcher-a', 100, undefined, false)
+    expect(await rollback.readRecoveryClaimIds({ now: 1_001 })).toEqual([second.id])
+    expect(await rollback.readNextWakeAt({ now: 1_001 })).toBe(1_100)
+    expect(await rollback.compareAndSet(reserved, { state: 'dispatching' }, { now: 1_001 })).toBeUndefined()
+    expect(await rollback.reclaimPrepared(reserved, { now: 1_101 })).toBeUndefined()
+    expect(await f.scheduler(rollback, () => 1_101, 1).tick()).toMatchObject({ claimed: 0, dispatched: 0, needsReview: 1 })
+    expect(await rollback.readOccurrence(reserved.id)).toMatchObject({ claim: reserved })
+    expect(await rollback.readOccurrence(second.id)).toMatchObject({ claim: { runId: second.runId, state: 'needs-review' } })
+    expect(await rollback.readNextWakeAt({ now: 1_101 })).toBeNull()
+    expect(await f.dueAt('c-due')).toBe(1_001)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
 
 test('two dispatchers competing for a due occurrence retain one fixed run and advance once', async () => {
   const f = fixture()
@@ -183,7 +211,29 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
     expect(await f.dueAt()).toBe(1_000)
     expect(await store.claimDue({ now: 1_000, limit: 1 })).toHaveLength(1)
     expect(await f.database.getFirst('SELECT COUNT(*) AS count FROM platform_schema_migrations WHERE scope = ?',
-      ['agent-task-schedules'])).toEqual({ count: 2 })
+      ['agent-task-schedules'])).toEqual({ count: 6 })
+  } finally { f.dispose() }
+})
+
+test.each([
+  { scope: 'agent-task-schedules', version: 7, kind: 'claim' },
+  { scope: 'agent-task-execution-plans', version: 4, kind: 'plan' },
+])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
+  const f = fixture()
+  try {
+    await f.seed('reserved')
+    await f.store().claimDue({ now: 1_000, limit: 1 })
+    await f.seed('due')
+    await f.database.run(`INSERT INTO platform_schema_migrations (scope, version, name, appliedAt)
+      VALUES (?, ?, 'synthetic future schema', 0)`, [scope, version])
+    const before = await f.rows()
+    f.reopen()
+    const older = f.store('restarted')
+    const error = `Unsupported scheduled task ${kind} schema`
+    await expect(older.claimUnsettled({ now: 1_100, limit: 1 })).rejects.toThrow(error)
+    await expect(older.claimDue({ now: 1_100, limit: 1 })).rejects.toThrow(error)
+    expect(await f.rows()).toEqual(before)
+    expect(await f.dueAt('due')).toBe(1_000)
   } finally { f.dispose() }
 })
 
@@ -218,6 +268,226 @@ test('recovery excludes the live dispatcher, transfers an expired lease and reje
     const dispatching = await second.compareAndSet(recovered, { state: 'dispatching' }, { now: 1_100 })
     expect(dispatching?.state).toBe('dispatching')
     expect(await second.compareAndSet(recovered, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+  } finally { f.dispose() }
+})
+
+test('clock correction keeps the original owner live for a full lease and does not renew on each observation', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store('live', 60_000), peer = f.store('peer')
+    const [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 151_000 }]) // read-only
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 61_000 }])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    expect(await peer.claimUnsettled({ now: 60_999, limit: 1 })).toEqual([])
+    expect((await peer.readOccurrence(original.id))?.claim).toEqual(original)
+    const dispatch = await owner.compareAndSet(original, { state: 'dispatching' }, { now: 60_999 })
+    expect(dispatch?.runId).toBe(original.runId)
+    expect(await peer.readNextWakeAt({ now: 60_999 })).toBe(61_000)
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0, needsReview: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('needs-review')
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a queued recovery with a stale timestamp cannot shorten a newer valid lease', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store('live', 60_000), peer = f.store('peer', 100, { now: () => 91_001 })
+    const [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 91_001 })).toBe(151_000)
+    expect((await owner.compareAndSet(original, { state: 'dispatching' }, { now: 150_999 }))?.runId).toBe(original.runId)
+  } finally { f.dispose() }
+})
+
+test('a rollback while recovery is queued cannot steal a new lease or keep the old fast-clock deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed('fast')
+    const owner = f.store('live', 60_000), peer = f.store('peer', 100, { now: () => 1_000 })
+    const [fast] = await owner.claimDue({ now: 91_000, limit: 1 })
+    await f.seed('corrected')
+    const [live] = await owner.claimDue({ now: 1_000, limit: 1 })
+    await f.seed('pending', 2_000)
+    expect(await peer.claimDue({ now: 91_000, limit: 1 })).toEqual([])
+    expect(await f.dueAt('pending')).toBe(2_000)
+    expect(await peer.claimUnsettled({ now: 91_000, limit: 2 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(2_000)
+    expect(await f.rows()).toMatchObject([
+      { id: fast.id, leaseExpiresAt: 61_000 }, { id: live.id, leaseExpiresAt: 61_000 },
+    ])
+    expect((await owner.compareAndSet(live, { state: 'dispatching' }, { now: 1_001 }))?.runId).toBe(live.runId)
+  } finally { f.dispose() }
+})
+
+test('the common lease ceiling is enforced and an invalid transaction clock cannot shorten a lease', async () => {
+  const f = fixture()
+  try {
+    expect(() => f.store('owner', 60_001)).toThrow()
+    await f.seed()
+    await f.store('owner', 60_000).claimDue({ now: 91_000, limit: 1 })
+    const peer = f.store('peer', 100, { now: () => Number.NaN })
+    await expect(peer.claimUnsettled({ now: 1_000, limit: 1 })).rejects.toThrow()
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 151_000 }])
+  } finally { f.dispose() }
+})
+
+test('interrupting cursor correction rolls back the lease cap and allows retry', async () => {
+  const f = fixture(), controller = new AbortController()
+  try {
+    await f.seed('daily', 1_000, 86_400_000)
+    const [original] = await f.store().claimDue({ now: 86_401_000, limit: 1 })
+    const peer = f.store('peer')
+    f.plans.restoreSkippedDates.mockImplementationOnce(async () => { controller.abort(); return true })
+    await expect(peer.claimUnsettled({ now: 1_000, limit: 1, signal: controller.signal })).rejects.toThrow()
+    f.reopen()
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 86_401_100 }])
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect((await peer.readOccurrence(original.id))?.claim).toEqual(original)
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+  } finally { f.dispose() }
+})
+
+test('an interrupted dispatch after a large clock correction is observed once without relaunching', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store(), [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    await owner.compareAndSet(original, { state: 'dispatching' }, { now: 91_000 })
+    f.reopen()
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    f.runs.set(original.runId, { runId: original.runId, status: 'succeeded' })
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('succeeded')
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(f.plans.restoreSkippedDates).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a lease moved before a revoked deadline unblocks the replacement as soon as the lease expires', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 91_000)
+    const [original] = await f.store().claimDue({ now: 91_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET revision = 2, dueAt = 2000 WHERE id = ?', ['future'])
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    // The timer read can straddle expiry even if the last tick did not.
+    expect(await peer.claimUnsettled({ now: 60_999, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 61_000 })).toBe(61_000)
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('cancelled')
+    expect(f.launch.mock.calls[0][0].runId).not.toBe(original.runId)
+  } finally { f.dispose() }
+})
+
+test('after a corrected lease expires an admitted future claim waits for its deadline without polling', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 91_000)
+    const [original] = await f.store().claimDue({ now: 91_000, limit: 1 })
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0 })
+    expect(await peer.readNextWakeAt({ now: 61_000, recoveryClaimIds: [original.id] })).toBe(91_000)
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(await f.scheduler(peer, () => 91_000).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    expect(f.launch.mock.calls[0][0].runId).toBe(original.runId)
+  } finally { f.dispose() }
+})
+
+test('a queued dispatch must renew a lease that expired while waiting for SQLite', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    const ahead = f.database.transaction(async () => { now = 1_100 })
+    const queued = store.compareAndSet(claim, { state: 'dispatching' }, { now })
+    await ahead
+    expect(await queued).toBeUndefined()
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    const fresh = await store.reclaimPrepared(claim, { now })
+    if (!fresh) throw new Error('Expected a new claim revision')
+    expect((await store.compareAndSet(fresh, { state: 'dispatching' }, { now }))?.runId).toBe(claim.runId)
+  } finally { f.dispose() }
+})
+
+test('a clock rollback during the admission read cannot dispatch early or renew a live preparation', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    f.plans.isAdmitted.mockImplementationOnce(async () => { now = 999; return true })
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now })).toBeUndefined()
+    now = 1_099
+    expect(await store.reclaimPrepared(claim, { now: 91_000 })).toBeUndefined()
+    expect(await f.rows()).toMatchObject([{ revision: claim.revision, state: 'claimed', leaseExpiresAt: 1_100 }])
+  } finally { f.dispose() }
+})
+
+test.each(['unavailable', 'read error', 'cancelled', 'clock rollback', 'expired', 'write error'] as const)(
+  'a dispatch binding check cannot consume the claim on %s', async fault => {
+    const f = fixture(), controller = new AbortController()
+    let now = 1_000
+    try {
+      await f.seed()
+      const dispatchBinding = { agentId: 'agent', agentDefinitionDigest: 'a'.repeat(64), conversationId: 'source', resourceRevision: 'original' }
+      const store = createSqliteAgentTaskScheduleStore({ get: async () => f.database }, f.plans, {
+        ownerId: 'owner', leaseMs: 100, ids: { next: kind => kind }, clock: { now: () => now },
+        checkDispatchBinding: fault === 'unavailable' ? undefined : async (transaction, binding) => {
+          expect(transaction).toBe(f.plans.isAdmitted.mock.calls[0][0])
+          expect(binding).toEqual(dispatchBinding)
+          if (fault === 'read error') throw new Error('Binding read failed')
+          if (fault === 'cancelled') controller.abort()
+          if (fault === 'clock rollback') now--
+          if (fault === 'expired') now += 100
+          return 'conversation-unavailable'
+        },
+      })
+      const [claim] = await store.claimDue({ now, limit: 1 })
+      if (fault === 'write error') f.failRun(sql => sql.includes('UPDATE agent_task_schedule_claims') ? new Error('Refusal write failed') : undefined)
+      const result = store.compareAndSet(claim, { state: 'dispatching', dispatchBinding }, { now, signal: controller.signal })
+      if (fault === 'clock rollback' || fault === 'expired') expect(await result).toBeUndefined()
+      else if (fault === 'cancelled') await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      else await expect(result).rejects.toThrow(fault === 'read error' ? 'Binding read failed'
+        : fault === 'write error' ? 'Refusal write failed' : 'binding check is unavailable')
+      expect(await store.readOccurrence(claim.id)).toMatchObject({ claim, reason: null })
+      expect(await f.rows()).toMatchObject([{ state: 'claimed', leaseOwner: 'owner', leaseExpiresAt: 1_100 }])
+    } finally { f.dispose() }
+  },
+)
+
+test('an observation queued across expiry must renew from the current time before settlement', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    await store.compareAndSet(claim, { state: 'accepted' }, { now })
+    const [read] = await store.claimUnsettled({ now, limit: 1 })
+    now = 1_100
+    expect(await store.compareAndSet(read, { state: 'succeeded' }, { now: 1_099 })).toBeUndefined()
+    const ahead = f.database.transaction(async () => { now = 1_500 })
+    const queued = store.reclaimObservation(read, { now })
+    await ahead
+    const fresh = await queued
+    if (!fresh) throw new Error('Expected a new observation revision')
+    expect(await store.readNextWakeAt({ now })).toBe(1_600)
+    expect(await f.store('peer').claimUnsettled({ now, limit: 1 })).toEqual([])
+    expect(await store.compareAndSet(fresh, { state: 'succeeded' }, { now })).toMatchObject({ state: 'succeeded', runId: claim.runId })
   } finally { f.dispose() }
 })
 
@@ -267,6 +537,65 @@ test('an expired observation needs a fresh matching revision even for a disabled
   } finally { f.dispose() }
 })
 
+test('an interrupted recovery read preserves barriers and reasons but does not delay the next foreground', async () => {
+  const f = fixture(), controller = new AbortController()
+  try {
+    const states = ['accepted', 'dispatching', 'needs-review', 'running', 'paused', 'awaiting-confirmation'] as const
+    for (const state of states) await f.seed(state)
+    const store = f.store(), originals = await store.claimDue({ now: 1_000, limit: states.length })
+    expect(originals).toHaveLength(states.length)
+    for (const [index, state] of states.entries()) {
+      const reason = state === 'needs-review' ? 'launch-unconfirmed' : undefined
+      await store.compareAndSet(originals[index], { state, reason }, { now: 1_000 })
+    }
+    const now = 1_100 // Only the old dispatcher's lease has expired.
+    f.read.mockImplementationOnce(async runId => { controller.abort(); return { runId, status: 'failed' } })
+    expect(await f.scheduler(store, () => now).tick({ signal: controller.signal }))
+      .toMatchObject({ kind: 'cancelled', reconciled: 0, conflicts: 0 })
+    expect(f.read).toHaveBeenCalledTimes(1)
+    f.reopen()
+    const peer = f.store('foreground')
+    for (const [index, state] of states.entries()) {
+      const { id, runId } = originals[index]
+      expect(await peer.readOccurrence(id)).toMatchObject({ claim: { state, runId },
+        reason: state === 'needs-review' ? 'launch-unconfirmed' : null })
+      if (state !== 'dispatching') f.runs.set(runId, { runId, status: 'succeeded' })
+    }
+    const recoveryClaimIds = await peer.readRecoveryClaimIds({ now })
+    expect(await peer.readNextWakeAt({ now, recoveryClaimIds })).toBe(now)
+    expect(await f.scheduler(peer, () => now).tick()).toMatchObject({ reconciled: states.length,
+      claimed: 0, dispatched: 0, needsReview: 1 })
+    expect(await peer.readOccurrence(originals[1].id)).toMatchObject({ claim: { state: 'needs-review' }, reason: 'missing-run' })
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('only an unchanged observation can yield its lease, including after a same-owner takeover', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer')
+    const [original] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.releaseObservation(original)).toBe(false)
+    await store.compareAndSet(original, { state: 'running' }, { now: 1_000 })
+    const [reading] = await store.claimUnsettled({ now: 1_000, limit: 1 })
+    expect(await peer.releaseObservation(reading)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.releaseObservation({ ...reading, [field]: 'other' })).toBe(false)
+    }
+    expect(await store.releaseObservation({ ...reading, state: 'paused' })).toBe(false)
+    const [fresh] = await store.claimUnsettled({ now: 1_100, limit: 1 })
+    expect(await store.releaseObservation(reading)).toBe(false)
+    expect(await peer.claimUnsettled({ now: 1_100, limit: 1 })).toEqual([])
+    expect(await store.releaseObservation(fresh)).toBe(true)
+    expect(await store.releaseObservation(fresh)).toBe(false)
+    const [next] = await peer.claimUnsettled({ now: 1_100, limit: 1 })
+    expect(next).toEqual({ ...fresh, revision: fresh.revision + 2 })
+    expect(await store.compareAndSet(fresh, { state: 'failed' }, { now: 1_100 })).toBeUndefined()
+    expect((await peer.compareAndSet(next, { state: 'succeeded' }, { now: 1_100 }))?.state).toBe('succeeded')
+  } finally { f.dispose() }
+})
+
 test('an observer that loses its lease during a slow read cannot replace the new owner’s result', async () => {
   const f = fixture()
   try {
@@ -305,7 +634,7 @@ test('a slow missing-run lookup after uncertain dispatch records needs-review on
   } finally { f.dispose() }
 })
 
-test('cancellation after renewing an observation prevents the late result from being written', async () => {
+test('cancellation after renewing an observation discards the late result but permits immediate rereading', async () => {
   const f = fixture(), controller = new AbortController()
   try {
     await f.seed()
@@ -320,7 +649,43 @@ test('cancellation after renewing an observation prevents the late result from b
     } }, () => now)
     expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', reconciled: 0 })
     expect((await store.readOccurrence(first.id))?.claim.state).toBe('accepted')
-    expect(await store.readNextWakeAt({ now })).toBe(1_200)
+    expect(await store.readNextWakeAt({ now, recoveryClaimIds: [first.id] })).toBe(now)
+    f.runs.set(first.runId, { runId: first.runId, status: 'failed' })
+    expect(await f.scheduler(f.store('next'), () => now).tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+    expect((await store.readOccurrence(first.id))?.claim.state).toBe('failed')
+    expect(f.read).toHaveBeenCalledTimes(2)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test.each([false, true])('a renewed observation write error only yields the unchanged lease (committed: %s)', async committed => {
+  const f = fixture(), failure = new Error('Synthetic observation write error')
+  try {
+    await f.seed()
+    const store = f.store(), [first] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(first, { state: 'needs-review', reason: 'launch-unconfirmed' }, { now: 1_000 })
+    let now = 1_000
+    f.read.mockImplementationOnce(async runId => { now += 100; return { runId, status: 'succeeded' } })
+    let renewed = false
+    const coordinator = f.scheduler({ ...store, async reclaimObservation(expected, input) {
+      const fresh = await store.reclaimObservation(expected, input)
+      renewed = !!fresh
+      return fresh
+    }, async compareAndSet(expected, update, input) {
+      if (!renewed) return store.compareAndSet(expected, update, input)
+      if (committed) await store.compareAndSet(expected, update, input)
+      throw failure
+    } }, () => now)
+    await expect(coordinator.tick()).rejects.toBe(failure)
+    f.reopen()
+    const restarted = f.store('restart')
+    expect(await restarted.readOccurrence(first.id)).toMatchObject({
+      claim: { runId: first.runId, state: committed ? 'succeeded' : 'needs-review' },
+      reason: committed ? null : 'launch-unconfirmed',
+    })
+    f.runs.set(first.runId, { runId: first.runId, status: 'cancelled' })
+    expect(await f.scheduler(restarted, () => now).tick()).toMatchObject({ reconciled: committed ? 0 : 1, dispatched: 0 })
+    expect((await restarted.readOccurrence(first.id))?.claim.state).toBe(committed ? 'succeeded' : 'cancelled')
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }
 })
@@ -380,7 +745,20 @@ test('editing a deferred plan can replace it with an earlier occurrence without 
     await f.database.run('UPDATE schedule_test_plans SET revision = 2, dueAt = 900 WHERE id = ?', ['plan'])
     expect(await f.scheduler(store, () => 900, 1).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
     expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
-    expect(f.launch.mock.calls[0][0].runId).not.toBe(claim.runId)
+    const { runId } = f.launch.mock.calls[0][0]
+    expect(runId).not.toBe(claim.runId)
+    f.reopen()
+    const observer = f.store('after-edit')
+    const page = { planIds: ['plan'], order: 'plan-revision' } as const
+    const [active] = await observer.listLatestOccurrences(page)
+    expect(active).toMatchObject({ claim: { runId, state: 'accepted' }, occurrence: { planRevision: 2, dueAt: 900 } })
+    expect(active.previousResult).toBeUndefined()
+    f.runs.set(runId, { runId, status: 'succeeded' })
+    await f.scheduler(observer, () => 901).tick()
+    f.reopen()
+    const [result] = await f.store().listLatestOccurrences(page)
+    expect(result).toMatchObject({ claim: { runId, state: 'succeeded' }, reason: null })
+    expect(f.launch).toHaveBeenCalledTimes(1)
   } finally { f.dispose() }
 })
 
@@ -489,25 +867,128 @@ test('an uncertain dispatch survives reopen as needs-review and never replays a 
   } finally { f.dispose() }
 })
 
-test('cancellation after a committed dispatch barrier rolls back known unstarted work using cleanup CAS', async () => {
+test.each([false, true])('cancellation after a committed barrier releases known unstarted work (expiry during cleanup: %s)', async expires => {
   const f = fixture()
   try {
     await f.seed()
-    const store = f.store(), controller = new AbortController()
+    let now = 1_000
+    const store = f.store('owner', 100, { now: () => now }), controller = new AbortController()
     let cancelled = false
     const claims: AgentTaskSchedulerClaimsPort = { ...store, async compareAndSet(expected, update, input) {
       const result = await store.compareAndSet(expected, update, input)
-      if (result && update.state === 'dispatching' && !cancelled) { cancelled = true; controller.abort() }
+      if (result && update.state === 'dispatching' && !cancelled) {
+        cancelled = true
+        controller.abort()
+        if (expires) f.failRead(() => { now = 1_100; return undefined })
+      }
       return result
     } }
-    const coordinator = f.scheduler(claims)
-    expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', dispatched: 0 })
+    const coordinator = f.scheduler(claims, () => now)
+    expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', dispatched: 0, conflicts: 0 })
+    f.failRead()
+    expect(now).toBe(expires ? 1_100 : 1_000)
     const [row] = await f.rows()
-    expect(row.state).toBe('claimed')
+    expect(row).toMatchObject({ state: 'claimed', revision: 3, leaseOwner: null, leaseExpiresAt: null })
+    expect(f.launch).not.toHaveBeenCalled()
+    f.read.mockRejectedValueOnce(new Error('Synthetic lookup unavailable'))
+    await expect(coordinator.tick()).rejects.toThrow('Synthetic lookup unavailable')
     expect(f.launch).not.toHaveBeenCalled()
     expect(await coordinator.tick()).toMatchObject({ dispatched: 1, accepted: 1 })
     expect(f.launch).toHaveBeenCalledTimes(1)
     expect((await f.rows())[0].runId).toBe(row.runId)
+  } finally { f.dispose() }
+})
+
+test('only the original preparation can settle its unchanged claim after expiry', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer'), expired = { now: 1_100 }
+    const [original] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.compareAndSet(original, { state: 'failed', reason: 'preparation-failed' }, expired)).toBeUndefined()
+    expect(await peer.settlePreparationFailure(original, expired)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.settlePreparationFailure({ ...original, [field]: 'different' }, expired)).toBe(false)
+    }
+    const [recovered] = await store.claimUnsettled({ ...expired, limit: 1 })
+    expect(await store.settlePreparationFailure(original, expired)).toBe(false)
+    expect((await store.readOccurrence(original.id))?.claim).toEqual(recovered)
+    const dispatching = await store.compareAndSet(recovered, { state: 'dispatching' }, expired)
+    if (!dispatching) throw new Error('Expected a committed dispatch barrier')
+    expect(await store.settlePreparationFailure(dispatching, { now: 1_200 })).toBe(false)
+    await expect(store.settlePreparationFailure(dispatching, { now: 1_200 }, 'release' as never)).rejects.toThrow()
+    expect((await store.readOccurrence(original.id))?.claim).toEqual(dispatching)
+  } finally { f.dispose() }
+})
+
+test.each([undefined, 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('a recovered preparation failure (%s) commits with skipped-date correction or rolls back both', async reason => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), expired = { now: 1_200 }
+    await store.claimDue({ now: 1_000, limit: 1 })
+    const [recovered] = await store.claimUnsettled({ now: 1_100, limit: 1 })
+    f.plans.restoreSkippedDates.mockRejectedValueOnce(new Error('Synthetic cursor failure'))
+    await expect(store.settlePreparationFailure(recovered, expired, reason)).rejects.toThrow('Synthetic cursor failure')
+    expect((await store.readOccurrence(recovered.id))?.claim).toEqual(recovered)
+    expect(await store.settlePreparationFailure(recovered, expired, reason)).toBe(true)
+    expect(await store.settlePreparationFailure(recovered, expired, reason)).toBe(false)
+    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: reason ?? 'preparation-failed', runId: recovered.runId,
+      leaseOwner: null, leaseExpiresAt: null, revision: recovered.revision + 1 }])
+  } finally { f.dispose() }
+})
+
+test.each(['CAS', 'unstarted dispatch'] as const)('%s never treats a failed or aborted admission read as revocation', async mode => {
+  const f = fixture(), failure = new Error('Synthetic release persistence failure')
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    const barrier = await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_000 })
+    if (!barrier) throw new Error('Expected a committed dispatch barrier')
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', ['plan'])
+    for (const fault of ['read', 'abort-read', 'write', 'abort-write'] as const) {
+      const controller = new AbortController(), options = { now: 1_001, signal: controller.signal }
+      if (fault === 'read') f.plans.isAdmitted.mockRejectedValueOnce(failure)
+      if (fault === 'abort-read') f.plans.isAdmitted.mockImplementationOnce(async () => { controller.abort(); return false })
+      f.failRun(sql => {
+        if (!sql.includes('UPDATE agent_task_schedule_claims')) return undefined
+        if (fault === 'write') return failure
+        if (fault === 'abort-write') controller.abort()
+        return undefined
+      })
+      f.transactionEvents.length = 0
+      const release = mode === 'CAS' ? store.compareAndSet(barrier, { state: 'claimed' }, options)
+        : store.releaseUnstartedDispatch(barrier, options)
+      await expect(release).rejects.toThrow()
+      f.failRun()
+      expect((await store.readOccurrence(claim.id))?.claim).toEqual(barrier)
+      expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+    }
+    const settled = mode === 'CAS' ? !!await store.compareAndSet(barrier, { state: 'claimed' }, { now: 1_001 })
+      : await store.releaseUnstartedDispatch(barrier, { now: 1_100 })
+    expect(settled).toBe(true)
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
+  } finally { f.dispose() }
+})
+
+test('unstarted dispatch cleanup is fenced by the original owner, identity and barrier revision even after expiry', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer'), expired = { now: 1_100 }
+    const [claimed] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.releaseUnstartedDispatch(claimed, { now: 1_000 })).toBe(false)
+    const barrier = await store.compareAndSet(claimed, { state: 'dispatching' }, { now: 1_000 })
+    if (!barrier) throw new Error('Expected a committed dispatch barrier')
+    expect(await store.compareAndSet(barrier, { state: 'claimed' }, expired)).toBeUndefined()
+    expect(await peer.releaseUnstartedDispatch(barrier, expired)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.releaseUnstartedDispatch({ ...barrier, [field]: 'different' }, expired)).toBe(false)
+    }
+    const [observing] = await store.claimUnsettled({ ...expired, limit: 1 })
+    expect(observing).toEqual({ ...barrier, revision: barrier.revision + 1 })
+    expect(await store.releaseUnstartedDispatch(barrier, expired)).toBe(false)
+    expect((await store.readOccurrence(claimed.id))?.claim).toEqual(observing)
   } finally { f.dispose() }
 })
 
@@ -967,6 +1448,8 @@ test('latest occurrence observation selects newest dueAt then ID once per reques
       reason: 'launch-unconfirmed',
     })
     expect(result[0].reason).toBeNull()
+    const page = await store.listLatestOccurrences({ planIds: ['plan-b', 'absent', 'plan-a'], order: 'plan-revision' })
+    expect(page.map(row => row.claim.id)).toEqual(['b-latest', 'a-tie'])
     expect(await f.rows()).toEqual(rows)
     expect(await f.database.getAll('SELECT * FROM schedule_test_plans ORDER BY id')).toEqual(plans)
     expect(f.plans.listDue).not.toHaveBeenCalled()
@@ -996,6 +1479,7 @@ test('pending plans retain just the preceding outcome in the same revision acros
     expect(result[0].previousResult).toEqual(await store.readOccurrence('plan-b-2'))
     expect(result[1].previousResult).toBeUndefined()
     expect(result[2].previousResult).toEqual(await store.readOccurrence('plan-a-2'))
+    expect(await store.listLatestOccurrences({ ...input, order: 'plan-revision' })).toEqual(result)
     expect(await f.rows()).toEqual(before)
     await createSqliteAgentTaskScheduleDataReset({ get: async () => f.database }).clear()
     expect(await store.listLatestOccurrences(input)).toEqual([])
@@ -1057,17 +1541,30 @@ test('allocation and recovery remain indexed with retained terminal history', as
         })
       }
     })
-    await f.seed('current-plan', 1_000, null)
+    await f.seed('plan-c', 1_002)
+    await f.seed('plan-a', 1_000)
+    await f.seed('plan-b', 1_001)
     const queries: { sql: string; values: readonly SqliteValue[] }[] = []
     f.failRead((sql, values) => { queries.push({ sql, values: [...values] }); return undefined })
-    const [claim] = await store.claimDue({ now: 1_000, limit: 1 })
-    expect(await f.database.getFirst('SELECT recoveryOrder FROM agent_task_schedule_claims WHERE id = ?', [claim.id]))
-      .toEqual({ recoveryOrder: 1_001 })
-    expect(await store.readRecoveryClaimIds({ now: 1_000 })).toEqual([claim.id])
-    expect((await store.claimUnsettled({ now: 1_100, limit: 1 })).map(row => row.id)).toEqual([claim.id])
+    const allocations = () => queries.filter(query => query.sql.includes('COALESCE(MAX(recoveryOrder)'))
+    const orders = async () => (await f.database.getAll<{ recoveryOrder: number }>(
+      'SELECT recoveryOrder FROM agent_task_schedule_claims WHERE dueAt >= 1000 ORDER BY dueAt',
+    )).map(row => row.recoveryOrder)
+    const claims = await store.claimDue({ now: 1_002, limit: 8 })
+    expect(claims.map(row => row.planId)).toEqual(['plan-a', 'plan-b', 'plan-c'])
+    expect(await orders()).toEqual([1_001, 1_002, 1_003])
+    const ids = claims.map(row => row.id)
+    expect(new Set(await store.readRecoveryClaimIds({ now: 1_002 }))).toEqual(new Set(ids))
+    expect(allocations()).toHaveLength(1)
+    expect(await store.claimDue({ now: 1_003, limit: 8 })).toEqual([])
+    expect(await store.claimUnsettled({ now: 1_101, limit: 8 })).toEqual([])
+    expect(allocations()).toHaveLength(1)
+    expect((await store.claimUnsettled({ now: 1_102, limit: 8 })).map(row => row.id)).toEqual(ids)
+    expect(await orders()).toEqual([1_004, 1_005, 1_006])
+    expect(allocations()).toHaveLength(2)
     f.failRead()
 
-    const allocation = queries.find(query => query.sql.includes('COALESCE(MAX(recoveryOrder)'))
+    const [allocation] = allocations()
     const recovery = queries.find(query => /SELECT \* FROM agent_task_schedule_claims\s+WHERE state NOT IN/.test(query.sql)
       && !query.sql.includes('ORDER BY'))
     const reclaim = queries.find(query => query.sql.includes('ORDER BY recoveryOrder LIMIT'))
@@ -1088,7 +1585,32 @@ test('allocation and recovery remain indexed with retained terminal history', as
   } finally { f.dispose() }
 })
 
-test('latest observation uses the version-2 index for one lookup rather than scanning a plan history', async () => {
+test.each(['claimDue', 'claimUnsettled'] as const)('%s rolls back the whole batch when the second recovery order is unsafe', async method => {
+  const f = fixture()
+  try {
+    const store = f.store()
+    await store.readOccurrence('initialize')
+    await f.seed('plan-a', 1_000)
+    await f.seed('plan-b', 1_001)
+    if (method === 'claimUnsettled') await store.claimDue({ now: 1_001, limit: 2 })
+    await insertLatestOccurrenceFixture(f.database, {
+      id: 'terminal', planId: 'history', dueAt: 900, recoveryOrder: Number.MAX_SAFE_INTEGER - 1,
+    })
+    const before = await f.rows()
+    const cursors = [await f.dueAt('plan-a'), await f.dueAt('plan-b')]
+    await expect(store[method]({ now: 1_101, limit: 2 })).rejects.toThrow()
+    expect(await f.rows()).toEqual(before)
+    expect([await f.dueAt('plan-a'), await f.dueAt('plan-b')]).toEqual(cursors)
+    const [claim] = await store[method]({ now: 1_101, limit: 1 })
+    expect(claim.planId).toBe('plan-a')
+    expect((await f.rows()).find(row => row.id === claim.id)?.recoveryOrder).toBe(Number.MAX_SAFE_INTEGER)
+  } finally { f.dispose() }
+})
+
+test.each([
+  { order: 'due-at', indexName: 'agent_task_schedule_latest_plan', expected: 'history-0399' },
+  { order: 'plan-revision', indexName: 'agent_task_schedule_latest_revision', expected: 'revised' },
+] as const)('latest observation uses the $order index rather than scanning a plan history', async ({ order, indexName, expected }) => {
   const f = fixture()
   try {
     const store = f.store()
@@ -1100,67 +1622,79 @@ test('latest observation uses the version-2 index for one lookup rather than sca
         })
       }
       await insertLatestOccurrenceFixture(transaction, { id: 'other', planId: 'other-plan', dueAt: 10_000, recoveryOrder: 401 })
+      await insertLatestOccurrenceFixture(transaction, { id: 'revised', planId: 'plan', dueAt: 1, recoveryOrder: 402, planRevision: 2 })
     })
     let source: string | undefined
     f.failRead(sql => { if (sql.startsWith('WITH requested')) source = sql; return undefined })
-    expect((await store.listLatestOccurrences({ planIds: ['plan'] })).map(row => row.claim.id)).toEqual(['history-0399'])
+    expect((await store.listLatestOccurrences({ planIds: ['plan'], order })).map(row => row.claim.id)).toEqual([expected])
     f.failRead()
     expect(source).toBeDefined()
     const queryPlan = await f.database.getAll<{ detail: string }>(`EXPLAIN QUERY PLAN ${source!}`, ['plan'])
     const details = queryPlan.map(row => row.detail).join('\n')
-    expect(details).toMatch(/SEARCH latest USING (?:COVERING )?INDEX agent_task_schedule_latest_plan/)
+    expect(details).toMatch(new RegExp(`SEARCH latest USING (?:COVERING )?INDEX ${indexName}`))
     expect(details).not.toMatch(/SCAN (?:latest|selected)/)
   } finally { f.dispose() }
 })
 
-test('version-2 latest index preserves version-1 claims, leases, revisions and advanced cursors across reopen', async () => {
+test.each([1, 2, 3, 4, 5])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
   const f = fixture()
   try {
     await f.seed('plan', 1_000, 100)
     const original = f.store(), [claim] = await original.claimDue({ now: 1_000, limit: 1 })
     const rows = await f.rows(), cursor = await f.dueAt()
     const version1 = await f.database.getFirst('SELECT * FROM platform_schema_migrations WHERE scope = ? AND version = 1', ['agent-task-schedules'])
-    // Reconstruct the deployed v1 schema, keeping its actual row and migration.
-    await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
-    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])
+    // Reconstruct a deployed schema, keeping its actual row and migrations.
+    if (version < 3) await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
+    if (version === 1) await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version > ?', ['agent-task-schedules', version])
     f.reopen()
     const observer = f.store('observer')
-    expect((await observer.listLatestOccurrences({ planIds: ['plan'] }))[0].claim).toEqual(claim)
+    expect((await observer.listLatestOccurrences({ planIds: ['plan'], order: 'plan-revision' }))[0].claim).toEqual(claim)
     expect(await f.rows()).toEqual(rows)
     expect(await f.dueAt()).toBe(cursor)
     expect(await f.database.getFirst('SELECT * FROM platform_schema_migrations WHERE scope = ? AND version = 1', ['agent-task-schedules'])).toEqual(version1)
     expect(await f.database.getAll('SELECT version, name FROM platform_schema_migrations WHERE scope = ? ORDER BY version', ['agent-task-schedules'])).toEqual([
       { version: 1, name: 'scheduled-occurrences-and-dispatch-claims' },
       { version: 2, name: 'latest-occurrence-per-plan' },
+      { version: 3, name: 'latest-occurrence-per-plan-revision' },
+      { version: 4, name: 'scheduled-agent-failure-reason' },
+      { version: 5, name: 'scheduled-conversation-failure-reason' },
+      { version: 6, name: 'scheduled-conversation-scope-failure-reason' },
     ])
     const columns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_plan)')
     expect(columns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
       ['planId', 0], ['dueAt', 1], ['id', 1],
     ])
+    const revisionColumns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_revision)')
+    expect(revisionColumns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
+      ['planId', 0], ['planRevision', 1], ['dueAt', 1], ['id', 1],
+    ])
     await observer.listLatestOccurrences({ planIds: ['plan'] })
-    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(2)
+    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(6)
     expect(f.plans.advance).toHaveBeenCalledTimes(1)
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }
 })
 
-test('a failed version-2 index migration rolls back and permits a non-destructive retry', async () => {
+test.each([2, 3])('a failed version-%i index migration rolls back and permits a non-destructive retry', async version => {
   const f = fixture()
   try {
     await f.store().readOccurrence('initialize')
     await insertLatestOccurrenceFixture(f.database, { id: 'existing', planId: 'plan', dueAt: 1_000, recoveryOrder: 1 })
     const before = await f.rows()
-    await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
-    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])
+    const indexName = version === 2 ? 'agent_task_schedule_latest_plan' : 'agent_task_schedule_latest_revision'
+    await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
+    if (version === 2) await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['agent-task-schedules', version])
     const error = new Error('Synthetic index migration failure')
-    f.failExec(sql => sql.includes('CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_plan') ? error : undefined)
+    f.failExec(sql => sql.includes('CREATE INDEX IF NOT EXISTS ' + indexName) ? error : undefined)
     const observer = f.store('observer')
     await expect(observer.listLatestOccurrences({ planIds: ['plan'] })).rejects.toBe(error)
-    expect(await f.database.getAll("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agent_task_schedule_latest_plan'")).toEqual([])
-    expect(await f.database.getFirst('SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])).toBeNull()
+    expect(await f.database.getAll("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [indexName])).toEqual([])
+    expect(await f.database.getFirst('SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['agent-task-schedules', version])).toBeNull()
     expect(await f.rows()).toEqual(before)
     f.failExec()
-    expect((await observer.listLatestOccurrences({ planIds: ['plan'] }))[0].claim.id).toBe('existing')
+    expect((await observer.listLatestOccurrences({ planIds: ['plan'], order: 'plan-revision' }))[0].claim.id).toBe('existing')
     expect(await f.rows()).toEqual(before)
   } finally { f.dispose() }
 })

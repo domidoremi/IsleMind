@@ -216,11 +216,22 @@ async function verifyCompressionAbortCleanup() {
 async function verifyCurrentSecurityFixes() {
   for (const [name, version] of Object.entries({
     'decode-uri-component': '0.5.1', 'markdown-it': '14.3.3', 'shell-quote': '1.11.0',
-    compression: '1.8.2', 'source-map-js': '1.2.2', 'node-forge': '1.4.4',
+    compression: '1.8.2', 'source-map-js': '1.2.2', 'node-forge': '1.5.0',
     'fast-xml-parser': '5.12.1', 'cross-spawn': '7.1.1',
   })) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(packageDirectory(name), 'package.json'), 'utf8')).version, version,
       `${name} runs the reviewed compatible security version`)
+  }
+  for (const [consumer, version] of [['@babel/core', '6.3.2'], ['@expo/cli', '7.8.6']]) {
+    const directory = packageDirectory('semver', packageDirectory(consumer))
+    assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).version, version,
+      `${consumer} keeps its supported semver major on the fixed patch`)
+    const semver = require(directory)
+    assert.equal(semver.valid('1.2.3'), '1.2.3')
+    assert.equal(semver.valid('invalid-version'), null)
+    assert.equal(semver.satisfies('1.2.3', '^1.2.0'), true)
+    assert.equal(semver.satisfies('2.0.0', '^1.2.0'), false)
+    assert.equal(semver.satisfies('1.2.3-beta.1', '^1.2.0'), false)
   }
   boundedProbe(`(${verifyXmlParserInterop.toString()})().catch(error => { console.error(error); process.exitCode = 1 })`)
   boundedProbe(`(${verifyWindowsCommandParsing.toString()})()`)

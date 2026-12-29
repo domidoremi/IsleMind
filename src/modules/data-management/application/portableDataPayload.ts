@@ -17,6 +17,7 @@ import {
 } from '@/modules/providers'
 import {
   parseUsagePortableSnapshot,
+  UsageRecordRepositoryDataError,
   type UsagePortableSnapshot,
   type UsagePortableSnapshotRepository,
 } from '@/modules/diagnostics'
@@ -146,7 +147,8 @@ export interface PortableDataApplicationImportPlan {
   readonly conversations: readonly Conversation[]
   /** Local snapshot used for a selective merge or reviewed for full replacement. */
   readonly conversationMergeBase?: readonly Conversation[]
-  readonly settings: Settings | null
+  /** Undefined skips preferences (including language); null restores defaults. */
+  readonly settings: Settings | null | undefined
   readonly languagePreferenceSource?: PortableDataLanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly providerMergeBase?: readonly AIProvider[] | null
@@ -159,6 +161,7 @@ export interface PortableDataApplicationImportPlan {
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
+  readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
@@ -200,7 +203,10 @@ export interface PortableDataPayloadRuntimeDependencies {
   conversations: PortableDataConversationSourcePort
   knowledge: PortableDataKnowledgePort
   workspaces: PortableDataWorkspacePort
-  usage: UsagePortableSnapshotRepository
+  usage: UsagePortableSnapshotRepository & {
+    /** Export can migrate legacy data; reviewing a restore must only read the local ledger. */
+    loadForExport?: UsagePortableSnapshotRepository['load']
+  }
   documents: Pick<DocumentRepository, 'loadSnapshot'>
   recovery: PortableDataRecoveryPort
   now(): number
@@ -260,7 +266,7 @@ export function createPortableDataPayloadRuntime(
       has('mcp') ? dependencies.records.loadMcpServers() : [],
       includeSettings ? dependencies.records.loadLanguagePreferenceSource({ strict: true }) : undefined,
       has('knowledge') ? dependencies.knowledge.exportSnapshot({ signal }) : undefined,
-      has('usage') ? dependencies.usage.load({ signal }) : undefined,
+      has('usage') ? dependencies.usage.loadForExport?.({ signal }) ?? dependencies.usage.load({ signal }) : undefined,
       has('documents') ? dependencies.documents.loadSnapshot({ signal }) : undefined,
       includeSettings ? dependencies.records.loadAgentDefinitions?.() : undefined,
     ])
@@ -404,7 +410,7 @@ export function createPortableDataPayloadRuntime(
                 observabilitySinkApiKeyConfigured: false,
               }),
             )
-          : null
+          : selective ? undefined : null
         const importedSkills = Array.isArray(payload.skills)
           ? payload.skills
               .map(normalizeSkill)
@@ -451,11 +457,12 @@ export function createPortableDataPayloadRuntime(
         let reviewedConversations: Map<string, string> | undefined
         let reviewedFullConversations: readonly Conversation[] | undefined
         let reviewedKnowledgeRevision: string | undefined
-        let reviewedModels: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
+        let reviewedProviderModelConfigurations: ReadonlyMap<string, string> | undefined
+        let reviewedUsage: UsagePortableSnapshot | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
@@ -498,14 +505,27 @@ export function createPortableDataPayloadRuntime(
             reviewedConversations = new Map(sources.conversations
               ?.filter(conversation => collidingConversationIds.has(conversation.id))
               .map(conversation => [conversation.id, JSON.stringify(conversation)]))
-            if (has('models')) reviewedModels = snapshotMatchingRecords(sources.providers, importedProviders, providerModelConfiguration)
             if (has('skills')) reviewedSkills = snapshotMatchingRecords(sources.skills, importedSkills)
             if (has('mcp')) reviewedMcpServers = snapshotMatchingRecords(sources.mcpServers, importedMcpServers)
+            if (has('models')) reviewedProviderModelConfigurations = snapshotMatchingRecords(
+              sources.providers, importedProviders, providerModelConfiguration,
+            )
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
             if (knowledge !== undefined) {
               reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({ signal: options.signal })
+            }
+          }
+          if (has('usage') && importedUsage) {
+            try {
+              reviewedUsage = await dependencies.usage.load({ signal: options.signal })
+            } catch (error) {
+              if (options.signal?.aborted) return cancelledImportResult()
+              if (error instanceof UsageRecordRepositoryDataError) {
+                return { ok: false, kind: 'invalid', reason: 'usage_unreadable' }
+              }
+              throw error
             }
           }
           if (sources.documents && importedDocuments) {
@@ -568,10 +588,10 @@ export function createPortableDataPayloadRuntime(
                   !matchesRecordSnapshot(reviewedWorkspaceSnapshots, workspaceSource.reviewSnapshots)) ||
                 (reviewedWorkspaceLinks && workspaceSource &&
                   overwritesChangedWorkspaceLink(reviewedWorkspaceLinks, workspaceSource.activeScopeLinks, admittedWorkspaceLinks)) ||
-                (reviewedModels && !matchesRecordSnapshot(reviewedModels,
-                  snapshotMatchingRecords(current.providers, importedProviders, providerModelConfiguration))) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||
                 (reviewedMcpServers && !matchesRecordSnapshot(reviewedMcpServers, snapshotMatchingRecords(current.mcpServers, importedMcpServers))) ||
+                (reviewedProviderModelConfigurations && !matchesRecordSnapshot(reviewedProviderModelConfigurations,
+                  snapshotMatchingRecords(current.providers, importedProviders, providerModelConfiguration))) ||
                 (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
             }
             throwIfPortableImportCancelled(options.signal)
@@ -584,9 +604,9 @@ export function createPortableDataPayloadRuntime(
               rejectedPlanReason = 'workspace_link_limit_exceeded'
               return undefined
             }
-            const [currentSettings, currentLanguageSource] = selective && has('settings')
-              ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
-              : [null, 'system'] as const
+            const settings = selective && has('settings') && importedSettings
+              ? mergeSelectiveSettings(await dependencies.records.loadSettings(), importedSettings)
+              : importedSettings
             conversationCount = conversations.length
 
             return {
@@ -595,12 +615,10 @@ export function createPortableDataPayloadRuntime(
               preserveSecureState: selective,
               conversations,
               conversationMergeBase: current?.conversations ?? reviewedFullConversations,
-              settings: selective && has('settings') && importedSettings
-                ? mergeSelectiveSettings(currentSettings, importedSettings)
-                : importedSettings,
-              languagePreferenceSource: isLanguagePreferenceSource(payload.languagePreferenceSource)
+              settings,
+              languagePreferenceSource: settings !== undefined && isLanguagePreferenceSource(payload.languagePreferenceSource)
                 ? payload.languagePreferenceSource
-                : selective && has('settings') ? currentLanguageSource : undefined,
+                : undefined,
               providerMetadata: selective
                 ? mergeProvidersForSelectiveRestore(current?.providers ?? [], importedProviders, selection)
                 : importedProviders,
@@ -613,6 +631,7 @@ export function createPortableDataPayloadRuntime(
               knowledge,
               reviewedKnowledgeRevision,
               usage: importedUsage,
+              reviewedUsage,
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
@@ -762,7 +781,7 @@ function restoreConflictKey({ category, id }: { category: PortableBackupCategory
 function snapshotMatchingRecords<T extends { id: string }>(
   current: readonly T[] | null | undefined,
   incoming: readonly T[],
-  project: (record: T) => unknown = record => record,
+  project: (record: T) => object = record => record,
 ): ReadonlyMap<string, string> {
   const incomingIds = new Set(incoming.map(record => record.id))
   return new Map(current?.filter(record => incomingIds.has(record.id)).map(record => [record.id, JSON.stringify(project(record))]))

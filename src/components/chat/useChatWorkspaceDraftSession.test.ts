@@ -270,6 +270,79 @@ it('restores a late send failure to the original chat after the workspace switch
     attachments: [attachment], restoreIfEmpty: true }))
 })
 
+it('discards a temporary branch including unsent handoffs and late recovery from its old editor', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const previous = owner.result.current
+  const release = previous.holdDirectSubmission()
+  await act(() => previous.applyQuickStartDraft('For this branch only'))
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id]), 'discard'))
+  await act(() => previous.applyQuickStartDraft('Failed send', [photo], true))
+  expect(owner.result.current.drafts).toEqual([])
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  release()
+})
+
+it('keeps draft actions stable and announces insertion to the current listener only', async () => {
+  const first = jest.fn(), current = jest.fn()
+  const owner = await renderHook((listener: ((title: string) => void) | null) =>
+    useChatWorkspaceDraftSession(conversation.id, listener ?? undefined), { initialProps: first })
+  const actions = owner.result.current
+  await act(() => actions.applyQuickStartDraft('Quote', [], true, 'Quote inserted'))
+  const key = owner.result.current.quickStartDraft!.key
+  await owner.rerender(null)
+  expect(owner.result.current.applyQuickStartDraft).toBe(actions.applyQuickStartDraft)
+  await owner.rerender(current)
+  expect(owner.result.current.consumeQuickStartDraft).toBe(actions.consumeQuickStartDraft)
+  await act(() => actions.consumeQuickStartDraft(key))
+  expect(first).not.toHaveBeenCalled()
+  expect(current.mock.calls).toEqual([['Quote inserted']])
+})
+
+it.each(['switches chats', 'unmounts'])('keeps the waiting draft when its previous editor %s before acknowledging insertion', async boundary => {
+  const inserted = jest.fn()
+  const owner = await renderHook((id: string) => useChatWorkspaceDraftSession(id, inserted), { initialProps: conversation.id })
+  await act(() => owner.result.current.applyQuickStartDraft('Quote', [], true, 'Quote inserted'))
+  const previous = owner.result.current
+  if (boundary === 'unmounts') await owner.unmount()
+  else await owner.rerender('other')
+  await act(() => previous.consumeQuickStartDraft(previous.quickStartDraft!.key))
+  const restored = await renderHook(() => useChatWorkspaceDraftSession(conversation.id))
+  expect(restored.result.current.quickStartDraft?.content).toBe('Quote')
+  expect(inserted).not.toHaveBeenCalled()
+})
+
+it('announces a queued prompt only once in the editor that actually inserts it', async () => {
+  const original = jest.fn(), inserted = jest.fn()
+  const home = await renderHook(() => useChatWorkspaceDraftSession(conversation.id, original))
+  await act(() => {
+    home.result.current.applyQuickStartDraft('Continue', [], true, 'Continuation inserted')
+    home.result.current.applyQuickStartDraft('Quote', [], true, 'Quote inserted')
+  })
+  const [first, second] = home.result.current.drafts
+  const expired = home.result.current
+  await home.unmount()
+  const detail = await renderHook(() => useChatWorkspaceDraftSession(conversation.id, inserted))
+  const other = await renderHook(() => useChatWorkspaceDraftSession('other', inserted))
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id])))
+  await act(() => {
+    expired.consumeQuickStartDraft(first.key)
+    other.result.current.consumeQuickStartDraft(first.key)
+  })
+  expect(original).not.toHaveBeenCalled()
+  expect(inserted).not.toHaveBeenCalled()
+  expect(detail.result.current.quickStartDraft?.content).toBe('Continue')
+  await act(() => {
+    detail.result.current.consumeQuickStartDraft(first.key)
+    detail.result.current.consumeQuickStartDraft(first.key)
+  })
+  expect(inserted.mock.calls).toEqual([['Continuation inserted']])
+  expect(detail.result.current.quickStartDraft?.content).toBe('Quote')
+  await act(() => discardChatWorkspaceDraftSession(conversation.id))
+  await act(() => detail.result.current.consumeQuickStartDraft(second.key))
+  expect(inserted).toHaveBeenCalledTimes(1)
+  expect(original).not.toHaveBeenCalled()
+})
+
 it('keeps an unconsumed handoff behind restored text and ignores the old editor consuming it', async () => {
   const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   await act(() => owner.result.current.applyQuickStartDraft('Skill prompt'))
@@ -317,10 +390,12 @@ it('retires an idle editor before it can queue an old turn in a restored chat wi
 it('converts a waiting local queue to a draft once and preserves unrelated workspaces', async () => {
   const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   const other = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'other' })
-  const setup = await renderHook(useChatWorkspaceDraftSession, { initialProps: '__setup__' })
+  const setup = await renderHook(() => useChatWorkspaceDraftSession(null))
+  const imported = await renderHook(useChatWorkspaceDraftSession, { initialProps: '__setup__' })
   const otherStart = other.result.current.applyQuickStartDraft
   const setupStart = setup.result.current.applyQuickStartDraft
   await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), attachments: [photo] }))
+  await act(() => imported.result.current.setPendingStreamingMessage({ ...queued(), conversationId: '__setup__' }))
   const pending = owner.result.current.pendingStreamingMessage
   const invalidate = () => notifyConversationEditorInvalidation(new Set([conversation.id, '__setup__']))
   await act(() => { invalidate(); invalidate(); otherStart('Other'); setupStart('Setup') })
@@ -329,6 +404,11 @@ it('converts a waiting local queue to a draft once and preserves unrelated works
   expect(owner.result.current.drafts).toMatchObject([{ content: queued().content, attachments: [photo], restoreIfEmpty: true }])
   expect(other.result.current.quickStartDraft).toMatchObject({ content: 'Other', restoreIfEmpty: false })
   expect(setup.result.current.quickStartDraft).toMatchObject({ content: 'Setup', restoreIfEmpty: false })
+  expect(imported.result.current.pendingStreamingMessage).toBeNull()
+  expect(imported.result.current.drafts).toMatchObject([{ content: queued().content, attachments: [attachment], restoreIfEmpty: true }])
+  await act(() => discardChatWorkspaceDraftSession('__setup__'))
+  expect(imported.result.current.quickStartDraft).toBeNull()
+  expect(setup.result.current.quickStartDraft?.content).toBe('Setup')
 })
 
 it('allows a direct send displaced by new typing to return only as a waiting draft until its claim settles', async () => {

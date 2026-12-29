@@ -14,6 +14,7 @@ const MESSAGE_MULTI_SELECT_COMPACT_WIDTH = 380
 export function MessageMultiSelectBar({
   count,
   bottomOffset,
+  exportPending = false,
   onCancel,
   onCopy,
   onExport,
@@ -21,6 +22,7 @@ export function MessageMultiSelectBar({
 }: {
   count: number
   bottomOffset: number
+  exportPending?: boolean
   onCancel: () => void
   onCopy: () => void
   onExport: () => void
@@ -63,7 +65,7 @@ export function MessageMultiSelectBar({
         </View>
         <View testID="message-multi-select-actions" style={{ flexDirection: 'row', flex: compact ? undefined : 1, width: compact ? '100%' : undefined, minWidth: 0, gap: 6 }}>
           <MessageSelectionAction label={t('common.copy')} icon="copy" pending={copyPending} onPress={onCopy} />
-          <MessageSelectionAction label={t('messageBubble.export')} icon="download" pending={copyPending} onPress={onExport} />
+          <MessageSelectionAction label={t('messageBubble.export')} icon="download" pending={copyPending || exportPending} onPress={onExport} />
           <MessageSelectionAction label={t('common.delete')} icon="delete" danger onPress={onDelete} />
           <MessageSelectionAction label={t('common.cancel')} icon="close" onPress={onCancel} />
         </View>

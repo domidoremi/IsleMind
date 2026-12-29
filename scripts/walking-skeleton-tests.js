@@ -1376,6 +1376,7 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
   let runCreatedRow
   let runCreatedRequestSnapshot
   const persistedTransitions = []
+  const storedStreamCheckpoints = []
   const result = await assistantRuntime.executeActivity({
     runId,
     kind: 'chat',
@@ -1435,6 +1436,9 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
     },
     async onPersisted(event) {
       persistedTransitions.push(event)
+      if (event.journalEntry.type === 'stream.event') {
+        storedStreamCheckpoints.push((await persistence.get(runId))?.checkpoint)
+      }
       if (event.journalEntry.type !== 'run.created') return
       runCreatedRow = await database.getFirst(
         'SELECT workspaceWritebackHandoffJson FROM assistant_runs WHERE id = ?',
@@ -1543,30 +1547,18 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
     ],
     'activity checkpoints journal bounded citation, text, tool, usage, and trace evidence',
   )
-  assert.deepEqual(
-    persistedTransitions.filter((event) => event.journalEntry.type === 'stream.event')
-      .map((event) => event.run.checkpoint),
-    [
-      { outputText: '', streamEventCount: 1 },
-      { outputText: 'Durable ', streamEventCount: 2 },
-      { outputText: '', streamEventCount: 3 },
-      { outputText: '', streamEventCount: 4 },
-      { outputText: '', streamEventCount: 5 },
-      { outputText: '', streamEventCount: 6 },
-    ],
-    'normalized events atomically checkpoint ordinary text but exclude an uncompleted tool turn from restored answers',
-  )
+  // After the tool call, its narration is no longer a recoverable answer.
+  // An interruption at any of these commits must expose the same text as the projection.
+  const expectedStreamCheckpoints = ['', 'Durable ', '', '', '', ''].map((outputText, index) =>
+    ({ outputText, streamEventCount: index + 1 }))
+  assert.deepEqual(persistedTransitions.filter(event => event.journalEntry.type === 'stream.event')
+    .map(event => event.run.checkpoint), expectedStreamCheckpoints)
+  assert.deepEqual(storedStreamCheckpoints, expectedStreamCheckpoints)
   assert.equal(persistedTransitions.at(-2).journalEntry.type, 'stream.event')
   assert.equal(persistedTransitions.at(-1).journalEntry.type, 'run.succeeded')
-  assert.deepEqual(
-    persistedTransitions.at(-1).run.checkpoint,
-    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
-    'successful activity completion atomically checkpoints the complete accumulated output',
-  )
-  assert.deepEqual(
-    persistedTransitions.at(-1).run.result,
-    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
-  )
+  const completedCheckpoint = { outputText: 'Durable Chat activity.', streamEventCount: 6 }
+  assert.deepEqual(persistedTransitions.at(-1).run.checkpoint, completedCheckpoint)
+  assert.deepEqual(persistedTransitions.at(-1).run.result, completedCheckpoint)
   const row = await database.getFirst(
     'SELECT kind, workspaceWritebackHandoffJson FROM assistant_runs WHERE id = ?',
     [runId],
@@ -1578,15 +1570,8 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
     'SQLite round-trips the exact populated workspace handoff envelope',
   )
   const stored = await persistence.get(runId)
-  assert.deepEqual(
-    stored?.checkpoint,
-    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
-    'the completed activity output remains readable from SQLite rather than only its in-process projection',
-  )
-  assert.deepEqual(
-    stored?.result,
-    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
-  )
+  assert.deepEqual(stored?.checkpoint, completedCheckpoint, 'successful activity commits the complete output')
+  assert.deepEqual(stored?.result, completedCheckpoint)
   assert.deepEqual(stored?.workspaceWritebackHandoff, workspaceWritebackHandoff)
   assert.equal(Object.isFrozen(stored?.workspaceWritebackHandoff), true, 'decoded workspace handoff evidence is immutable')
 

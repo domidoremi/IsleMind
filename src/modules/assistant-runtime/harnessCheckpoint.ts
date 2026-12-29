@@ -19,6 +19,7 @@ export interface RunSnapshot {
   readonly parentRunId?: AssistantRunId
   readonly taskKind?: AssistantRun['taskKind']
   readonly status: AssistantRunStatus
+  readonly cancellationRequested?: true
   readonly sequence: number
   readonly agentId?: string
   readonly agentRevision?: number
@@ -32,6 +33,7 @@ export interface RunSnapshot {
 
 export function projectRunSnapshot(run: AssistantRun): RunSnapshot {
   return Object.freeze({ id: run.id, status: run.status, sequence: run.journalSequence,
+    ...(run.cancellationRequestedAt !== undefined ? { cancellationRequested: true as const } : {}),
     ...(run.rootRunId ? { rootRunId: run.rootRunId } : {}),
     ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
     ...(run.taskKind ? { taskKind: run.taskKind } : {}),

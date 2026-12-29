@@ -1,4 +1,4 @@
-import { createConversationComposerDraftPersistence, type ConversationComposerDraftPersistence,
+import { composerDraftKeyForConversation, createConversationComposerDraftPersistence,
   type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import { Platform } from 'react-native'
@@ -8,9 +8,9 @@ import {
   loadConversationComposerDraft, loadDeferredConversationComposerDraft, notifyConversationComposerDraftReset,
   prepareConversationDraftRetirement, promoteDeferredConversationComposerDraft, readConversationDraftRecovery, registerConversationDraftAppender,
   releaseConversationComposerDraftPersistence, removeConversationDraftRecovery, resetConversationComposerDrafts, retainConversationDraftRecovery, saveConversationComposerDraft,
-  settleConversationDraftRecovery, subscribeDeferredConversationComposerDrafts,
+  setTemporaryEditorInput, settleConversationDraftRecovery, subscribeDeferredConversationComposerDrafts,
 } from './conversationComposerDraftCommand'
-import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence,
+import { bindConversationStorePersistence, deleteConversationRecord, notifyConversationEditorInvalidation, releaseConversationStorePersistence,
   replaceConversationRecords } from './conversationStorePersistenceCommand'
 
 function deferred<T>() {
@@ -20,13 +20,13 @@ function deferred<T>() {
 }
 
 describe('composer draft append ownership', () => {
-  let owner: ConversationComposerDraftPersistence
+  let owner: ReturnType<typeof createOwner>
   const releases: (() => void)[] = []
   let stored: unknown
   let write: jest.MockedFunction<(value: unknown) => Promise<void>>
   let remove: jest.MockedFunction<() => Promise<void>>
   const createOwner = () => ({ ...createConversationComposerDraftPersistence({
-    storage: { read: async () => stored, write, remove },
+    storage: { read: async () => stored, write, remove }, onTemporaryInputChange: setTemporaryEditorInput,
   }) })
   beforeEach(() => {
     stored = null
@@ -53,6 +53,20 @@ describe('composer draft append ownership', () => {
     await applying
     expect(mounted).toHaveBeenCalledWith('> Source')
     expect(append).not.toHaveBeenCalled()
+  })
+
+  it('keeps excerpts and queued messages for an imported setup namesake out of the new-chat editor', async () => {
+    const setup = jest.fn()
+    releases.push(registerConversationDraftAppender('__setup__', setup))
+    await owner.save('__setup__', 'First question')
+    await appendToConversationComposerDraft('__setup__', '> Imported source')
+    expect(setup).not.toHaveBeenCalled()
+    await expect(deferConversationComposerDraft('__setup__', 'queued', 'Pending question', [], () => true)).resolves.toBe(true)
+    await expect(loadDeferredConversationComposerDraft('__setup__')).resolves.toBeNull()
+    const imported = composerDraftKeyForConversation('__setup__')
+    await expect(loadDeferredConversationComposerDraft(imported)).resolves.toMatchObject({ content: 'Pending question' })
+    await expect(createOwner().load(imported)).resolves.toMatchObject({ content: '> Imported source' })
+    await expect(createOwner().load('__setup__')).resolves.toMatchObject({ content: 'First question' })
   })
 
   it('rejects ambiguous mounted owners instead of choosing one', async () => {
@@ -184,6 +198,19 @@ describe('composer draft append ownership', () => {
     expect((await owner.load('chat'))?.documents?.[0].documentId).toBe('old')
   })
 
+  it('does not create a durable orphan if a temporary branch is discarded while reading an excerpt target', async () => {
+    owner.openTemporary('branch')
+    const pending = deferred<Awaited<ReturnType<typeof owner.load>>>()
+    jest.spyOn(owner, 'load').mockReturnValueOnce(pending.promise)
+    const applying = appendToConversationComposerDraft('branch', '> Excerpt')
+    notifyConversationEditorInvalidation(new Set(['branch']), 'discard')
+    await owner.finishTemporary('branch', false)
+    pending.resolve(null)
+    await expect(applying).rejects.toThrow('draft_owner_changed')
+    expect(write).not.toHaveBeenCalled()
+    expect(await createOwner().load('branch')).toBeNull()
+  })
+
   it('does not append after a reset during the saved-draft read', async () => {
     const pending = deferred<Awaited<ReturnType<typeof owner.load>>>()
     jest.spyOn(owner, 'load').mockReturnValueOnce(pending.promise)
@@ -210,6 +237,23 @@ describe('composer draft append ownership', () => {
         if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
         else Reflect.deleteProperty(globalThis, 'window')
       })
+    })
+
+    it('warns for unsent temporary text until the final editor is cleared, saved or discarded', async () => {
+      owner.openTemporary('branch')
+      owner.openTemporary('scene')
+      expect(warns()).toBe(false)
+      await owner.save('branch', 'New thought')
+      expect(warns()).toBe(true)
+      await owner.remove('branch')
+      expect(warns()).toBe(false)
+      await owner.save('branch', 'Continuation')
+      await owner.save('scene', 'Question')
+      await owner.finishTemporary('branch', true)
+      expect(warns()).toBe(true)
+      await owner.finishTemporary('scene', false)
+      expect(warns()).toBe(false)
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
     })
 
     it.each(['commit', 'acceptance', 'deletion', 'reset', 'unbind'] as const)(

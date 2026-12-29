@@ -556,6 +556,10 @@ export interface StartAssistantRunInput {
   modelOperationSession?: AssistantModelOperationSession
   /** Per-invocation transport binding; does not own run state or survive persistence. */
   providerGateway?: ProviderGateway
+  /** Positive evidence for this invocation only: lookup confirmed absence and
+   * preparation or resource admission failed before any budget or journal
+   * write was attempted. Never a retry grant. */
+  onPreparationRejected?: (runId: AssistantRunId) => void
   onPersisted?: AssistantRunProjection
 }
 
@@ -752,6 +756,8 @@ export interface AssistantRunGovernance {
   /** Reconcile stale process-owned accounting before writing recovery events.
    * The callback must be checked at commit time so live invocations are preserved. */
   recoverInterrupted?(isActiveRoot: (rootRunId: string) => boolean): Promise<void>
+  /** Synchronous, before created() can persist any accounting. */
+  assertCreationAdmission?(): void
   created(run: AssistantRun): Promise<void>
   lifecycle(run: AssistantRun): Promise<void>
   beforeAttempt(run: AssistantRun, target: ProviderExecutionTarget, contextSummaryAttemptId?: string): Promise<void>

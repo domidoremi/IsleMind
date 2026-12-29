@@ -197,6 +197,43 @@ it('keeps search available while filters are closed and limits approval to the d
   expect(screen.queryByTestId('memory-review-summary')).toBeNull()
 })
 
+it('requires all pending targets in the preview without blocking on hidden non-targets', async () => {
+  const active: MemoryItem = { ...memory, id: 'active', content: 'Local active', status: 'active' }
+  const hidden = { ...memory, id: 'later', content: 'Local pending' }
+  const confirm = jest.fn(), reject = jest.fn(), expand = jest.fn()
+  const page = (ordered: MemoryItem[], expanded = false, busy = false) => <MemoryReviewSection {...props}
+    memories={ordered} filteredMemories={ordered} pendingMemories={[memory, hidden]} filteredPendingMemories={[memory, hidden]}
+    memoryReviewSummary={buildMemoryReviewSummary(ordered)} memoryStatusCounts={{ active: 1, pending: 2, disabled: 0 }}
+    memoryStatusFocus="all" memoryReviewFocus="all" memoryPreviewLimit={2} showAllMemories={expanded}
+    visibleMemories={expanded ? ordered : ordered.slice(0, 2)} confirmingMemories={busy}
+    onSetShowAllMemories={expand} onConfirmPendingMemories={confirm} onRejectPendingMemories={reject}
+    renderItemRow={({ key, description }) => <Text key={key}>{description}</Text>} />
+  const mixed = [memory, active, hidden]
+  const screen = await render(page(mixed))
+  const approve = 'contextPanel.confirmFilteredPendingMemoriesTitle'
+  const discard = 'contextPanel.rejectFilteredPendingMemoriesTitle'
+  expect(screen.queryByText(hidden.content)).toBeNull()
+  expect(screen.queryByLabelText(approve)).toBeNull()
+  expect(screen.queryByLabelText(discard)).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: /contextPanel.pendingMemory.*contextPanel.showAllMemories/ }))
+  expect(expand).toHaveBeenCalledWith(true)
+  expect(confirm).not.toHaveBeenCalled()
+  expect(reject).not.toHaveBeenCalled()
+  await screen.rerender(page(mixed, true, true))
+  expect(screen.getByText(hidden.content)).toBeVisible()
+  expect(screen.getByLabelText(approve)).toBeDisabled()
+  expect(screen.getByLabelText(discard)).toBeDisabled()
+  await screen.rerender(page(mixed, true))
+  await fireEvent.press(screen.getByLabelText(approve))
+  expect(confirm).toHaveBeenCalledWith([memory, hidden], true)
+  await screen.rerender(page(mixed))
+  expect(screen.queryByLabelText(discard)).toBeNull()
+  await screen.rerender(page([memory, hidden, active]))
+  expect(screen.queryByText(active.content)).toBeNull()
+  await fireEvent.press(screen.getByLabelText(discard))
+  expect(reject).toHaveBeenCalledWith([memory, hidden])
+})
+
 it('explicitly clears native busy state when a memory review is cancelled or finishes', async () => {
   const screen = await render(<MemoryReviewSection {...props} confirmingMemories />)
   const labels = [

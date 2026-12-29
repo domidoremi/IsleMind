@@ -124,11 +124,60 @@ it('can be imported without starting either preflight or the collector', () => {
   expectReadOnly(result)
 })
 
-async function completedTaskEvidence(change = () => {}) {
+async function cancellationEvidence(output, failTerminal) {
+  const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+  const { createTaskRuntime, createSqliteTaskPersistence } = require('../src/modules/tasks')
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  const runId = 'e4-cancel-pending', taskId = 'e4-task-cancel-pending'
+  const runs = createSqliteAssistantRunPersistence(provider), tasks = createSqliteTaskPersistence(provider)
+  const initial = store => ({ ...store, async appendAndSave(entry, ...args) {
+    if (entry.type === failTerminal) throw new Error('Terminal write rolled back')
+    await store.appendAndSave(entry, ...args)
+  } })
+  let now = 0
+  const dependencies = { ids: { next: kind => kind }, clock: { now: () => ++now } }
+  const harness = persistence => createAssistantRuntime({ ...dependencies, persistence,
+    providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
+  const taskRuntime = persistence => createTaskRuntime({ ...dependencies, persistence,
+    policyEvaluator: { evaluate: async () => ({ outcome: 'allowed', reasonCode: 'e4-local-fixture' }) } })
+  const read = async () => ({ runs: [{ run: await runs.get(runId), journal: await runs.list(runId) }],
+    tasks: [{ task: await tasks.get(taskId), journal: await tasks.list(taskId) }] })
+  try {
+    const assistant = harness(initial(runs)), task = taskRuntime(initial(tasks))
+    const streaming = Promise.withResolvers(), running = Promise.withResolvers()
+    const execution = assistant.executeActivity({ runId, kind: 'chat', conversationId: 'e4-runtime-fixture',
+      responseMessageId: runId + '-message', context: { schema: 'islemind.context-snapshot.v1', id: runId + '-context', createdAt: 0,
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+      executor: { async execute({ checkpointTextDelta }) {
+        for (let offset = 0; offset < output.length; offset += 37) await checkpointTextDelta(output.slice(offset, offset + 37))
+        streaming.resolve()
+        return new Promise(() => {})
+      } } })
+    await Promise.race([streaming.promise, execution.then(result => { throw new Error(JSON.stringify(result)) })])
+    const run = await assistant.cancel(runId)
+    expect((await task.create({ taskId, toolId: 'e4-effect', idempotencyKey: taskId })).ok).toBe(true)
+    const effect = task.execute(taskId, { execute() { running.resolve(); return new Promise(() => {}) } })
+    await Promise.race([running.promise, effect.then(result => { throw new Error(JSON.stringify(result)) })])
+    const before = { cancellations: { run, task: await task.cancel(taskId) }, ...await read() }
+    if (failTerminal) {
+      const kind = failTerminal.split('.')[0]
+      expect(before.cancellations[kind]).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(before[kind + 's'][0].journal.at(-1).type).toBe(kind + '.cancellation-requested')
+    }
+    expect((await harness(runs).recoverInterruptedRuns()).ok).toBe(true)
+    expect((await taskRuntime(tasks).recoverInterruptedTasks()).ok).toBe(true)
+    const after = await read()
+    expect(after.runs[0].run.status).toBe('cancelled')
+    expect(after.tasks[0].task.status).toBe('cancelled')
+    return { before, after }
+  } finally { native.close() }
+}
+
+async function interruptionEvidence(change = () => {}, failTerminal) {
   const { createTaskRuntime } = require('../src/modules/tasks')
   const { createInMemoryTaskStore } = require('../src/modules/tasks/testing/inMemoryTaskStore')
   const host = runEntry({ args: [], entry: false })
-  const { receipt, snapshotChecks, expectedFile } = vm.runInContext('({ receipt, snapshotChecks, expectedFile })', host.context)
+  const { receipt, snapshotChecks, expectedFile, expectedOutput } = vm.runInContext('({ receipt, snapshotChecks, expectedFile, expectedOutput })', host.context)
   const id = 'e4-task-completed'
   const persistence = createInMemoryTaskStore()
   let now = 0
@@ -142,11 +191,13 @@ async function completedTaskEvidence(change = () => {}) {
   } })
   expect(result.ok).toBe(true)
   const read = async () => JSON.parse(JSON.stringify({ task: await persistence.get(id), journal: await persistence.list(id) }))
-  const before = { session: 'first', journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 },
+  const cancelled = JSON.parse(JSON.stringify(await cancellationEvidence(expectedOutput, failTerminal)))
+  const before = { ...cancelled.before, session: 'first', journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 },
     foreignKeys: { foreign_keys: 1 }, integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [],
-    file: { text: expectedFile }, runs: [], tasks: [await read()] }
+    file: { text: expectedFile }, tasks: [await read(), ...cancelled.before.tasks] }
   expect(await runtime().recoverInterruptedTasks()).toEqual({ ok: true, value: [] })
-  const after = { ...before, session: 'second', tasks: [await read()] }
+  const after = { ...before, ...cancelled.after, session: 'second', tasks: [await read(), ...cancelled.after.tasks] }
+  delete after.cancellations
   change(before, after, receipt.effects)
   snapshotChecks(before, 'before death')
   snapshotChecks(after, 'after SIGKILL', before)
@@ -154,8 +205,27 @@ async function completedTaskEvidence(change = () => {}) {
   return receipt.checks.filter(item => item.outcome === 'fail').map(item => item.name)
 }
 
-it('accepts one acknowledged task and unchanged terminal evidence across restart', async () => {
-  expect(await completedTaskEvidence()).toEqual([])
+it('accepts one completed task and both acknowledged cancellations unchanged across restart', async () => {
+  expect(await interruptionEvidence()).toEqual([])
+})
+
+describe.each([['run', 'e4-cancel-pending'], ['task', 'e4-task-cancel-pending']])('%s cancellation before SIGKILL', (kind, id) => {
+  const row = snapshot => snapshot[kind + 's'].find(item => item[kind].id === id)
+  it('cannot count a terminal write by the recovery owner as an acknowledgement before death', async () => {
+    expect(await interruptionEvidence(undefined, kind + '.cancelled')).toContainEqual(expect.stringContaining(id))
+  })
+  it.each([
+    ['lost acknowledgement', before => { delete before.cancellations[kind] }],
+    ['failed command', before => { before.cancellations[kind].ok = false }],
+    ['different receipt', before => { before.cancellations[kind].value.completedAt++ }],
+    ['missing request', (before, after) => { for (const s of [before, after]) row(s).journal.at(-2).type = kind + '.started' }],
+    ['wrong owner', (before, after) => { for (const s of [before, after]) row(s).journal.at(-1)[kind + 'Id'] = 'other' }],
+    ['changed terminal row', (_, after) => { row(after)[kind].completedAt++ }],
+    ['rewritten journal', (_, after) => { row(after).journal.at(-2).occurredAt++ }],
+    ['lost after death', (_, after) => { after[kind + 's'] = after[kind + 's'].filter(item => item[kind].id !== id) }],
+  ])('rejects %s', async (_, change) => {
+    expect(await interruptionEvidence(change)).toContainEqual(expect.stringContaining(id))
+  })
 })
 
 it.each([
@@ -168,7 +238,7 @@ it.each([
   ['effect from another launch', (_, __, effects) => { effects[0].session = 'old' }],
   ['effect before durable start', (_, __, effects) => { effects[0].durable.status = 'queued' }],
 ])('cannot certify a completed task on restart: %s', async (_, change) => {
-  expect(await completedTaskEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
+  expect(await interruptionEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
 })
 
 describe('process identity across an interruption', () => {
@@ -242,6 +312,223 @@ describe('process identity across an interruption', () => {
     await expect(restart([absent])).rejects.toThrow(/running app PID/)
     await expect(restart(['42 43\nstatus=0'], 'sigkill')).rejects.toThrow(/exactly one/)
     await expect(restart(['42\nstatus=0', absent, '94\nstatus=0'], 'am-kill', 'current')).rejects.toThrow(/transition/)
+  })
+})
+
+function chatInterruptionFixture(provider, id, conversationId, responseMessageId, prompt) {
+  const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+  const prefix = vm.runInContext('networkPrefix', runEntry({ args: [], entry: false }).context)
+  const store = createSqliteAssistantRunPersistence(provider)
+  const ready = Promise.withResolvers()
+  const runtime = () => createAssistantRuntime({ persistence: store, clock: { now: Date.now }, ids: { next: () => id },
+    providerGateway: { describe: () => undefined, async *stream() {
+      yield { type: 'text-delta', text: prefix }
+      if (prompt === 'E4_HOLD') await new Promise(() => {})
+    } } })
+  const execution = runtime().execute({ runId: id, responseMessageId,
+    request: { schema: require('../src/core').CHAT_REQUEST_SCHEMA, conversationId, providerId: 'e4-provider', model: 'e4-model',
+      messages: [{ id: 'user', role: 'user', text: prompt }], generationParameterSources: {} },
+    context: { schema: 'islemind.context-snapshot.v1', id: 'context', createdAt: Date.now(),
+      conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+    onPersisted({ journalEntry }) { if (journalEntry.data?.eventType === 'text-delta') ready.resolve() },
+  })
+  const read = async message => ({ conversation: { id: conversationId, messages: [message] },
+    messages: [{ id: responseMessageId, ordinal: 1, messageJson: JSON.stringify(message) }],
+    runs: [{ run: await store.get(id), journal: await store.list(id) }] })
+  return { prefix, execution, ready, runtime, read }
+}
+
+describe('production Chat process interruption', () => {
+  const id = 'e4-production-chat', conversationId = 'e4-conversation', responseMessageId = 'e4-reply'
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  afterAll(() => native.close())
+  let snapshots
+  beforeAll(async () => {
+    const { prefix, execution, ready, runtime, read } = chatInterruptionFixture(provider, id, conversationId, responseMessageId, 'E4_HOLD')
+    await Promise.race([ready.promise, execution.then(result => { throw new Error(JSON.stringify(result)) })])
+    const reply = { id: responseMessageId, role: 'assistant', status: 'streaming', content: prefix, responseText: prefix }
+    const before = await read({ ...reply, responseLifecycle: { stage: 'generating', history: [{ stage: 'generating' }] } })
+    const recovered = await runtime().recoverInterruptedRuns()
+    expect(recovered.ok).toBe(true)
+    const traceId = `harness-pause-v1:${id}:${recovered.value[0].journalSequence}`
+    const after = await read({ ...reply, responseLifecycle: { stage: 'paused', history: [{ stage: 'paused', traceId }] } })
+    snapshots = { before, after, requests: [{ mode: 'hold' }] }
+  })
+
+  async function collect(change = () => {}) {
+    const host = runEntry({ args: [], entry: false })
+    const { receipt, parse } = vm.runInContext('({ receipt, parse: JSON.parse })', host.context)
+    const evidence = parse(JSON.stringify(snapshots))
+    receipt.requests.push({ mode: 'earlier-scenario' })
+    change(evidence)
+    host.context.terminalChatRecovery = async () => {}
+    let interrupted = false, reads = 0
+    host.context.command = async (name, args) => {
+      if (name === 'release-boot') return
+      if (name === 'inspect-boot') return { ready: true }
+      if (name === 'setup-chat') return { conversationId, title: 'E4' }
+      if (name === 'inspect-chat' && args.id === conversationId) {
+        if (interrupted) return evidence.after
+        if (++reads === 1) return { ...evidence.before, messages: [] } // SQLite projection lags the run.
+        return evidence.before
+      }
+      throw new Error('Unexpected command: ' + name)
+    }
+    host.context.capture = () => {}
+    host.context.device = args => {
+      if (args[2] === 'tap') receipt.requests.push(...evidence.requests)
+      return '<node text="E4"/><node resource-id="message-input" enabled="true" focused="true" text="E4_HOLD"/>'
+        + '<node resource-id="send-button" enabled="true" bounds="[0,0][10,10]"/>'
+    }
+    host.context.until = async (work, description) => {
+      const found = await work() || await work()
+      if (!found) throw new Error('Timed out: ' + description)
+      return found
+    }
+    host.context.interrupt = async mechanism => {
+      expect(mechanism).toBe('force-stop')
+      interrupted = true
+      if (evidence.replay) receipt.requests.push({ mode: 'hold' })
+    }
+    try { await host.context.productionChat() } finally { expectReadOnly(host) }
+    return { reads, interrupted, failures: receipt.checks.filter(check => check.outcome === 'fail').map(check => check.name) }
+  }
+
+  it('waits for the message checkpoint and accepts the real Harness process_restart pause', async () => {
+    expect(await collect()).toEqual({ reads: 2, interrupted: true, failures: [] })
+  })
+
+  it.each([
+    ['missing message row', e => { e.before.messages = [] }],
+    ['different request', e => { e.before.runs[0].run.lifecycleCheckpoint.request.messages[0].text = 'other' }],
+    ['missing provider checkpoint', e => { delete e.before.runs[0].run.lifecycleCheckpoint }],
+    ['foreign reply in run.created', e => { e.before.runs[0].journal[0].data.responseMessageId = 'other' }],
+    ['missing journal text', e => { e.before.runs[0].journal.at(-1).data.text = '' }],
+    ['wrong conversation', e => { e.before.conversation.id = 'other' }],
+    ['lost request', e => { e.requests = [] }],
+    ['closed request', e => { e.requests[0].closedAt = 'closed' }],
+    ['duplicate request', e => { e.requests.push({ mode: 'hold' }) }],
+  ])('does not force-stop without an acknowledged prefix: %s', async (_, change) => {
+    await expect(collect(change)).rejects.toThrow(/Timed out: provider prefix|one open Chat provider request/)
+  })
+
+  it.each([
+    ['failed run with a different completed same-text reply and no persisted message', ({ after }) => {
+      Object.assign(after.runs[0].run, { status: 'failed', failure: { code: 'interrupted' } })
+      Object.assign(after.conversation.messages[0], { id: 'other', status: 'done' })
+      after.messages = []
+    }],
+    ['unrelated run', e => { e.after.runs[0].run.id = 'other' }],
+    ['duplicate run', e => { e.after.runs.push(e.after.runs[0]) }],
+    ['spurious result', e => { e.after.runs[0].run.result = { outputText: 'done' } }],
+    ['missing checkpoint', e => { delete e.after.runs[0].run.checkpoint }],
+    ['rewritten journal', e => { e.after.runs[0].journal[0].occurredAt++ }],
+    ['second pause', e => { e.after.runs[0].journal.push(e.after.runs[0].journal.at(-1)) }],
+    ['unrelated pause', e => { e.after.runs[0].journal.at(-1).data.reason = 'budget_exhausted' }],
+    ['different same-text reply', e => { e.after.conversation.messages[0].id = 'other' }],
+    ['wrong SQLite row', e => { e.after.messages[0].id = 'other' }],
+    ['wrong persisted message', e => {
+      const row = e.after.messages[0]
+      row.messageJson = JSON.stringify({ ...JSON.parse(row.messageJson), id: 'other' })
+    }],
+    ['unflushed pause', e => { e.after.messages = e.before.messages }],
+    ['duplicate persisted message', e => { e.after.messages.push(e.after.messages[0]) }],
+    ['truncated response', e => { e.after.conversation.messages[0].responseText = 'short' }],
+    ['unrelated pause trace', e => { e.after.conversation.messages[0].responseLifecycle.history[0].traceId = 'other' }],
+    ['provider replay', e => { e.replay = true }],
+  ])('does not certify an invalid restart: %s', async (_, change) => {
+    expect((await collect(change)).failures.length).toBeGreaterThan(0)
+  })
+})
+
+describe('terminal Chat projection interruption', () => {
+  const conversationId = 'e4-gap', responseMessageId = 'e4-gap-assistant', id = 'e4-complete'
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  afterAll(() => native.close())
+  let fixture
+  beforeAll(async () => {
+    const { prefix, execution, runtime, read } = chatInterruptionFixture(provider, id, conversationId, responseMessageId, 'E4_COMPLETE')
+    const result = await execution
+    expect(result.ok).toBe(true)
+    const placeholder = { id: responseMessageId, role: 'assistant', status: 'streaming', content: '', responseLifecycle: { stage: 'preparing' } }
+    const gap = { conversationId, responseMessageId, result, snapshot: await read(placeholder) }
+    expect(await runtime().recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+    const after = await read({ ...placeholder, status: 'done', content: prefix, responseText: prefix,
+      completedAt: result.value.completedAt, responseLifecycle: { stage: 'completed' } })
+    fixture = { gap, after, requests: [{ mode: 'complete' }] }
+  })
+
+  async function collect(change = () => {}) {
+    const host = runEntry({ args: [], entry: false })
+    const { receipt, parse } = vm.runInContext('({ receipt, parse: JSON.parse })', host.context)
+    const evidence = parse(JSON.stringify(fixture))
+    change(evidence)
+    receipt.requests.push({ mode: 'hold' })
+    let reads = 0
+    host.context.command = async (name, args) => {
+      if (name === 'terminal-gap') {
+        receipt.requests.push(...evidence.requests)
+        return evidence.gap
+      }
+      if (name !== 'inspect-chat' || args.id !== conversationId) throw new Error('Unexpected command: ' + name)
+      if (++reads === 1 && evidence.lag) return { ...evidence.after, messages: evidence.gap.snapshot.messages }
+      return evidence.after
+    }
+    host.context.device = args => expect(args).toContain('islemind://chat/' + conversationId)
+    host.context.capture = () => {}
+    host.context.interrupt = jest.fn(async mechanism => {
+      expect(mechanism).toBe('sigkill')
+      if (evidence.replay) receipt.requests.push({ mode: 'complete' })
+    })
+    host.context.until = async work => {
+      const result = await work() || await work()
+      if (!result) throw new Error('Missing reconstructed reply')
+      return result
+    }
+    try { await host.context.terminalChatRecovery() } finally {
+      if (!reads) expect(host.context.interrupt).not.toHaveBeenCalled()
+      expectReadOnly(host)
+    }
+    return { reads, interruptions: host.context.interrupt.mock.calls.length,
+      failures: receipt.checks.filter(check => check.outcome === 'fail').map(check => check.name) }
+  }
+
+  it('waits for the durable reply after the conversation has already updated', async () => {
+    expect(await collect(e => { e.lag = true })).toEqual({ reads: 2, interruptions: 1, failures: [] })
+  })
+
+  it.each([
+    ['reply already visible', e => { e.gap.snapshot.conversation = e.after.conversation }],
+    ['reply already persisted', e => { e.gap.snapshot.messages = e.after.messages }],
+    ['no placeholder', e => { e.gap.snapshot.messages = [] }],
+    ['different successful run', e => { e.gap.result.value.id = 'other' }],
+    ['wrong run status', e => { e.gap.snapshot.runs[0].run.status = 'running' }],
+    ['missing terminal event', e => { e.gap.snapshot.runs[0].journal.pop() }],
+    ['wrong output length', e => { e.gap.snapshot.runs[0].journal.at(-1).data.outputLength-- }],
+    ['missing request', e => { e.requests = [] }],
+    ['duplicated request', e => { e.requests.push({ mode: 'complete' }) }],
+  ])('requires a real projection gap before killing the app: %s', async (_, change) => {
+    await expect(collect(change)).rejects.toThrow(/precondition/)
+  })
+
+  it.each([
+    ['outdated response text', e => { e.after.conversation.messages[0].responseText = '' }],
+    ['different SQLite message identity', e => {
+      const row = e.after.messages[0]
+      row.messageJson = JSON.stringify({ ...JSON.parse(row.messageJson), id: 'other' })
+    }],
+    ['duplicate projection', e => { e.after.messages.push(e.after.messages[0]) }],
+    ['unrelated completion time', e => { e.after.conversation.messages[0].completedAt++ }],
+  ])('does not acknowledge invalid reconstruction: %s', async (_, change) => {
+    await expect(collect(change)).rejects.toThrow('Missing reconstructed reply')
+  })
+
+  it.each([
+    ['missing successful run', e => { e.after.runs = [] }],
+    ['rewritten terminal event', e => { e.after.runs[0].journal.at(-1).occurredAt++ }],
+    ['provider replay', e => { e.replay = true }],
+  ])('rejects a matching message with %s', async (_, change) => {
+    expect((await collect(change)).failures.length).toBeGreaterThan(0)
   })
 })
 

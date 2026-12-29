@@ -7,8 +7,10 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
-  assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
+  collectAdmittedScheduleRecovery, assertQualificationForeground, createQualificationShell,
+  waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
+  assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleData, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
@@ -31,7 +33,7 @@ function device(args, input, binary = false) {
   return execFileSync(adb, ['-s', serial, ...args], { input, encoding: binary ? undefined : 'utf8',
     windowsHide: true, timeout: 120000, maxBuffer: 32 * 1024 * 1024 })
 }
-function shell(text) { return device(['shell', text]).trim() }
+const shell = createQualificationShell(device, pkg)
 function read(name) {
   try { return JSON.parse(shell(`run-as ${pkg} cat files/${name}`)) } catch { return undefined }
 }
@@ -134,11 +136,12 @@ async function waitForAppState(previous, target) {
 function waitForStartup(id) {
   return until(() => { const value = read('stage9-result.json'); return value?.id === id && value }, 'fonts-ready production navigation root')
 }
-async function launch(mode = 'bench') {
+async function launch(mode = 'bench', restartScheduleLaunchId) {
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Qualification package private storage is not inspectable')
   runId = crypto.randomUUID()
   shell(`am force-stop ${pkg}`)
-  const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}`)
+  const probe = restartScheduleLaunchId ? ` --es stage9RestartScheduleLaunchId ${restartScheduleLaunchId}` : ''
+  const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}${probe}`)
   if (mode === 'app') {
     const result = await waitForStartup(runId)
     assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
@@ -163,7 +166,6 @@ async function command(name, args = {}, timeout = 180000) {
   return result.value
 }
 function send(name, args) { write('stage9-command.json', JSON.stringify({ id: crypto.randomUUID(), runId, name, args })) }
-function front() { assert(shell('dumpsys activity activities | grep mResumedActivity').includes(pkg), 'Input/capture requires the isolated app in front') }
 function stats(values) {
   const sorted = [...values].sort((a, b) => a - b)
   assert(sorted.length > 0 && sorted.every(Number.isFinite))
@@ -260,7 +262,7 @@ async function matrix() {
       const pause = record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
       if (kind === 'background') {
         assert.equal(pause.kind, kind)
-        front(); shell('input keyevent KEYCODE_HOME')
+        shell('input keyevent KEYCODE_HOME')
         await sleep(3000)
         const hidden = record('actual-background', await waitForAppState(pause.lifecycle, 'background'))
         write('stage9-release.json', runId)
@@ -291,12 +293,11 @@ async function matrix() {
     const samples = []
     for (let index = 0; index < 10; index++) { await command('hide'); samples.push(await command('show')) }
     record('ui', { samples, stats: stats(samples.map(value => value.elapsedMs)) })
-    front()
+    assertQualificationForeground(shell, pkg)
     fs.writeFileSync(path.join(out, 'availability-first-page.png'), device(['exec-out', 'screencap', '-p'], undefined, true))
     shell(`dumpsys gfxinfo ${pkg} reset`)
     await command('frames-start')
     for (let index = 0; index < 30; index++) {
-      front()
       shell(index % 2 ? 'input swipe 530 750 530 1950 350' : 'input swipe 530 1950 530 750 350')
       await sleep(100)
     }
@@ -305,7 +306,6 @@ async function matrix() {
     await command('frames-start')
     const concurrentRefresh = command('refresh', { models: 2000 })
     for (let index = 0; index < 24; index++) {
-      front()
       shell(index % 2 ? 'input swipe 530 750 530 1950 350' : 'input swipe 530 1950 530 750 350')
       await sleep(100)
     }
@@ -427,54 +427,69 @@ async function lifecycleQualification() {
   const identity = installedIdentity()
   const events = []
   const record = (name, value) => { events.push({ name, value, at: new Date().toISOString() }); save('lifecycle-progress.json', events); return value }
-  const assertData = (seed, value) => {
-    assert.deepEqual(value.conversation, seed.conversation, 'Acknowledged conversation changed')
-    assert.deepEqual(value.document, seed.document, 'Acknowledged document changed')
-    assert.deepEqual(value.compact, seed.compact, 'Acknowledged continuation changed')
-    assert.deepEqual(value.integrity, [{ integrity_check: 'ok' }])
-    assert.deepEqual(value.foreignKeyViolations, [])
-    assert.equal(value.journal.journal_mode, 'wal')
-    assert.equal(value.synchronous.synchronous, 2)
-    assert.equal(value.foreignKeys.foreign_keys, 1)
-  }
   try {
-    await launch()
+    const { ready: bench } = await launch()
+    if (!profile.internet) {
+      assert.deepEqual(record('schedule-preflight', await command('lifecycle-schedule-preflight')), { idle: true })
+    }
     const preferences = record('offline-preferences', await command('prepare-startup'))
-    const launchApp = async (name, previous) => {
-      const value = record(name, await launch('app'))
+    const launchApp = async (name, previous, restartScheduleLaunchId) => {
+      const value = record(name, await launch('app', restartScheduleLaunchId))
       assertQualificationLifecycleLaunch(preferences, value, previous)
       assert.deepEqual(readAndroidPids(shell, pkg), [String(value.pid)], 'App PID changed after startup')
       return value
     }
-    const startup = await launchApp('full-app-launch')
+    const { startup, cancelledAdmission } = profile.internet ? { startup: await launchApp('full-app-launch') }
+      : await collectAdmittedScheduleRecovery(bench, { readPids: () => readAndroidPids(shell, pkg), record, command, launchApp })
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
+    const created = profile.internet ? undefined : record('once-schedule', await command('lifecycle-schedule'))
+    const missingSource = profile.internet ? undefined : record('missing-source-schedule', await command('lifecycle-schedule-missing-source'))
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
     const started = []
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
-    const input = { documentId: seed.document.id, runIds }
-    const inspect = async (name, owner) => {
-      const snapshot = await command('lifecycle-inspect', input)
+    const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId,
+      sourceScheduleLaunchId: profile.internet ? undefined : startup.runId,
+      admittedScheduleLaunchId: profile.internet ? undefined : bench.runId }
+    const inspect = async (name, owner, armed, previousResult) => {
+      const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
-      assertQualificationLifecycleRead(owner, value)
-      assertData(seed, value)
+      assertQualificationLifecycleRead(owner, value, cancelledAdmission)
+      assertQualificationLifecycleData(seed, value)
+      if (!profile.internet) {
+        assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
+        assertQualificationLifecycleSchedule(startup.runId, missingSource, value.sourceSchedule, 'source')
+      }
+      if (armed) assertQualificationRestartSchedule(startup.runId, armed, value, previousResult)
       return value
     }
     const before = await inspect('before-background', startup)
+    if (!profile.internet) assertQualificationScheduleStarts(before, [created.plan, missingSource.plan])
     assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
+    const pendingReturn = profile.internet ? undefined : record('schedule-before-background', await command('lifecycle-schedule-before-background'))
     const beforePid = String(startup.pid)
     shell('input keyevent KEYCODE_HOME')
     await sleep(1500)
     const hidden = await waitForAppState(before.lifecycle, 'background')
     const background = record('background', { pid: shell(`pidof ${pkg}`), lifecycle: hidden })
     assert.equal(background.pid, beforePid)
+    if (!profile.internet) {
+      record('schedule-deadline-in-background', await waitForBackgroundSchedule(startup, pendingReturn, before.lifecycle, hidden,
+        { shell, sleep, readLifecycle: () => read('stage9-lifecycle.json') }))
+      input.backgroundScheduleLaunchId = startup.runId
+    }
     shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId}`)
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
     const active = await waitForAppState(hidden, 'active')
     const foreground = await inspect('foreground-read', startup)
+    if (pendingReturn) {
+      assertQualificationBackgroundSchedule(startup, pendingReturn, hidden, foreground)
+      assertQualificationScheduleStarts(foreground, [created.plan, missingSource.plan, pendingReturn.plan])
+    }
     assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
+    const armed = profile.internet ? undefined : record('schedule-before-stop', await command('lifecycle-schedule-before-stop'))
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
     const beforeKill = await waitForAppState(active, 'background')
@@ -484,12 +499,16 @@ async function lifecycleQualification() {
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
     await until(() => readAndroidPids(shell, pkg).length === 0, 'qualification process death')
-    let restarted = await launchApp('after-kill-startup', startup)
-    const recovered = await inspect('after-kill-recovery', restarted)
+    if (!profile.internet) record('schedule-deadline-while-stopped',
+      await waitForStoppedSchedule(startup.runId, armed, beforeKill.at(-1), { shell, sleep }))
+    let restarted = await launchApp('after-kill-startup', startup, armed ? startup.runId : undefined)
+    const recovered = await inspect('after-kill-recovery', restarted, armed)
+    if (pendingReturn) assert.deepEqual(recovered.backgroundSchedule, foreground.backgroundSchedule, 'Recovery changed the foreground catch-up result')
     assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
       restarted = await launchApp(`repeat-startup-${index}`, restarted)
-      const next = await inspect(`repeat-read-${index}`, restarted)
+      const next = await inspect(`repeat-read-${index}`, restarted, armed, recovered.restartSchedule)
+      if (pendingReturn) assert.deepEqual(next.backgroundSchedule, foreground.backgroundSchedule, 'Restart changed the foreground catch-up result')
       assert.deepEqual(next.runs, recovered.runs, 'Recovery duplicated or modified a terminal journal')
     }
     const productionAfter = publicSnapshot('after-lifecycle')
@@ -497,6 +516,9 @@ async function lifecycleQualification() {
     assert.deepEqual(productionAfter.apks, productionBefore.apks)
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
+      scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed-overdue-on-return-and-restart',
+      missingSourceRecovery: profile.internet ? 'not-tested-network-profile' : 'once-saved-agent-missing-source-no-replay',
+      admittedScheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-synthetic-harness-paused-on-restart-then-cancellation-preserved',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],
       completedAt: new Date().toISOString() })
@@ -524,7 +546,8 @@ async function main() {
     const env = environment(), identity = performanceIdentity(build, installedIdentity(), env)
     runId = crypto.randomUUID()
     await collectPerformanceLaunch({ runId, history, usage, identity, shell, command, waitForStartup, installedHash: installedApkHash,
-      readStatus: () => read('stage9-status.json'), waitForWarmStartup, prompt: promptWarmStartup,
+      readStatus: () => read('stage9-status.json'), readLifecycle: () => read('stage9-lifecycle.json'),
+      waitForWarmStartup, prompt: promptWarmStartup,
       record: raw => save(LAUNCH_FILE, raw) })
     return
   }

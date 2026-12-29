@@ -2,12 +2,27 @@ import { isSavedDocumentIdentity } from '@/core'
 import { CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT, isSavedDocumentAttachmentId } from '../domain/conversationTextAttachments'
 
 export const CONVERSATION_COMPOSER_DRAFT_SCHEMA = 'islemind.composer-drafts.v1' as const
+const SCOPED_DRAFT_SCHEMA = 'islemind.composer-drafts.scoped.v1'
 export const CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH = 50_000
 export const CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH = 128
 export const CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS = 24
 export const CONVERSATION_COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1_000
 export const CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX = 'composer-'
 const MAX_DEFERRED_DRAFTS = 24
+
+// Setup has no conversation ID. Preserve its historical key and escape actual IDs
+// in the same namespace, including IDs which already look like escaped keys.
+export const SETUP_COMPOSER_DRAFT_KEY = '__setup__'
+const CONVERSATION_PREFIX = '__chat__:'
+
+export function composerDraftKeyForConversation(id: string): string {
+  return id === SETUP_COMPOSER_DRAFT_KEY || id.startsWith(CONVERSATION_PREFIX) ? CONVERSATION_PREFIX + id : id
+}
+
+export function composerDraftConversationId(key: string): string | undefined {
+  if (key === SETUP_COMPOSER_DRAFT_KEY) return undefined
+  return key.startsWith(CONVERSATION_PREFIX) ? key.slice(CONVERSATION_PREFIX.length) : key
+}
 
 export interface ConversationComposerDraftRecord {
   key: string
@@ -71,7 +86,7 @@ export class ConversationComposerDraftConflictError extends Error {
 }
 
 export interface ConversationComposerDraftEnvelope {
-  schema: typeof CONVERSATION_COMPOSER_DRAFT_SCHEMA
+  schema: typeof CONVERSATION_COMPOSER_DRAFT_SCHEMA | typeof SCOPED_DRAFT_SCHEMA
   drafts: readonly ConversationComposerDraftRecord[]
   deferredDrafts?: readonly ConversationComposerDraftRecord[]
 }
@@ -112,6 +127,11 @@ export interface ConversationComposerDraftPersistence {
 type DeferredDraft = ConversationComposerDraftRecord & { submissionId: string }
 type DraftRecords = { drafts: ReadonlyMap<string, ConversationComposerDraftRecord>; deferredDrafts: readonly DeferredDraft[] }
 
+interface ManagedComposerDraftPersistence extends ConversationComposerDraftPersistence {
+  openTemporary(key: string): void
+  finishTemporary(key: string, saved: boolean): Promise<void>
+}
+
 function draftMergeBase(
   record: ConversationComposerDraftRecord | undefined,
   ignoredSubmissionIds: ReadonlySet<string> | undefined,
@@ -124,13 +144,23 @@ export function createConversationComposerDraftPersistence(dependencies: {
   now?: () => number
   hasAcceptedSubmission?: (draftKey: string, submissionId: string) => Promise<boolean>
   readDraftOwner?: (draftKey: string) => Promise<ConversationComposerDraftOwner | null>
-}): ConversationComposerDraftPersistence {
+  /** Optional bulk lookup for eviction. Missing keys still use readDraftOwner. */
+  readDraftOwners?: (keys: readonly string[]) => Promise<ReadonlyMap<string, ConversationComposerDraftOwner | null>>
+  onTemporaryInputChange?: (hasInput: boolean) => void
+}): ManagedComposerDraftPersistence {
   const now = dependencies.now ?? Date.now
   const readDraftOwner = dependencies.readDraftOwner
   const readRecoveryGeneration = readDraftOwner && (async (key: string) => (await readDraftOwner(key))?.generation ?? null)
   let records: DraftRecords | undefined
   let loading: Promise<DraftRecords> | undefined
   let mutationTail: Promise<void> = Promise.resolve()
+  // An unsent branch or scene has no durable conversation to reopen. Keep its
+  // editor across route changes without evicting a real chat's saved draft.
+  const temporary = new Map<string, { record?: ConversationComposerDraftRecord; saved: boolean }>()
+
+  function syncTemporaryInput() {
+    dependencies.onTemporaryInputChange?.([...temporary.values()].some(editor => !!editor.record))
+  }
 
   async function readRecords(): Promise<DraftRecords> {
     const raw = await dependencies.storage.read()
@@ -146,11 +176,18 @@ export function createConversationComposerDraftPersistence(dependencies: {
     return loading
   }
 
-  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const run = () => dependencies.storage.runExclusive?.(operation) ?? operation()
-    const result = mutationTail.then(run, run)
+  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = mutationTail.then(operation, operation)
     mutationTail = result.then(() => undefined, () => undefined)
     return result
+  }
+
+  function exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return dependencies.storage.runExclusive?.(operation) ?? operation()
+  }
+
+  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    return serialize(() => exclusive(operation))
   }
 
   function activeDeferred(records: DraftRecords): readonly DeferredDraft[] {
@@ -166,7 +203,10 @@ export function createConversationComposerDraftPersistence(dependencies: {
     // Reserve a slot for the acknowledged edit, even when timestamps tie.
     if (edited && !drafts.includes(edited)) drafts[drafts.length - 1] = edited
     const deferredDrafts = activeDeferred(next)
-    if (drafts.length || deferredDrafts.length) await dependencies.storage.write({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts,
+    // Older tabs must reject an escaped key rather than take it for another chat's ID.
+    const scoped = drafts.some(hasEscapedKey) || deferredDrafts.some(hasEscapedKey)
+    if (drafts.length || deferredDrafts.length) await dependencies.storage.write({
+      schema: scoped ? SCOPED_DRAFT_SCHEMA : CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts,
       ...(deferredDrafts.length ? { deferredDrafts } : {}) })
     else await dependencies.storage.remove()
     if (!dependencies.storage.runExclusive) records = { drafts: new Map(drafts.map(record => [record.key, record])), deferredDrafts }
@@ -194,8 +234,39 @@ export function createConversationComposerDraftPersistence(dependencies: {
     return admission
   }
 
-  async function confirmDraftOwner(key: string, owner: ConversationComposerDraftOwner | undefined) {
-    if (owner && owner.generation !== (await readDraftOwner?.(key))?.generation) throw new Error('draft_owner_changed')
+  async function reclaimableDrafts(
+    candidates: readonly ConversationComposerDraftRecord[], matchesOwner: typeof matchesPrimaryOwner,
+  ) {
+    const retired = new Set<ConversationComposerDraftRecord>()
+    if (readDraftOwner) {
+      const keys = [...new Set(candidates.map(record => record.key))]
+      const owners = new Map(await dependencies.readDraftOwners?.(keys))
+      for (const key of keys) {
+        if (!owners.has(key)) owners.set(key, await readDraftOwner(key))
+      }
+      for (const record of candidates) {
+        if (!matchesOwner(record, owners.get(record.key) ?? null)) retired.add(record)
+      }
+    }
+    // A crash can leave a committed submission in either lane. Each write needs only one free slot.
+    if (!retired.size && dependencies.hasAcceptedSubmission) {
+      for (const record of candidates) {
+        if (record.submissionId && await wasAccepted(record)) {
+          retired.add(record)
+          break
+        }
+      }
+    }
+    return retired
+  }
+
+  async function preparePrimaryWrite(drafts: Map<string, ConversationComposerDraftRecord>, key: string, generation?: string) {
+    if (drafts.size > CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS) {
+      const others = [...drafts.values()].filter(record => record.key !== key)
+      for (const record of await reclaimableDrafts(others, matchesPrimaryOwner)) drafts.delete(record.key)
+    }
+    // Deletion may also have overtaken this edit while checking the other drafts.
+    return !readDraftOwner || generation === (await readDraftOwner(key))?.generation
   }
 
   async function resolveMergeBase(
@@ -206,7 +277,53 @@ export function createConversationComposerDraftPersistence(dependencies: {
     return await wasAccepted(candidate) ? { accepted: candidate } : { base: candidate }
   }
 
+  async function promoteTemporary(key: string): Promise<void> {
+    const editor = temporary.get(key)
+    if (!editor?.saved) return
+    const { record } = editor
+    if (record && !await wasAccepted(record) && !await isRetiredRecovery(record)) {
+      const current = await currentRecords()
+      // A newer tab may already have edited the newly saved conversation.
+      if (!current.drafts.has(key)) {
+        const drafts = new Map(current.drafts).set(key, record)
+        if (await preparePrimaryWrite(drafts, key, record.recoveryGeneration)) await persist({ ...current, drafts }, key)
+      }
+    }
+    temporary.delete(key)
+    syncTemporaryInput()
+  }
+
+  function primaryForMutation(key: string): DraftRecords | Promise<DraftRecords> {
+    const editor = temporary.get(key)
+    if (!editor) return currentRecords()
+    if (editor.saved) return promoteTemporary(key).then(currentRecords)
+    return { drafts: new Map(editor.record ? [[key, editor.record]] : []), deferredDrafts: [] }
+  }
+
+  function persistPrimary(next: DraftRecords, key: string) {
+    const editor = temporary.get(key)
+    if (!editor) return persist(next, key)
+    editor.record = next.drafts.get(key)
+    syncTemporaryInput()
+  }
+
   return Object.freeze({
+    openTemporary(key: string) {
+      if (!temporary.has(key)) temporary.set(key, { saved: false })
+    },
+    finishTemporary(key: string, saved: boolean) {
+      return serialize(async () => {
+        const editor = temporary.get(key)
+        if (!saved || !editor?.record) {
+          temporary.delete(key)
+          syncTemporaryInput()
+          return
+        }
+        // A lock or storage failure leaves the transfer pending for the next read or edit.
+        editor.saved = true
+        await exclusive(() => promoteTemporary(key))
+      })
+    },
     ...(readRecoveryGeneration ? { tracksRecoveryGeneration: true } : {}),
     append(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>, files?: DraftAppendFiles): Promise<void> {
       const normalizedKey = normalizeConversationComposerDraftKey(key)
@@ -215,7 +332,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
       return enqueue(async () => {
         const owner = await admission
         if (owner === null) throw new Error('draft_owner_changed')
-        const current = await currentRecords()
+        const current = await primaryForMutation(normalizedKey)
         const drafts = new Map(current.drafts)
         const stored = drafts.get(normalizedKey)
         const { base: previous } = await resolveMergeBase(stored, ignoredSubmissionIds, owner)
@@ -225,8 +342,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
           : ignoredSubmissionIds?.has(files.submissionId) || await dependencies.hasAcceptedSubmission?.(normalizedKey, files.submissionId))
         drafts.set(normalizedKey, { key: normalizedKey, content: appendConversationDraftText(previous?.content ?? '', addition), updatedAt: now(),
           ...(previous?.documents ? { documents: previous.documents } : {}), ...(owner ? { recoveryGeneration: owner.generation } : {}) })
-        await confirmDraftOwner(normalizedKey, owner)
-        await persist({ ...current, drafts }, normalizedKey)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, owner?.generation)) throw new Error('draft_owner_changed')
+        await persistPrimary({ ...current, drafts }, normalizedKey)
         if (files) files.excluded = !!excludeFiles
       })
     },
@@ -238,7 +355,12 @@ export function createConversationComposerDraftPersistence(dependencies: {
       for (;;) {
         const pending = mutationTail
         await pending
-        const record = (await currentRecords()).drafts.get(normalizedKey)
+        const editor = temporary.get(normalizedKey)
+        if (editor?.saved) {
+          await enqueue(() => promoteTemporary(normalizedKey))
+          continue
+        }
+        const record = editor ? editor.record : (await currentRecords()).drafts.get(normalizedKey)
         let retired: boolean
         let accepted: boolean
         try {
@@ -254,11 +376,11 @@ export function createConversationComposerDraftPersistence(dependencies: {
         if (record?.submissionId && accepted) {
           const submissionId = record.submissionId
           const cleanup = enqueue(async () => {
-            const current = await currentRecords()
+            const current = await primaryForMutation(normalizedKey)
             const drafts = new Map(current.drafts)
             if (drafts.get(normalizedKey)?.submissionId !== submissionId) return false
             drafts.delete(normalizedKey)
-            await persist({ ...current, drafts })
+            await persistPrimary({ ...current, drafts }, normalizedKey)
             return true
           }).catch(() => true) // A cleanup failure does not make the confirmed submission a draft again.
           const cleanupTail = mutationTail
@@ -290,7 +412,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
       return enqueue(async () => {
         const owner = await admission
         if (owner === null) throw new Error('draft_owner_changed')
-        const current = await currentRecords()
+        const current = await primaryForMutation(normalizedKey)
         const drafts = new Map(current.drafts)
         const normalizedContent = normalizeConversationComposerDraftContent(content)
         const previous = drafts.get(normalizedKey)
@@ -319,8 +441,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
             ...(owner ? { recoveryGeneration: owner.generation } : {}),
           })
         }
-        await confirmDraftOwner(normalizedKey, owner)
-        await persist({ ...current, drafts }, normalizedKey)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, owner?.generation)) throw new Error('draft_owner_changed')
+        await persistPrimary({ ...current, drafts }, normalizedKey)
         if (guardedWrite) expectedBase.commit(drafts.get(normalizedKey) ?? null)
         committedBase?.commit(drafts.get(normalizedKey) ?? null)
       })
@@ -330,11 +452,11 @@ export function createConversationComposerDraftPersistence(dependencies: {
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
         if (!normalizedKey) return
-        const current = await currentRecords()
+        const current = await primaryForMutation(normalizedKey)
         if (expectedSubmissionId !== undefined && current.drafts.get(normalizedKey)?.submissionId !== expectedSubmissionId) return
         const drafts = new Map(current.drafts)
         drafts.delete(normalizedKey)
-        await persist({ ...current, drafts })
+        await persistPrimary({ ...current, drafts }, normalizedKey)
       })
     },
 
@@ -350,17 +472,23 @@ export function createConversationComposerDraftPersistence(dependencies: {
       const admission = readRecoveryGeneration?.(normalizedKey)
       void admission?.catch(() => undefined)
       return enqueue(async () => {
-        const current = await currentRecords()
+        if (temporary.get(normalizedKey)?.saved === false) throw new Error('draft_owner_changed')
+        const current = await primaryForMutation(normalizedKey)
         const generation = admission ? await admission : '0'
         if (generation === null || (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey))) {
           throw new Error('draft_owner_changed')
         }
         const active = activeDeferred(current)
-        const deferredDrafts = active.filter(record => record.key !== normalizedKey || (record.recoveryGeneration ?? '0') === generation)
+        let deferredDrafts = active.filter(record => record.key !== normalizedKey || (record.recoveryGeneration ?? '0') === generation)
         const alreadyParked = deferredDrafts.some(record => record.key === normalizedKey && record.submissionId === submissionId)
         const matchesPrimary = current.drafts.get(normalizedKey)?.submissionId === submissionId
         if (alreadyParked && !matchesPrimary && active.length === deferredDrafts.length) return
-        if (!alreadyParked && deferredDrafts.length >= MAX_DEFERRED_DRAFTS) throw new Error('deferred_draft_limit_reached')
+        if (!alreadyParked && deferredDrafts.length >= MAX_DEFERRED_DRAFTS) {
+          const retired = await reclaimableDrafts(deferredDrafts, (record, owner) => (record.recoveryGeneration ?? '0') === owner?.generation)
+          if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) throw new Error('draft_owner_changed')
+          if (!retired.size) throw new Error('deferred_draft_limit_reached')
+          deferredDrafts = deferredDrafts.filter(record => !retired.has(record))
+        }
         const drafts = new Map(current.drafts)
         if (matchesPrimary) drafts.delete(normalizedKey)
         await persist({ drafts, deferredDrafts: alreadyParked ? deferredDrafts : [...deferredDrafts, {
@@ -374,7 +502,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
     loadDeferred(key: string): Promise<ConversationComposerDraftRecord | null> {
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
-        if (!normalizedKey) return null
+        if (!normalizedKey || temporary.get(normalizedKey)?.saved === false) return null
         const current = await currentRecords()
         const active = activeDeferred(current)
         if (!active.some(record => record.key === normalizedKey)) return null
@@ -398,7 +526,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
         if (!normalizedKey || !normalizeSubmissionId(submissionId) || !normalizeSubmissionId(adoptionId)) return null
-        const current = await currentRecords()
+        if (temporary.get(normalizedKey)?.saved === false) return null
+        const current = await primaryForMutation(normalizedKey)
         const deferredDrafts = [...activeDeferred(current)]
         if (!deferredDrafts.some(record => record.key === normalizedKey)) return null
         const generation = readRecoveryGeneration ? await readRecoveryGeneration(normalizedKey) : '0'
@@ -414,9 +543,9 @@ export function createConversationComposerDraftPersistence(dependencies: {
         }
         const { base } = await resolveMergeBase(current.drafts.get(normalizedKey), ignoredSubmissionIds)
         if (base) return null
-        if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) return null
         const adopted = { ...parked, submissionId: adoptionId, ...(readRecoveryGeneration ? { recoveryGeneration: generation } : {}) }
         const drafts = new Map(current.drafts).set(normalizedKey, adopted)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, generation)) return null
         await persist({ drafts, deferredDrafts }, normalizedKey)
         if (await isRetiredRecovery(adopted)) return null
         return copyDraft(adopted)
@@ -426,7 +555,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
     removeDeferred(key: string, expectedSubmissionId?: string): Promise<void> {
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
-        if (!normalizedKey) return
+        if (!normalizedKey || temporary.get(normalizedKey)?.saved === false) return
         const current = await currentRecords()
         const deferredDrafts = current.deferredDrafts.filter(record => record.key !== normalizedKey
           || (expectedSubmissionId !== undefined && record.submissionId !== expectedSubmissionId))
@@ -447,6 +576,11 @@ export function createConversationComposerDraftPersistence(dependencies: {
           }
         }
         await dependencies.storage.remove()
+        for (const [key, editor] of temporary) {
+          if (editor.saved) temporary.delete(key)
+          else editor.record = undefined
+        }
+        syncTemporaryInput()
         records = { drafts: new Map(), deferredDrafts: [] }
       })
     },
@@ -463,14 +597,16 @@ export function normalizeConversationComposerDraftEnvelope(
 function normalizeDraftEnvelope(raw: unknown, now: number) {
   if (raw === null) return { drafts: [], deferredDrafts: [] }
   const candidate = typeof raw === 'object' ? raw as { schema?: unknown; drafts?: unknown; deferredDrafts?: unknown } : undefined
-  if (candidate?.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA || !Array.isArray(candidate.drafts)
+  if (!candidate || (candidate.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA && candidate.schema !== SCOPED_DRAFT_SCHEMA)
+    || !Array.isArray(candidate.drafts)
     || (candidate.deferredDrafts !== undefined && !Array.isArray(candidate.deferredDrafts))) {
     throw new TypeError('invalid_draft_envelope')
   }
 
+  const scoped = candidate.schema === SCOPED_DRAFT_SCHEMA
   const unique = new Map<string, ConversationComposerDraftRecord>()
   for (const item of candidate.drafts) {
-    const record = normalizeDraft(item, now)
+    const record = normalizeDraft(item, now, scoped)
     if (!record) continue
     const previous = unique.get(record.key)
     if (!previous || record.updatedAt >= previous.updatedAt) unique.set(record.key, record)
@@ -483,7 +619,7 @@ function normalizeDraftEnvelope(raw: unknown, now: number) {
   const deferredDrafts: DeferredDraft[] = []
   const seen = new Set<string>()
   for (const item of candidate.deferredDrafts ?? []) {
-    const record = normalizeDraft(item, now)
+    const record = normalizeDraft(item, now, scoped)
     if (!record?.submissionId) continue
     const identity = JSON.stringify([record.key, record.submissionId])
     if (seen.has(identity)) continue
@@ -494,10 +630,16 @@ function normalizeDraftEnvelope(raw: unknown, now: number) {
   return { drafts, deferredDrafts }
 }
 
-function normalizeDraft(item: unknown, now: number): ConversationComposerDraftRecord | undefined {
+function hasEscapedKey(record: ConversationComposerDraftRecord): boolean {
+  return record.key.startsWith(CONVERSATION_PREFIX)
+}
+
+function normalizeDraft(item: unknown, now: number, scoped: boolean): ConversationComposerDraftRecord | undefined {
   if (!item || typeof item !== 'object') return undefined
   const value = item as Partial<ConversationComposerDraftRecord>
-  const key = normalizeConversationComposerDraftKey(value.key)
+  // Unscoped v1 stored raw IDs. Its shared setup key must not migrate into an imported chat.
+  const key = scoped || value.key === SETUP_COMPOSER_DRAFT_KEY ? normalizeConversationComposerDraftKey(value.key)
+    : isDraftId(value.key) ? composerDraftKeyForConversation(value.key) : null
   const content = normalizeConversationComposerDraftContent(value.content)
   const documents = normalizeConversationComposerDraftDocuments(value.documents)
   if (!key || (!content.trim() && !documents.length) || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) return undefined
@@ -535,10 +677,15 @@ function normalizeConversationComposerDraftDocuments(value: unknown): Conversati
   return documents
 }
 
+function isDraftId(value: unknown): value is string {
+  // Imported conversation IDs are exact storage keys, including any surrounding whitespace.
+  return typeof value === 'string' && value.length <= CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH && !!value.trim()
+}
+
 export function normalizeConversationComposerDraftKey(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const key = value.trim()
-  return key && key.length <= CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH ? key : null
+  const id = composerDraftConversationId(value)
+  return id === undefined || (isDraftId(id) && composerDraftKeyForConversation(id) === value) ? value : null
 }
 
 export function normalizeConversationComposerDraftContent(value: unknown): string {
@@ -550,9 +697,15 @@ function normalizeConversationComposerDraftTimestamp(value: number, now: number)
   if (!Number.isFinite(value)) return now
   return Math.min(Math.max(0, value), now)
 }
+
+/** Reformat an already accepted excerpt after an edit, even if the draft now exceeds the send limit. */
+export function joinConversationDraftText(current: string, addition: string): string {
+  return current + (current ? '\n\n' : '') + addition
+}
+
 export function appendConversationDraftText(current: string, addition: string): string {
   if (!addition.trim()) throw new TypeError('empty_draft_addition')
-  const next = current + (current ? '\n\n' : '') + addition
+  const next = joinConversationDraftText(current, addition)
   if (next.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) throw new TypeError('draft_addition_too_large')
   return next
 }

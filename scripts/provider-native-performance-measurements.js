@@ -10,6 +10,7 @@ const { NATIVE_SCHEMA, nativeScenarioIds, summarize, validateNativeReceipt,
 
 const RAW_SCHEMA = 'islemind.provider-native-performance-samples.v1'
 const MEASUREMENT_SCOPE = 'native-latency-and-sampled-memory-association'
+const ANDROID_PSS_TIMEOUT_MS = 30_000 // Stage9ProcessSampler.TIMEOUT_MS
 const androidPss = Object.freeze({
   memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
   memorySampleIntervalMs: 100,
@@ -36,11 +37,13 @@ function measureNativeInterval(sample, sampler = sample) {
   const clock = sample.start.clock
   assert(['android-uptime', 'hermes-performance-now'].includes(clock) && sample.end.clock === clock,
     `${sample.sampleId}: endpoints need the same monotonic clock`)
-  if (['cold-start', 'warm-start'].includes(sample.scenario)) {
-    assert.equal(clock, 'android-uptime', 'Startup samples need native uptime, not a JS or host start clock')
-  }
   assert(time(sample.start.atMs) && time(sample.end.atMs) && sample.end.atMs >= sample.start.atMs,
     `${sample.sampleId}: invalid monotonic interval`)
+  if (['cold-start', 'warm-start'].includes(sample.scenario)) {
+    assert.equal(clock, 'android-uptime', 'Startup samples need native uptime, not a JS or host start clock')
+    // Presentation follows two Choreographer callbacks, even for an immediate resume.
+    assert(sample.end.atMs > sample.start.atMs, sample.sampleId + ': expected a positive startup interval')
+  }
   assert(processId(sample.pidAfter), `${sample.sampleId}: missing observed process identity`)
   if (sample.scenario === 'cold-start') {
     assert((sample.pidBefore === null || processId(sample.pidBefore)) && sample.pidBefore !== sample.pidAfter,
@@ -71,8 +74,74 @@ function measureNativeInterval(sample, sampler = sample) {
     maxUnobservedGapMs = Math.max(maxUnobservedGapMs, memory.atMs - lastAtMs)
     lastAtMs = memory.atMs
   }
+  if (fixedPss && sampler.memorySampleIntervalMs === androidPss.memorySampleIntervalMs) {
+    // Cold sampling starts after process creation, no later than its first
+    // read. UI operations start at sampling; warm resume is already inside
+    // the stricter arm-to-presentation deadline checked on the full receipt.
+    const cold = sample.scenario === 'cold-start'
+    const latestStart = cold ? sample.memorySamples[0].atMs : sample.start.atMs
+    assert(sample.end.atMs - latestStart < ANDROID_PSS_TIMEOUT_MS,
+      sample.sampleId + ': ' + (cold ? 'Startup ' : '') + 'PSS sampler expired before presentation')
+  }
   return { latencyMs: sample.end.atMs - sample.start.atMs,
     maxObservedMemoryBytes, maxUnobservedGapMs: Math.max(maxUnobservedGapMs, sample.end.atMs - lastAtMs) }
+}
+
+const heapScope = 'Hermes heap at operation endpoints; does not observe in-operation peaks'
+
+// Old stream receipts have no heap readings. Hermes can also return null;
+// neither absence nor an incomplete pair is a zero-byte observation.
+function readHeapEndpoints({ memoryBefore, memoryAfter, memoryScope, hermes, dev, sampleId }) {
+  if (memoryBefore == null && memoryAfter == null) return null
+  assert(memoryScope === heapScope && hermes === true && dev === false, sampleId + ': unexpected Hermes heap scope')
+  function used(point) {
+    if (point == null) return null
+    const { usedJSHeapSize, totalJSHeapSize } = point
+    assert([usedJSHeapSize, totalJSHeapSize].every(value => value === null || (Number.isSafeInteger(value) && value > 0)),
+      sampleId + ': invalid Hermes heap endpoint')
+    return usedJSHeapSize
+  }
+  const beforeUsedBytes = used(memoryBefore), afterUsedBytes = used(memoryAfter)
+  return beforeUsedBytes === null || afterUsedBytes === null ? null : { beforeUsedBytes, afterUsedBytes }
+}
+
+function measureUiOperation(receipt) {
+  const { androidObservation, sampleId, runId } = receipt
+  const sample = { ...androidObservation, runId, sampleId, hermesHeapEndpoints: readHeapEndpoints(receipt) }
+  return { sample, metrics: measureNativeInterval(sample) }
+}
+
+function summarizeHeapEndpoints(samples) {
+  let validPairs = 0, maxDelta = null
+  for (const { sampleId, hermesHeapEndpoints: pair } of samples) {
+    if (!pair) continue
+    validPairs++
+    const deltaBytes = pair.afterUsedBytes - pair.beforeUsedBytes
+    if (!maxDelta || deltaBytes > maxDelta.deltaBytes) maxDelta = { sampleId, ...pair, deltaBytes }
+  }
+  return { scope: heapScope, validPairs, missingPairs: samples.length - validPairs, maxDelta }
+}
+
+// One observed maximum per window, not one vote per read. Longer intervals
+// should not dominate the percentiles. These are not continuous peak samples.
+function summarizeMemoryWindows(windows) {
+  const maxima = windows.map(value => value.maxObservedMemoryBytes)
+  const { p50Ms: p50Bytes, p95Ms: p95Bytes, maxMs: maxBytes, percentileMethod } = summarize(maxima)
+  const maxSampleId = windows[maxima.indexOf(maxBytes)].sample.sampleId
+  return { sampleCount: windows.reduce((total, value) => total + value.sample.memorySamples.length, 0),
+    singleReadingWindows: windows.filter(value => value.sample.memorySamples.length === 1).length,
+    windowMaxima: { p50Bytes, p95Bytes, percentileMethod, maxSampleId } }
+}
+
+function summarizeUiBatch(observations) {
+  const samples = observations.map(value => value.sample)
+  checkLaunchWindows(samples)
+  const metrics = observations.map(({ sample, metrics }) => ({ sample, ...metrics }))
+  return { latency: summarize(metrics.map(value => value.latencyMs)),
+    memoryObservation: summarizeMemoryWindows(metrics),
+    maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
+    maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)),
+    hermesHeapEndpoints: summarizeHeapEndpoints(samples) }
 }
 
 function validateSample(sample, conditions) {
@@ -96,16 +165,25 @@ function checkLaunchWindows(samples) {
   for (const launch of Map.groupBy(samples, sample => sample.runId).values()) {
     if (launch.length === 1) continue
     assert(launch.every(sample => sample.pidAfter === launch[0].pidAfter), 'One launch cannot span different processes')
-    // Compare only like clocks. Sort the groups, not the supplied telemetry:
-    // sample references and percentile inputs retain their original order.
-    for (const windows of Map.groupBy(launch, sample => sample.start.clock).values()) {
-      windows.sort((a, b) => a.start.atMs - b.start.atMs || a.end.atMs - b.end.atMs)
-      for (let i = 1; i < windows.length; i++) {
-        const previous = windows[i - 1], current = windows[i]
-        assert(current.scenario !== 'cold-start', 'Only the first observation of a launch can be a cold start')
-        assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
-          current.sampleId + ': overlapping or repeated native observations')
-      }
+  }
+  // Android uptime spans launches, even when a PID is reused. Hermes clocks
+  // restart per launch. Sort only the groups to preserve input reference order.
+  const timelines = Map.groupBy(samples, sample => sample.start.clock === 'android-uptime'
+    ? 'android:' + sample.pidAfter : 'hermes:' + sample.runId)
+  for (const windows of timelines.values()) {
+    if (windows.length === 1) continue
+    windows.sort((a, b) => a.start.atMs - b.start.atMs || a.end.atMs - b.end.atMs)
+    const launches = new Set()
+    const kind = windows[0].start.clock === 'android-uptime' ? 'Android process' : 'Hermes'
+    for (let i = 1; i < windows.length; i++) {
+      const previous = windows[i - 1], current = windows[i]
+      launches.add(previous.runId)
+      assert(current.scenario !== 'cold-start' || !launches.has(current.runId),
+        'Only the first observation of a launch can be a cold start')
+      assert(current.runId === previous.runId || !launches.has(current.runId),
+        current.sampleId + ': a previous launch cannot resume after Android PID reuse')
+      assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
+        current.sampleId + ': overlapping or repeated ' + kind + ' window')
     }
   }
 }
@@ -125,7 +203,7 @@ function summarizeNativeMeasurements(observations) {
     const samples = measured.get(id), latencySamplesMs = samples.map(value => value.latencyMs)
     return { id, latencySamplesMs, ...summarize(latencySamplesMs),
       peakMemoryBytes: samples.reduce((max, value) => Math.max(max, value.maxObservedMemoryBytes), 0),
-      memoryObservation: { sampleCount: samples.reduce((count, value) => count + value.sample.memorySamples.length, 0),
+      memoryObservation: { ...summarizeMemoryWindows(samples),
         maxUnobservedGapMs: samples.reduce((max, value) => Math.max(max, value.maxUnobservedGapMs), 0) },
       sampleReferences: samples.map(value => value.reference) }
   })
@@ -164,6 +242,8 @@ function validateNativeMeasurements(receipt, directory) {
     }
     for (const scenario of expected.scenarios) {
       const supplied = receipt.scenarios.find(value => value.id === scenario.id)
+      // Only the paired launch protocol verifies Hermes heap readings at UI endpoints.
+      assert(!Object.hasOwn(supplied, 'hermesHeapEndpoints'), `${scenario.id}: raw samples do not establish Hermes heap endpoints`)
       for (const field of ['latencySamplesMs', 'peakMemoryBytes', 'memoryObservation', 'sampleReferences']) {
         assert(isDeepStrictEqual(supplied[field], scenario[field]), `${scenario.id}: ${field} does not match raw telemetry`)
       }
@@ -197,5 +277,6 @@ if (require.main === module) {
   try { process.exitCode = main() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
 
-module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, summarizeNativeMeasurements,
+module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, ANDROID_PSS_TIMEOUT_MS, androidPss, boundaries,
+  measureNativeInterval, summarizeNativeMeasurements, measureUiOperation, summarizeUiBatch, summarizeHeapEndpoints,
   buildNativeMeasurementReceipt, validateNativeMeasurements, main }

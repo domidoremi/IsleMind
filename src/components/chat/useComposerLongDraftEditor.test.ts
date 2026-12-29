@@ -10,9 +10,12 @@ function useHarness(
   now: () => number = Date.now,
 ) {
   const [value, setValue] = useState(initialValue);
+  const draft = useRef(initialValue);
   const editor = useComposerLongDraftEditor({
     value,
+    readCurrentContent: () => draft.current,
     onValueChange(nextValue) {
+      draft.current = nextValue;
       onValueChange(nextValue);
       setValue(nextValue);
     },
@@ -68,18 +71,24 @@ async function renderCommitHarness(
   };
   function Harness({ lineHeight = 22 }: { lineHeight?: number }) {
     const [value, setValue] = useState(initialValue);
+    const draft = useRef(initialValue);
+    function setExternalValue(next: string) {
+      draft.current = next;
+      setValue(next);
+    }
     const editor = useComposerLongDraftEditor({
       value,
+      readCurrentContent: () => draft.current,
       onValueChange(nextValue) {
         onValueChange(nextValue);
-        setValue(nextValue);
+        setExternalValue(nextValue);
       },
       markDraftChanged,
       lineHeight,
       verticalPadding: 16,
     });
     useLayoutEffect(() => {
-      current = { value, editor, setExternalValue: setValue };
+      current = { value, editor, setExternalValue };
     });
     return createElement(NativeCommitMeasurement, {
       value,
@@ -219,6 +228,39 @@ describe("useComposerLongDraftEditor", () => {
     await act(() => result.current.editor.redo());
     expect(result.current.value).toBe("alpha\nbeta");
     expect(result.current.editor.selection).toEqual({ start: 0, end: 6 });
+  });
+
+  it("formats an external append before commit and keeps it as the undo baseline", async () => {
+    const view = await renderCommitHarness("Original", {});
+    const appended = "Original\nSpoken next";
+    await act(() => {
+      view.current.editor.changeSelection({ start: 0, end: 8 });
+      view.current.setExternalValue(appended);
+      view.current.editor.applyMarkdown("quote");
+    });
+    expect(view.current.value).toBe("Original\n> Spoken next");
+    expect(view.onValueChange).toHaveBeenCalledTimes(1);
+    await act(() => view.current.editor.undo());
+    expect(view.current.value).toBe(appended);
+    expect(view.current.editor.canUndo).toBe(false);
+    await act(() => view.current.editor.redo());
+    expect(view.current.value).toBe("Original\n> Spoken next");
+  });
+
+  it.each(["undo", "redo"] as const)("does not let %s replace an external append before commit", async action => {
+    const view = await renderCommitHarness("Original", {});
+    await act(() => view.current.editor.changeText("Revised"));
+    if (action === "redo") await act(() => view.current.editor.undo());
+    const appended = view.current.value + "\nSpoken next";
+    view.onValueChange.mockClear();
+    await act(() => {
+      view.current.setExternalValue(appended);
+      view.current.editor[action]();
+    });
+    expect(view.current.value).toBe(appended);
+    expect(view.onValueChange).not.toHaveBeenCalled();
+    expect(view.current.editor.canUndo).toBe(false);
+    expect(view.current.editor.canRedo).toBe(false);
   });
 
   it("records a tool edit against the latest external draft without writing an intermediate value", async () => {

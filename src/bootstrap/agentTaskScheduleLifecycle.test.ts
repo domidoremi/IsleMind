@@ -15,8 +15,10 @@ function fixture() {
     start: jest.fn(async (_foreground: boolean) => {}),
     setForeground: jest.fn(async (_foreground: boolean) => {}),
     refresh: jest.fn(async () => {}),
+    notifyChange: jest.fn(),
     stop: jest.fn(),
     stopAndWait: jest.fn(async () => {}),
+    isRecoveryPending: jest.fn((_claimId: string) => false),
     getSnapshot: jest.fn(() => ({ phase: 'inactive', nextWakeAt: null })),
   }
   const createDriver = jest.fn<Promise<AgentTaskScheduleDriver>, [AgentTaskScheduleLifecycleState]>(async () => driver)
@@ -29,6 +31,7 @@ test('foreground and durable-event updates cannot activate or initialize an inac
   const f = fixture()
   await f.lifecycle.setForeground(true)
   await f.lifecycle.refresh()
+  f.lifecycle.notifyChange()
   expect(f.lifecycle.isActive()).toBe(false)
   expect(f.lifecycle.isForeground()).toBe(false)
   expect(f.createDriver).not.toHaveBeenCalled()
@@ -90,6 +93,23 @@ test('foreground changes during initialization update intent without creating an
   expect(f.driver.start.mock.calls).toEqual([[false]])
 })
 
+test.each(['initialization', 'first tick'])('visibility changes before driver creation cannot mask a %s failure', async stage => {
+  const f = fixture(), initialization = deferred<AgentTaskScheduleDriver>()
+  const failure = new Error('Synthetic startup failure')
+  f.createDriver.mockReturnValueOnce(initialization.promise)
+  const starting = f.lifecycle.start(true)
+  await f.lifecycle.setForeground(false)
+  await f.lifecycle.setForeground(true)
+  if (stage === 'initialization') initialization.reject(failure)
+  else {
+    f.driver.start.mockRejectedValueOnce(failure)
+    initialization.resolve(f.driver)
+  }
+  await expect(starting).rejects.toBe(failure)
+  expect(f.lifecycle.shouldRetryStart()).toBe(true)
+  expect(f.lifecycle.isActive()).toBe(false)
+})
+
 test.each(['async', 'sync'])('a %s initialization failure is fail-closed and only an explicit start retries', async (mode) => {
   const f = fixture(), error = new Error('synthetic initialization failed')
   if (mode === 'async') f.createDriver.mockRejectedValueOnce(error)
@@ -123,13 +143,19 @@ test('an old startup completion cannot deactivate the replacement owner', async 
 test('active foreground and event updates delegate to the existing driver only', async () => {
   const f = fixture()
   await f.lifecycle.start(true)
+  f.lifecycle.notifyChange()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   await f.lifecycle.setForeground(false)
+  f.lifecycle.notifyChange()
   await f.lifecycle.refresh()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   expect(f.driver.setForeground).toHaveBeenCalledWith(false)
   expect(f.driver.refresh).toHaveBeenCalledTimes(1)
   f.lifecycle.stop()
   await f.lifecycle.setForeground(true)
+  f.lifecycle.notifyChange()
   await f.lifecycle.refresh()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   expect(f.driver.setForeground).toHaveBeenCalledTimes(1)
   expect(f.driver.refresh).toHaveBeenCalledTimes(1)
 })

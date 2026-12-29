@@ -13,6 +13,8 @@ export interface SqliteExecutor {
 }
 
 export interface SqliteDatabase extends SqliteExecutor {
+  /** Skip a cancelled standalone write before dispatch. Never interrupt an in-flight write or transaction. */
+  run(source: string, parameters?: readonly SqliteValue[], signal?: AbortSignal): Promise<SqliteRunResult>
   /** Skips a cancelled read at the head of the queue. Does not interrupt SQLite once dispatched. */
   getFirst<Row extends object>(source: string, parameters?: readonly SqliteValue[], signal?: AbortSignal): Promise<Row | null>
   /** Skips a cancelled read at the head of the queue. Does not interrupt SQLite once dispatched. */

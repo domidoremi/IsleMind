@@ -12,11 +12,10 @@ import {
   resumePausedConversationMessage,
   stopConversationMessage,
 } from '@/presentation/features/conversations/conversationControlCommand'
-import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
+import { captureConversationRestartCancellation, isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
-import { speakText } from '@/services/speech'
 import type { Attachment, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -24,9 +23,13 @@ import { useChatStore } from '@/store/chatStore'
 import { contentReporting } from '@/bootstrap/contentReporting'
 
 import { MessageBubble } from './MessageBubble'
+import { useChatMessageSpeech } from './useChatMessageSpeech'
 import { AnswerVersionNavigator } from './AnswerVersionNavigator'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
-import { conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup } from '@/modules/conversations'
+import {
+  assertReplyAttachmentsAvailable, ConversationAttachmentUnavailableError,
+  conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup,
+} from '@/modules/conversations'
 import { resolveMessageProviderIdentity } from './messageProviderIdentity'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import {
@@ -119,6 +122,14 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (preview && !previewAttempt) setPreview(undefined)
   }, [preview, previewAttempt])
   const isDraftConversation = useChatStore(state => state.draftConversationIds.has(conversationId))
+  const { onSpeak, onStopSpeaking } = useChatMessageSpeech(conversationId, message.id, getMessageActionSignal, provider, () => {
+    dialog.toast({
+      title: t('speech.readAloudFailed'),
+      message: t('speech.readAloudFailedMessage'),
+      tone: 'danger',
+      dedupeKey: 'chat-read-aloud-failed',
+    })
+  }, selectedMessage.id)
   const capturedProvider = useSettingsStore((state) => message.providerId
     ? state.providers.find((item) => item.id === message.providerId)
     : undefined)
@@ -160,15 +171,17 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
 
   async function confirmRegenerate({ signal, isCurrent }: MessageAction) {
     // An edit or failed version save can change the last answer without leaving the chat.
-    const stillSelected = () => {
+    const selectedConversation = () => {
       const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
-      return current && conversationAnswerGroups(current).at(-1)?.selected === message
+      return current && conversationAnswerGroups(current).at(-1)?.selected === message ? current : undefined
     }
-    if (!stillSelected()) return
+    const current = selectedConversation()
+    if (!current) return
+    assertReplyAttachmentsAvailable(current.messages)
     const target = new AbortController()
     const promptSignal = AbortSignal.any([signal, target.signal])
     const unsubscribe = useChatStore.subscribe((state, previous) => {
-      if (state.conversations !== previous.conversations && !stillSelected()) target.abort()
+      if (state.conversations !== previous.conversations && !selectedConversation()) target.abort()
     })
     promptSignal.addEventListener('abort', unsubscribe, { once: true })
     try {
@@ -180,12 +193,25 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         tone: 'amber',
         signal: promptSignal,
       })
-      if (!confirmed || promptSignal.aborted || !isCurrent() || !stillSelected()) return
+      if (!confirmed || promptSignal.aborted || !isCurrent()) return
+      const latest = selectedConversation()
+      if (!latest) return
+      assertReplyAttachmentsAvailable(latest.messages)
     } finally {
       target.abort()
     }
     onDismissLink?.()
-    await regenerateLastConversationAssistant(conversationId)
+    await restartAnswer(conversationId)
+  }
+
+  async function restartAnswer(id: string, retryMessageId?: string) {
+    const stopped = captureConversationRestartCancellation(() => useChatStore.getState().conversations.find(item => item.id === id))
+    try {
+      if (retryMessageId !== undefined) await retryConversationMessage(id, retryMessageId)
+      else await regenerateLastConversationAssistant(id)
+    } catch (error) {
+      if (!stopped()) throw error
+    }
   }
 
   function openBranch(item: Message, action: MessageAction) {
@@ -203,7 +229,8 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (!current) return
     const latest = conversationAnswerGroups(current).at(-1)
     if (latest?.messages.includes(item)) {
-      await retryConversationMessage(conversationId, item.id)
+      assertReplyAttachmentsAvailable(current.messages)
+      await restartAnswer(conversationId, item.id)
       return
     }
     await confirmBranch(item, action, true)
@@ -217,6 +244,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   async function confirmBranch(item: Message, action: MessageAction, retry = false) {
     const prefix = branchMessages(item)
     if (!prefix || prefix.at(-1) !== item) return
+    if (retry) assertReplyAttachmentsAvailable(prefix)
     const title = retry ? t('answerVersions.branchRetry') : t('messageBubble.branchChat')
     const confirmed = await dialog.confirm({
       title,
@@ -234,7 +262,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (!id) {
       if (retry) throw new Error('conversation_branch_unavailable')
       dialog.toast({ title: t('messageBubble.branchChatUnavailable'), tone: 'amber' })
-    } else if (retry) await regenerateLastConversationAssistant(id)
+    } else if (retry) await restartAnswer(id)
   }
 
   function prepareMessageDraft(item: Message, prepare: typeof continueChatAgentWorkflow) {
@@ -247,8 +275,11 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     const signal = getMessageActionSignal()
     const action = { signal, isCurrent: captureConversationFeedbackGuard(conversationId, signal) }
     if (!action.isCurrent()) return
-    void run(action).catch(() => {
-      if (action.isCurrent()) onFailure()
+    void run(action).catch(error => {
+      if (!action.isCurrent()) return
+      if (error instanceof ConversationAttachmentUnavailableError) {
+        dialog.toast({ title: t('chat.attachmentUnavailable'), message: t('chat.composerTemporaryAttachments'), tone: 'amber' })
+      } else onFailure()
     })
   }
 
@@ -355,20 +386,8 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
             })
           }
         }}
-        onSpeak={(text) => {
-          const signal = getMessageActionSignal()
-          if (signal.aborted) return
-          const showSpeechFailure = () => {
-            if (signal.aborted) return
-            dialog.toast({
-              title: t('speech.readAloudFailed'),
-              message: t('speech.readAloudFailedMessage'),
-              tone: 'danger',
-              dedupeKey: 'chat-read-aloud-failed',
-            })
-          }
-          void speakText(text, provider, signal, showSpeechFailure).catch(showSpeechFailure)
-        }}
+        onSpeak={onSpeak}
+        onStopSpeaking={onStopSpeaking}
         onQuote={quoteMessage}
         onBranch={isDraftConversation ? undefined : (item) => {
           runMessageAction(action => confirmBranch(item, action), () => {

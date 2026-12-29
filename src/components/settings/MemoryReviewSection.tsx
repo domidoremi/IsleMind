@@ -108,6 +108,15 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
   const [reviewOpen, setReviewOpen] = useState<boolean | undefined>()
   const filtersVisible = filtersOpen ?? (memoryStatusFocus !== 'all' || memorySortMode !== 'updated')
   const reviewVisible = reviewOpen ?? (memoryReviewFocus !== 'all' || canConfirmFilteredMemories || canRejectFilteredMemories)
+  // The preview is a prefix of the same sorted list used for batch review.
+  const targetCount = hasMemoryFilters ? filteredPendingMemories.length : pendingMemories.length
+  const shownPending = showAllMemories ? targetCount : visibleMemories.filter(memory => memory.status === 'pending').length
+  const needsExpansion = shownPending < targetCount
+  const expandLabel = needsExpansion ? [
+    t('contextPanel.pendingMemory'),
+    t('contextPanel.memoryListShowing', { shown: shownPending, total: targetCount }),
+    t('contextPanel.showAllMemories', { count: filteredMemories.length }),
+  ].join(' · ') : ''
   const averageConfidenceLabel = memoryReviewSummary.averageConfidence === undefined ? '-' : `${Math.round(memoryReviewSummary.averageConfidence * 100)}%`
 
   return (
@@ -196,7 +205,21 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
                   ))}
                 </View>
               </View>
-              {canConfirmFilteredMemories ? (
+              {needsExpansion ? (
+                <IslePressable
+                  haptic
+                  accessibilityRole="button"
+                  accessibilityLabel={expandLabel}
+                  accessibilityState={{ expanded: false }}
+                  onPress={() => onSetShowAllMemories(true)}
+                  style={{ ...fullWidthActionStyle, ...secondaryActionSurface(), padding: 10, marginBottom: 10 }}
+                >
+                  <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', textAlign: 'center' }}>
+                    {expandLabel}
+                  </Text>
+                </IslePressable>
+              ) : null}
+              {!needsExpansion && canConfirmFilteredMemories ? (
                 <IslePressable
                   haptic
                   onPress={() => onConfirmPendingMemories(filteredPendingMemories, true)}
@@ -210,7 +233,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
                   </Text>
                 </IslePressable>
               ) : null}
-              {canRejectFilteredMemories ? (
+              {!needsExpansion && canRejectFilteredMemories ? (
                 <IslePressable
                   haptic
                   onPress={() => onRejectPendingMemories(filteredPendingMemories)}
@@ -224,7 +247,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
                   </Text>
                 </IslePressable>
               ) : null}
-              {pendingMemories.length && !hasMemoryFilters ? (
+              {!needsExpansion && pendingMemories.length > 0 && !hasMemoryFilters ? (
                 <IslePressable
                   haptic
                   onPress={() => onConfirmPendingMemories()}

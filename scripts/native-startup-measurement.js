@@ -3,15 +3,9 @@
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { assertQualificationStartupReady, assertQualificationAppStateTransition,
-  qualificationProfile } = require('./native-availability-qualification')
-const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
-const WARM_START_TIMEOUT_MS = 30_000
-
-function assertForeground(shell, pkg) {
-  const resumed = shell('dumpsys activity activities | grep mResumedActivity')
-  const components = resumed.split(/\s+/)
-  assert(components.includes(`${pkg}/.MainActivity`) || components.includes(`${pkg}/${pkg}.MainActivity`), 'Offline app is not in front')
-}
+  qualificationProfile, assertQualificationForeground } = require('./native-availability-qualification')
+const { androidPss, measureNativeInterval, ANDROID_PSS_TIMEOUT_MS } = require('./provider-native-performance-measurements')
+const WARM_START_TIMEOUT_MS = ANDROID_PSS_TIMEOUT_MS
 
 function summarizeStartup(sample) {
   return { schema: `islemind.native-${sample.scenario}.v1`, nativeQualified: false, sample,
@@ -52,7 +46,7 @@ function expectedUsage(usage, command) {
 function checkInspectionProcess(startup, shell, label) {
   const pkg = qualificationProfile(false).package
   assert.equal(shell('pidof ' + pkg), String(startup.pid), 'Process changed during ' + label.toLowerCase() + ' inspection')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
 }
 
 function validateHistoryInspection(receipt, { input, projection }, startup) {
@@ -116,11 +110,19 @@ function assertAbsentProcess(before) {
   assert.equal(before, 'status=1', 'Cold launch requires an absent offline process')
 }
 
+function assertColdLaunch(launch) {
+  assert.equal(typeof launch, 'string', 'Missing Android launch result')
+  const markers = launch.split('\n').map(line => line.trim()).filter(line => /^(Status|LaunchState):/.test(line))
+  assert(markers.includes('Status: ok') && markers.every(line => line === 'Status: ok' || line === 'LaunchState: COLD'),
+    'Expected a successful cold Android launch')
+}
+
 function coldPresentation({ runId, receipt }) {
   assert(receipt?.id === runId && receipt.name === 'startup' && !receipt.error, 'Missing successful cold launch receipt')
   const value = receipt.value
   assertQualificationStartupReady(value)
   const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, memorySampleIntervalMs, memorySamples } = value
+  assert(activityElapsedMs > 0, 'Expected a positive cold startup presentation interval')
   assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected startup PSS interval')
   const sample = { scenario: 'cold-start', runId, sampleId: 'cold-' + runId, pidBefore: null, pidAfter: pid,
     start: { clock, phase: 'process-start', atMs: uptimeMs - processElapsedMs },
@@ -138,10 +140,7 @@ function coldPresentation({ runId, receipt }) {
 function validateColdObservation(raw, { history, usage }) {
   assertColdRunId(raw.runId)
   assertAbsentProcess(raw.before)
-  assert.equal(typeof raw.launch, 'string', 'Missing Android launch result')
-  const markers = raw.launch.split('\n').map(line => line.trim()).filter(line => /^(Status|LaunchState):/.test(line))
-  assert(markers.includes('Status: ok') && markers.every(line => line === 'Status: ok' || line === 'LaunchState: COLD'),
-    'Expected a successful cold Android launch')
+  assertColdLaunch(raw.launch)
   const { summary: { sample }, startupReference, activityStart } = coldPresentation(raw)
   sample.workload = validateStartupWorkload(raw, historyFixture(history), usageFixture(usage), startupReference)
   return { sample, startupReference, activityStart }
@@ -156,12 +155,13 @@ async function collectColdStartup({ runId, shell, waitForStartup, record, histor
   const before = shell(`pidof ${pkg} 2>&1; echo status=$?`)
   assertAbsentProcess(before)
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId} --es stage9StartupPss 1`)
+  assertColdLaunch(launch)
   const receipt = await waitForStartup(runId)
   const raw = { runId, before, launch, receipt }
   record(raw)
   const { summary, startupReference: startup } = coldPresentation(raw)
   assert.equal(shell(`pidof ${pkg}`), String(startup.pid), 'Cold launch process changed')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
   if (expected || retained) {
     summary.sample.workload = await collectStartupWorkload({ expected, retained, startup, command, shell, raw, record })
   }
@@ -180,7 +180,7 @@ function assertRunningProcess(before) {
   assert(/^[1-9]\d*$/.test(before) && Number.isSafeInteger(Number(before)), 'Warm start requires one running offline process')
 }
 
-function validateWarmArm({ status, sampleId, before, armed }) {
+function validateWarmArm({ status, sampleId, before, armed }, cold) {
   const { runId } = status
   assert(typeof sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(sampleId), 'Invalid warm sample ID')
   const prefix = 'warm-' + sampleId + '-'
@@ -191,9 +191,10 @@ function validateWarmArm({ status, sampleId, before, armed }) {
   assert(startup?.runId === runId && startup.clock === 'android-uptime' && startup.fontsLoaded === true
     && Number.isSafeInteger(startup.pid) && startup.pid > 0
     && startup.processStartUptimeMs === status.processStartUptimeMs
-    && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs >= startup.processStartUptimeMs,
+    && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs > startup.processStartUptimeMs,
   'Missing successful warm-start process reference')
   assert.equal(before, String(startup.pid), 'Warm start process changed before arming')
+  if (cold) assert.deepEqual(startup, cold.startupReference, 'Warm observation belongs to another cold startup')
   assert(Number.isSafeInteger(armed.armedAtMs) && armed.armedAtMs >= startup.uptimeMs, 'Warm start was armed before startup')
   const previous = armed.lifecycle
   assert(Array.isArray(previous) && previous.length > 0 && previous.at(-1)?.state === 'active'
@@ -204,7 +205,7 @@ function validateWarmArm({ status, sampleId, before, armed }) {
   return startup
 }
 
-function warmPresentation({ status: { runId }, sampleId, before, armed, receipt }, expected) {
+function warmPresentation({ status: { runId }, sampleId, before, armed, receipt }, expected, cold) {
   const { startupReference: startup, lifecycle: previous } = armed
   assert(receipt?.runId === runId && receipt.sampleId === sampleId && receipt.commandId === armed.commandId,
     'Missing current warm-start presentation receipt')
@@ -223,8 +224,9 @@ function warmPresentation({ status: { runId }, sampleId, before, armed, receipt 
     && 0 <= activityElapsedMs && activityElapsedMs <= processElapsedMs && processElapsedMs <= uptimeMs
     && uptimeMs - processElapsedMs === startup.processStartUptimeMs
     && uptimeMs - activityElapsedMs <= startup.uptimeMs
-    && armed.armedAtMs <= resumeUptimeMs && resumeUptimeMs <= uptimeMs
+    && armed.armedAtMs <= resumeUptimeMs && resumeUptimeMs < uptimeMs
     && uptimeMs - armed.armedAtMs < WARM_START_TIMEOUT_MS, 'Invalid or expired warm-start native timing')
+  if (cold) assert.equal(uptimeMs - activityElapsedMs, cold.activityStart, 'Warm observation changed the cold startup Activity')
   assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected warm-start PSS interval')
   const sample = { scenario: 'warm-start', runId, sampleId, pidBefore: Number(before), pidAfter: pid,
     start: { clock, phase: 'foreground-resume', atMs: resumeUptimeMs },
@@ -232,22 +234,21 @@ function warmPresentation({ status: { runId }, sampleId, before, armed, receipt 
     ...androidPss, memorySamples }
   const summary = summarizeStartup(sample)
   if (expected) assert.deepEqual(receipt.history, expected.projection, 'Warm start did not retain the hydrated history')
-  return { summary, activityStart: uptimeMs - activityElapsedMs }
+  return summary
 }
 
 function validateWarmObservation(raw, { history, usage, startupReference, activityStart }) {
   const expected = historyFixture(history), retained = usageFixture(usage)
+  const cold = { startupReference, activityStart }
   validateWarmStatus(raw.status)
   assertRunningProcess(raw.before)
-  const startup = validateWarmArm(raw)
-  assert.deepEqual(startup, startupReference, 'Warm observation belongs to another cold startup')
-  const { summary: { sample }, activityStart: resumedActivity } = warmPresentation(raw, expected)
-  assert.equal(resumedActivity, activityStart, 'Warm observation changed the cold startup Activity')
+  const startup = validateWarmArm(raw, cold)
+  const { sample } = warmPresentation(raw, expected, cold)
   sample.workload = validateStartupWorkload(raw, expected, retained, startup)
   return { sample }
 }
 
-async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt, history, usage }) {
+async function collectWarmStartup({ status, cold, shell, command, waitForWarmStartup, record, prompt, history, usage }) {
   const expected = expectedHistory(history, command)
   const retained = expectedUsage(usage, command)
   const pkg = validateWarmStatus(status)
@@ -255,18 +256,19 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
   const before = shell(`pidof ${pkg}`)
   assertRunningProcess(before)
-  assertForeground(shell, pkg)
+  if (cold) assert.equal(before, String(cold.startupReference.pid), 'Warm start process changed before arming')
+  assertQualificationForeground(shell, pkg)
   const armed = await command('warm-start-arm', expected ? { sampleId, history: expected.projection } : { sampleId })
   const arm = { status, sampleId, before, armed }
   record(arm)
-  const startup = validateWarmArm(arm)
+  const startup = validateWarmArm(arm, cold)
   prompt({ runId, sampleId, commandId: armed.commandId, timeoutMs: WARM_START_TIMEOUT_MS })
   const receipt = await waitForWarmStartup(runId, sampleId, WARM_START_TIMEOUT_MS)
   const raw = { ...arm, receipt }
   record(raw)
-  const { summary } = warmPresentation(raw, expected)
+  const summary = warmPresentation(raw, expected, cold)
   assert.equal(shell(`pidof ${pkg}`), before, 'Warm start process changed after presentation')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
   if (expected || retained) {
     summary.sample.workload = await collectStartupWorkload({ expected, retained, startup, command, shell, raw, record })
   }

@@ -18,15 +18,34 @@ import type {
 } from '../contracts'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
 import { projectConversationContextSummary, type ConversationContextSummary } from '../domain/conversationContextPolicy'
+import type { ConversationResourceSummary } from '../application/conversationScenePlan'
 import { sameConversationReplacementSnapshot } from '../domain/conversationReplacementSnapshot'
 import {
   CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, type ConversationComposerDraftOwner,
 } from '../application/conversationComposerDraft'
 import { projectConversationProviderReference, type ConversationProviderReferenceReader } from '../application/conversationProviderReferences'
+import { sanitizeAttachmentsForPersistence } from '../application/conversationAttachmentPolicy'
 
 interface ConversationRecordRow {
   id?: string
   payloadJson?: string | null
+}
+
+interface DraftOwnerRow {
+  conversationId: string
+  generation: string
+  ownerId: string | null
+  retiresUnversionedPrimary: number
+}
+
+const SELECT_DRAFT_OWNERS = `SELECT deletion.conversationId, CAST(deletion.revision AS TEXT) AS generation,
+  record.id AS ownerId, deletion.retiresUnversionedPrimary
+  FROM conversation_composer_draft_deletions AS deletion
+  LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId`
+
+function draftOwner(row: DraftOwnerRow | null): ConversationComposerDraftOwner | null {
+  if (!row) return { generation: '0', acceptsUnversionedPrimary: true }
+  return row.ownerId === null ? null : { generation: row.generation, acceptsUnversionedPrimary: row.retiresUnversionedPrimary === 0 }
 }
 
 interface ConversationColumnRow {
@@ -254,14 +273,37 @@ class ConversationPayloadMirrorPendingError extends Error {
   }
 }
 
+async function readMetadata(reader: Pick<SqliteDatabase, 'getFirst'>, conversationId: string, signal?: AbortSignal) {
+  throwIfConversationReadAborted(signal)
+  const row = await reader.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId], signal)
+  throwIfConversationReadAborted(signal)
+  const state = addressedConversationState(row, conversationId)
+  if (!state) return undefined
+  const metadata = parseConversationBase(state, state.messageCount)
+  if (!metadata || !isFullConversationRecord(metadata)) throw new ConversationRepositoryDataError()
+  return metadata
+}
+
+/** For an initialized repository or an existing transaction on the same file. */
+export async function readSqliteConversationResourceSummary(
+  reader: Pick<SqliteDatabase, 'getFirst'>, conversationId: string, signal?: AbortSignal,
+): Promise<ConversationResourceSummary | undefined> {
+  const metadata = await readMetadata(reader, conversationId, signal)
+  if (!metadata) return undefined
+  const { id, resourceScopeOverride, enabledTools, knowledgeSources } = metadata
+  return { id, resourceScopeOverride, enabledTools, knowledgeSources }
+}
+
 export function createSqliteConversationRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
   & Required<ConversationRecordTitleWriter> & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
   & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
     loadContextSummary(id: string, signal?: AbortSignal): Promise<ConversationContextSummary | undefined>
+    loadResourceSummary(id: string, signal?: AbortSignal): Promise<ConversationResourceSummary | undefined>
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
     readComposerDraftOwner(conversationId: string): Promise<ConversationComposerDraftOwner | null>
+    readComposerDraftOwners(conversationIds: readonly string[]): Promise<ReadonlyMap<string, ConversationComposerDraftOwner | null>>
     compareAndReplaceSnapshot(
       target: readonly Conversation[],
       expected: readonly (readonly Conversation[])[],
@@ -465,26 +507,28 @@ export function createSqliteConversationRepository(
     },
     async loadContextSummary(conversationId, signal) {
       throwIfConversationReadAborted(signal)
-      const db = await database()
+      const metadata = await readMetadata(await database(), conversationId, signal)
+      return metadata && projectConversationContextSummary(metadata)
+    },
+    async loadResourceSummary(conversationId, signal) {
       throwIfConversationReadAborted(signal)
-      const row = await db.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId], signal)
-      throwIfConversationReadAborted(signal)
-      const state = addressedConversationState(row, conversationId)
-      if (!state) return undefined
-      const metadata = parseConversationBase(state, state.messageCount)
-      if (!metadata || !isFullConversationRecord(metadata)) throw new ConversationRepositoryDataError()
-      return projectConversationContextSummary(metadata)
+      return readSqliteConversationResourceSummary(await database(), conversationId, signal)
     },
     async readComposerDraftOwner(conversationId) {
       const db = await database()
-      const row = await db.getFirst<{ generation: string; ownerId: string | null; retiresUnversionedPrimary: number }>(
-        `SELECT CAST(deletion.revision AS TEXT) AS generation, record.id AS ownerId, deletion.retiresUnversionedPrimary
-         FROM conversation_composer_draft_deletions AS deletion
-         LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId
-         WHERE deletion.conversationId = ?`, [conversationId],
+      return draftOwner(await db.getFirst<DraftOwnerRow>(
+        `${SELECT_DRAFT_OWNERS} WHERE deletion.conversationId = ?`, [conversationId],
+      ))
+    },
+    async readComposerDraftOwners(conversationIds) {
+      const owners = new Map(conversationIds.map(id => [id, draftOwner(null)]))
+      if (!owners.size) return owners
+      const db = await database()
+      const rows = await db.getAll<DraftOwnerRow>(
+        `${SELECT_DRAFT_OWNERS} WHERE deletion.conversationId IN (SELECT value FROM json_each(?))`, [JSON.stringify(conversationIds)],
       )
-      if (!row) return { generation: '0', acceptsUnversionedPrimary: true }
-      return row.ownerId === null ? null : { generation: row.generation, acceptsUnversionedPrimary: row.retiresUnversionedPrimary === 0 }
+      for (const row of rows) owners.set(row.conversationId, draftOwner(row))
+      return owners
     },
     async hasAcceptedComposerSubmission(id, conversationId) {
       if (!isComposerSubmissionId(id)) return false
@@ -643,14 +687,14 @@ export function createSqliteConversationRepository(
       })
     },
     async save(conversation) {
-      conversation = snapshotPlainData(conversation)
+      conversation = prepareLocalAttachmentRows(snapshotPlainData(conversation))
       const value = await database()
       await value.transaction(async (transaction) => {
         await upsertConversation(transaction, conversation, await needsLegacyPayloadOnInsert(transaction), true)
       })
     },
     async replaceAll(conversations) {
-      conversations = snapshotPlainData(conversations)
+      conversations = snapshotPlainData(conversations).map(prepareLocalAttachmentRows)
       const value = await database()
       await value.transaction(async transaction => {
         await advanceSearchRevision(transaction)
@@ -881,6 +925,17 @@ function assertNormalizedRecoveryCoverage(
   }
   for (const id of recordIds) {
     if (!stateIds.has(id)) throw new ConversationRepositoryDataError()
+  }
+}
+
+// Admission and settings can save live messages without going through the chat store.
+// Prepare both the legacy mirror and normalized rows, never the exact restore snapshot.
+function prepareLocalAttachmentRows(conversation: Conversation): Conversation {
+  if (!conversation.messages.some(message => message.attachments?.length)) return conversation
+  return {
+    ...conversation,
+    messages: conversation.messages.map(message => message.attachments?.length
+      ? { ...message, attachments: sanitizeAttachmentsForPersistence(message.attachments) } : message),
   }
 }
 

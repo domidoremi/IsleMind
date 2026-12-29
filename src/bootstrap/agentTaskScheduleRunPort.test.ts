@@ -35,7 +35,7 @@ test('launches the persisted explicit binding with its fixed run ID and rechecks
   expect(f.start).toHaveBeenCalledTimes(1)
   expect(f.start).toHaveBeenCalledWith({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text },
     { runId: identity.runId, agentRevision: 3, analysisOnly: true, signal,
-      assertCurrent: expect.any(Function), onAdmissionStarted: expect.any(Function) })
+      assertCurrent: expect.any(Function), onAdmissionStarted: expect.any(Function), onPreparationRejected: expect.any(Function) })
   expect(f.readOccurrence).toHaveBeenCalledTimes(2)
   expect(f.getPlan).toHaveBeenNthCalledWith(2, plan.id, signal)
 })
@@ -128,10 +128,34 @@ test('returns an unstarted receipt when preparation loses foreground before the 
 })
 
 test('reports a rejected preparation before the Harness boundary without retrying it', async () => {
-  const f = fixture(), error = new Error('Synthetic start rejection')
+  const f = fixture(), error = new Error('Agent definition is unavailable')
   f.start.mockRejectedValueOnce(error)
   await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).toHaveBeenCalledTimes(1)
+})
+
+test.each(['agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('retains %s when backgrounding interrupts preparation', async reason => {
+  const f = fixture(), controller = new AbortController()
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    scheduled?.onPreparationRejected?.(reason)
+    controller.abort()
+    f.state.foreground = false
+    throw new Error('Synthetic binding mismatch')
+  })
+  expect(await f.port.launch(identity, { signal: controller.signal })).toEqual({
+    runId: identity.runId, kind: 'preparation-failed', reason,
+  })
+})
+
+test.each(['agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('a late %s cannot prove non-admission once Harness was invoked', async reason => {
+  const f = fixture(), error = new Error('Synthetic lost reply')
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    await scheduled?.assertCurrent()
+    scheduled?.onAdmissionStarted?.()
+    scheduled?.onPreparationRejected?.(reason)
+    throw error
+  })
+  await expect(f.port.launch(identity, {})).rejects.toBe(error)
 })
 
 test.each(['active', 'foreground', 'cancelled', 'none'] as const)(
@@ -148,6 +172,18 @@ test.each(['active', 'foreground', 'cancelled', 'none'] as const)(
     expect(f.start).toHaveBeenCalledTimes(1)
   },
 )
+
+test('a confirmed pre-creation refusal after admission started is never requeued on backgrounding', async () => {
+  const f = fixture(), controller = new AbortController()
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    await scheduled?.assertCurrent()
+    scheduled?.onAdmissionStarted?.()
+    controller.abort()
+    scheduled?.onPreparationRejected?.()
+    throw new Error('Synthetic request preparation failure')
+  })
+  expect(await f.port.launch(identity, { signal: controller.signal })).toEqual({ runId: identity.runId, kind: 'preparation-failed' })
+})
 
 test('tracks admission per invocation rather than attaching proof to a reused error', async () => {
   const f = fixture(), controller = new AbortController(), error = new Error('Synthetic reused interruption')

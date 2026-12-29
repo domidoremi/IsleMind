@@ -1,5 +1,5 @@
 import { Platform, StyleSheet } from 'react-native'
-import { fireEvent, render } from '@testing-library/react-native'
+import { fireEvent, render, within } from '@testing-library/react-native'
 import { createInstance, type TFunction } from 'i18next'
 import en from '@/i18n/resources/en.json'
 import ja from '@/i18n/resources/ja.json'
@@ -67,6 +67,61 @@ it('offers direct non-first source selection without opening a default or passin
     conversationId: 'conversation-a', messageId: 'answer-a', citationId: 'source-1',
   } })
   expect(JSON.stringify(citations)).toBe(before)
+})
+
+it.each(['en', 'ja', 'zh-CN'])('distinguishes same-title sections across pages without exposing source text (%s)', async locale => {
+  mockT = i18n.getFixedT(locale)
+  const first = { ...citations[0], title: 'Handbook', chunkIndex: 8 }
+  const last = { ...first, id: 'section/one', title: ' Handbook ', chunkIndex: 0 }
+  const rows = [first, citations[1], citations[2], last]
+  const view = await render(<MessageSources {...props} citations={rows} />)
+  const firstSection = mockT('source.citation', { index: 9 })
+  const lastSection = mockT('source.citation', { index: 1 })
+  const kind = mockT('source.knowledge')
+  const firstLabel = sourceLabel('Handbook · ' + firstSection)
+  const firstChoice = view.getByRole('button', { name: firstLabel })
+  expect(within(firstChoice).getByText(kind + ' · ' + firstSection)).toBeVisible()
+  expect(view.queryByText(kind + ' · ' + lastSection)).toBeNull()
+  await fireEvent.press(view.getByText(mockT('messageBubble.showMoreSources', { count: 1 })))
+  expect(view.getByRole('button', { name: firstLabel })).toBeVisible()
+  const choice = view.getByRole('button', { name: sourceLabel('Handbook · ' + lastSection) })
+  expect(within(choice).getByText(kind + ' · ' + lastSection)).toBeVisible()
+  expect(view.queryByText(first.excerpt!)).toBeNull()
+  expect(view.queryByText(first.url!)).toBeNull()
+  expect(mockPush).not.toHaveBeenCalled()
+  await fireEvent.press(choice)
+  expect(mockPush).toHaveBeenCalledWith({ pathname: '/source', params: {
+    conversationId: 'conversation-a', messageId: 'answer-a', citationId: 'section%2Fone',
+  } })
+})
+
+it('uses list positions for indistinguishable sections and removes them when a title becomes unique', async () => {
+  const rows = [0, 0, -1].map((chunkIndex, index) => ({ ...citations[index], title: 'Notes', chunkIndex }))
+  const view = await render(<MessageSources {...props} citations={rows} />)
+  for (let index = 1; index <= rows.length; index++) {
+    const position = 'Source ' + index + ' of 3'
+    const choice = view.getByRole('button', { name: sourceLabel('Notes · ' + position) })
+    expect(within(choice).getByText(en.source.knowledge + ' · ' + position)).toBeVisible()
+  }
+  expect(view.queryByText(/Captured section/)).toBeNull()
+  await view.rerender(<MessageSources {...props} citations={[rows[0], citations[1], citations[2]]} />)
+  expect(view.getByRole('button', { name: sourceLabel('Notes') })).toBeVisible()
+  expect(view.queryByText(/of 3/)).toBeNull()
+  expect(mockPush).not.toHaveBeenCalled()
+})
+
+it('does not invent sections for memory or make duplicate identities selectable', async () => {
+  const memory = { ...citations[0], type: 'memory' as const, title: 'Café', chunkIndex: 1 }
+  const rows = [memory, { ...memory, title: 'Cafe\u0301', chunkIndex: 2 }, { ...citations[2], title: 'Café', chunkIndex: 0 }]
+  const view = await render(<MessageSources {...props} citations={rows} />)
+  for (const position of ['Source 1 of 3', 'Source 2 of 3']) {
+    const choice = view.getByRole('button', { name: new RegExp(position) })
+    expect(choice).toBeDisabled()
+    await fireEvent.press(choice)
+  }
+  expect(mockPush).not.toHaveBeenCalled()
+  expect(view.queryByText(/Captured section/)).toBeNull()
+  expect(view.getByRole('button', { name: sourceLabel('Café') })).toBeVisible()
 })
 
 it('reveals only three additional sources per action and collapses without navigation', async () => {

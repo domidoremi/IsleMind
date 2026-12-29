@@ -207,6 +207,7 @@ function buildLabels(t: TFunction): ChatWorkspaceReviewLabels & { formatCapacity
   const statusLabels: Readonly<Record<ChatWorkspaceReviewStatus, string>> = {
     pending: t('chat.workspaceReviewStatusPending'),
     'needs-attention': t('chat.workspaceReviewStatusAttention'),
+    duplicate: t('chat.workspaceReviewStatusDuplicate'),
     conflict: t('chat.workspaceReviewStatusConflict'),
     blocked: t('chat.workspaceReviewStatusBlocked'),
   }

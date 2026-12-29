@@ -30,7 +30,7 @@ import {
   type ComposerExternalSubmission,
   type ComposerSendResult,
 } from './composerDraftState'
-import { appendComposerVoiceTranscript, composerVoiceIsBusy, formatComposerVoiceDuration, type ComposerVoiceState } from './composerVoiceState'
+import { composerVoiceIsBusy, formatComposerVoiceDuration, type ComposerVoiceState } from './composerVoiceState'
 import { useComposerVoiceInput } from './useComposerVoiceInput'
 import { useComposerDraftPersistence } from './useComposerDraftPersistence'
 import { ChatWorkspaceDraftContext } from './useChatWorkspaceDraftSession'
@@ -213,7 +213,7 @@ export function Composer({
   const attachmentPickerOwnerRef = useRef<(() => boolean) | null>(null)
   const [ownsAttachmentPicker, setAttachmentPickerOwner] = useState<() => boolean>()
   const pickingAttachment = ownsAttachmentPicker?.() === true
-  const documentAdmissionRef = useRef<{ files: readonly Attachment[]; isCurrent: () => boolean; transcripts: string[] } | null>(null)
+  const documentAdmissionRef = useRef<{ files: readonly Attachment[]; isCurrent: () => boolean } | null>(null)
   const currentDocumentAdmission = useCallback(() => {
     const pending = documentAdmissionRef.current
     return pending?.isCurrent() ? pending : null
@@ -242,6 +242,9 @@ export function Composer({
     captureOwnerSignal: captureDraftOwnerSignal,
     readCurrentContent,
     setCurrentContent: setContent,
+    appendTranscript,
+    hasPendingAppend,
+    rebasePendingAppend,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
     markChanged: markDraftChanged,
@@ -286,26 +289,18 @@ export function Composer({
   }, [removeDraftAttachment])
   const editor = useComposerLongDraftEditor({
     value: content,
+    readCurrentContent,
     onValueChange: setContent,
     markDraftChanged,
     lineHeight: effectiveInputLineHeight,
     verticalPadding: COMPOSER_INPUT_VERTICAL_PADDING * 2,
   })
   const appendVoiceTranscript = useCallback((transcript: string) => {
-    const pending = documentAdmissionRef.current
-    if (pending) {
-      if (pending.isCurrent()) pending.transcripts.push(transcript)
-      return
-    }
-    const append = () => {
-      markDraftChanged()
-      setContent((draft) => appendComposerVoiceTranscript(draft, transcript))
-    }
     const restoring = pendingDeferredRestore()
-    if (!restoring) { append(); return }
+    if (!restoring) return appendTranscript(transcript)
     const isCurrent = captureDraftOwner()
-    void restoring.then(() => { if (isCurrent()) append() })
-  }, [captureDraftOwner, markDraftChanged, pendingDeferredRestore])
+    void restoring.then(() => { if (isCurrent()) appendTranscript(transcript) })
+  }, [appendTranscript, captureDraftOwner, pendingDeferredRestore])
   const voiceInput = useComposerVoiceInput({
     enabled: !disabled && isMultimodalEntryAvailable('voice'),
     onTranscript: appendVoiceTranscript,
@@ -318,14 +313,17 @@ export function Composer({
   }), [cancelVoiceInput, resetDraftEditor])
   const recording = voiceInput.state.phase === 'recording'
   const voiceBusy = composerVoiceIsBusy(voiceInput.state)
-  // Sending the first message replaces this editor and cancels any unfinished recording.
+  // First sends replace the editor. Retained sends lock it until the user or storage responds.
+  function retainsDraftOnSend(files: readonly Attachment[]) {
+    return !!(streaming && onSendWhileStreaming) || files.some(item => item.savedDocumentId !== undefined)
+  }
   const setupDraft = draftPersistenceKey === '__setup__'
   const sendBusy = sending || documentSendPending
-  const sendingFirstMessage = setupDraft && sendBusy
-  const waitingForVoice = setupDraft && (recording || voiceBusy)
+  const voiceStartLocked = (setupDraft && sendBusy) || draftEditingLocked
+  const waitingForVoice = (recording || voiceBusy) && (setupDraft || retainsDraftOnSend(attachments))
   function handleVoicePress() {
     if (recording) void voiceInput.stop()
-    else if (!setupDraft || (!sendBusy && !sendingRef.current)) void voiceInput.begin()
+    else if (!isDraftEditingLocked() && (!setupDraft || (!sendBusy && !sendingRef.current))) void voiceInput.begin()
   }
   const voiceHardUnavailable = voiceInput.state.phase === 'error' && (
     voiceInput.state.kind === 'unavailable' ||
@@ -334,8 +332,7 @@ export function Composer({
   )
   const voiceControlDisabled = !recording && (
     disabled ||
-    sendingFirstMessage ||
-    draftEditingLocked ||
+    voiceStartLocked ||
     !isMultimodalEntryAvailable('voice') ||
     voiceBusy ||
     voiceInput.state.phase === 'success' ||
@@ -357,7 +354,7 @@ export function Composer({
       || !!(workspace?.intentDraft || workspace?.pendingStreamingMessage || workspace?.quickStartDraft),
     textAttachments: contextTextAttachments,
     removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
-  const draftReadyToSubmit = draftReady && !hasBlockedAttachment && !hasUnavailableFiles
+  const draftReadyToSubmit = draftReady && !pickingAttachment && !hasBlockedAttachment && !hasUnavailableFiles
   const hasRestoredSendableDraft = draftReadyToSubmit && hasSendableDraft && !draftOverLimit
   const canSend = !disabled && !sendBusy && !waitingForVoice && hasRestoredSendableDraft
   const showStopAction = !disabled && !sendBusy && streaming && !hasRestoredSendableDraft
@@ -575,6 +572,7 @@ export function Composer({
     if (sendBusy) return t('chat.sendingAccessibilityHint')
     if (disabled) return t('chat.sendMessageUnavailableAccessibilityHint')
     if (draftRestoreHint) return draftRestoreHint
+    if (pickingAttachment) return t('chat.attachmentPickerPending')
     if (waitingForVoice) return t('chat.finishVoiceInputBeforeSend')
     if (hasUnavailableFiles) return t('chat.composerReselectAttachments')
     if (draftWarningLabel) return draftWarningLabel
@@ -685,22 +683,23 @@ export function Composer({
 
   async function submit() {
     if (!draftReadyToSubmit || disabled || sending || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
-    // The microphone and Send can be pressed before either state change renders.
-    if (setupDraft && (waitingForVoice || voiceInput.isActive())) return
+    // A picker or the microphone can start before the disabled Send button renders.
+    if (attachmentPickerOwnerRef.current?.()) return
     const isCurrentDraft = captureDraftOwner()
     if (!isCurrentDraft()) return
-    // A native change event can reach the editor before React renders the new value.
-    const text = editor.currentText()
+    // Native typing updates both immediately. A transcript or excerpt may not be visible yet.
+    const text = readCurrentContent()
+    if (hasPendingAppend() || text !== editor.currentText()) return
     const files = readCurrentAttachments()
     if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0) || files.some(isUnavailableFile)) return
-    // A streaming choice must keep the input until the user decides what to do with it.
-    const retainDraft = !!(streaming && onSendWhileStreaming) || files.some(item => item.savedDocumentId !== undefined)
+    const retainDraft = retainsDraftOnSend(files)
+    if ((setupDraft || retainDraft) && (waitingForVoice || voiceInput.isActive())) return
     const releaseDocumentSend = retainDraft ? claimDocumentSend(text, files) : undefined
     if (releaseDocumentSend === null) return
     setMissingDocument(undefined)
     const recovery = retainDraft ? null : editor.captureSendRecovery()
     const submission = beginDraftSubmission(text, files, retainDraft)
-    const directWorkspace = !retainDraft && !setupDraft ? workspace : null
+    const directWorkspace = !retainDraft ? workspace : null
     const releaseSubmission = directWorkspace?.holdDirectSubmission?.()
     let committed = false
     const confirmSubmission = () => {
@@ -727,14 +726,14 @@ export function Composer({
         editor.completeSuccessfulSend()
         return false
       }
-      const restoredText = restoreRejectedComposerText(editor.currentText(), text)
+      const restoredText = restoreRejectedComposerText(readCurrentContent(), text)
       editor.restoreRejectedSend(recovery, restoredText)
       if (files.length) markDraftAttachmentsChanged(files.every(isTemporaryDraftAttachment))
       setAttachments(current => restoreRejectedComposerAttachments(current, files))
       return true
     }
     sendingRef.current = true
-    if (retainDraft) documentAdmissionRef.current = { files, isCurrent: isCurrentDraft, transcripts: [] }
+    if (retainDraft) documentAdmissionRef.current = { files, isCurrent: isCurrentDraft }
     setSendingDraft(true)
     if (!retainDraft) {
       editor.beginOptimisticSend()
@@ -772,12 +771,7 @@ export function Composer({
     } catch (error) {
       if (restoreUnsentDraft()) showSendFailure(error, files)
     } finally {
-      const pending = documentAdmissionRef.current
       documentAdmissionRef.current = null
-      if (pending?.isCurrent() && pending.transcripts.length) {
-        markDraftChanged()
-        setContent(current => pending.transcripts.reduce(appendComposerVoiceTranscript, current))
-      }
       submission?.release()
       releaseSubmission?.()
       releaseDocumentSend?.()
@@ -790,8 +784,8 @@ export function Composer({
     if (Platform.OS === 'web' && isWebClipboardWritePending()) return
     const ownsDraft = captureDraftOwner()
     if (!ownsDraft()) return
-    const text = editor.currentText()
-    const isCurrent = () => ownsDraft() && editor.currentText() === text
+    const text = readCurrentContent()
+    const isCurrent = () => ownsDraft() && readCurrentContent() === text
     try {
       const copied = await writeClipboardText(text)
       if (!isCurrent()) return
@@ -834,7 +828,7 @@ export function Composer({
   }
 
   function replaceActiveToken(next: string) {
-    if (!trigger || isDraftEditingLocked() || editor.currentText() !== content) return false
+    if (!trigger || isDraftEditingLocked() || readCurrentContent() !== content) return false
     editor.applyToolText(content.slice(0, trigger.start) + next)
     return true
   }
@@ -1041,7 +1035,7 @@ export function Composer({
         state={voiceInput.state}
         onStop={() => void voiceInput.stop()}
         onCancel={() => void voiceInput.cancel()}
-        onRetry={sendingFirstMessage ? undefined : handleVoicePress}
+        onRetry={voiceStartLocked ? undefined : handleVoicePress}
         onOpenSettings={() => void voiceInput.openSettings()}
       />
       {showCommandPanel ? (
@@ -1099,7 +1093,9 @@ export function Composer({
         }}>
           <MessageInput
             value={content}
-            onChangeText={(value, selection) => { if (!isDraftEditingLocked()) editor.changeText(value, selection) }}
+            onChangeText={(value, selection) => {
+              if (!isDraftEditingLocked()) editor.changeText(value, selection, rebasePendingAppend(value))
+            }}
             surfaceHeight={composerGeometry.messageInputHeight}
             bodyHeight={composerGeometry.bodyViewportHeight}
             paddingVertical={COMPOSER_INPUT_VERTICAL_PADDING}

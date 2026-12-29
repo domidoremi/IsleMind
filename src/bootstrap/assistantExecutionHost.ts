@@ -26,6 +26,24 @@ export function createAssistantExecutionHost(input: {
 }) {
   const entries = new Map<string, Entry>()
   const activityListeners = new Set<(busy: boolean) => void>()
+  type AgentStatusEvent = 'persisted' | 'check' | 'projection-missed'
+  type AgentStatusListener = (runId: string, reason: AgentStatusEvent) => void
+  const agentStatusListeners = new Set<AgentStatusListener>()
+  function publishAgentStatus(runId: string, reason: AgentStatusEvent) {
+    for (const listener of [...agentStatusListeners]) {
+      try { listener(runId, reason) } catch { /* Observation cannot interrupt execution or cleanup. */ }
+    }
+  }
+  // A stop can precede its durable checkpoint, or that write can fail. This
+  // mismatch calls for a fresh observation, never a synthetic terminal state.
+  function hasUnconfirmedExecution(runId: string, observedStatus?: RunSnapshot['status']) {
+    const entry = entries.get(runId)
+    if (!entry || entry.executions.size) return false
+    // A lost continuation receipt can leave the host's waiting snapshot stale.
+    // A durable observation informs display only; never replace the control projection.
+    const status = observedStatus ?? (entry.snapshot?.agentId ? entry.snapshot.status : undefined)
+    return status === 'running' || status === 'queued'
+  }
   let activeExecutions = 0
   const publishActivity = () => {
     for (const listener of [...activityListeners]) {
@@ -146,6 +164,12 @@ export function createAssistantExecutionHost(input: {
       activityListeners.add(listener)
       return () => { activityListeners.delete(listener) }
     },
+    hasUnconfirmedExecution,
+    requestAgentStatusCheck(runId: string, reason: 'check' | 'projection-missed' = 'check') { publishAgentStatus(runId, reason) },
+    subscribeAgentStatus(listener: AgentStatusListener) {
+      agentStatusListeners.add(listener)
+      return () => { agentStatusListeners.delete(listener) }
+    },
     /** A scope spans the whole invocation, including consecutive local dispatch
      * and delegated children. Stored running state alone is never CPU authority. */
     executionStarted({ runId, rootRunId }: { runId: AssistantRunId; rootRunId: AssistantRunId }) {
@@ -160,6 +184,7 @@ export function createAssistantExecutionHost(input: {
         if (entry.executions.size) return
         ++entry.generation
         release(entry, 'completed')
+        if (entries.get(rootRunId) === entry && hasUnconfirmedExecution(rootRunId)) publishAgentStatus(rootRunId, 'check')
       }
     },
     start() {
@@ -233,7 +258,15 @@ export function createAssistantExecutionHost(input: {
     },
     async persisted(snapshot: RunSnapshot) {
       const entry = entryFor(snapshot.id)
+      const previous = entry.snapshot
       entry.snapshot = snapshot
+      // The journal has committed, even if later accounting prevents projection.
+      // A stop request can precede the terminal status. Signal it once without
+      // letting ordinary same-status checkpoints drive schedule reads.
+      const stopRequested = snapshot.cancellationRequested && !previous?.cancellationRequested
+      if (snapshot.agentId && !snapshot.parentRunId && (snapshot.status !== previous?.status || stopRequested)) {
+        publishAgentStatus(snapshot.id, 'persisted')
+      }
       if (!runnable(entry)) {
         ++entry.generation
         release(entry, snapshot.waiting ? 'waiting' : snapshot.status === 'cancelled' ? 'cancelled' : 'completed')

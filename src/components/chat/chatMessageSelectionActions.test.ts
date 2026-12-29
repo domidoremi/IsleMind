@@ -181,6 +181,9 @@ describe('Shared clipboard ownership for links and Markdown exports', () => {
   }
   function expectNoExportEffects() {
     expect(BrowserFileDownload.downloadBrowserTextFile).not.toHaveBeenCalled()
+    expectNoNativeExportEffects()
+  }
+  function expectNoNativeExportEffects() {
     expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
     expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
@@ -310,22 +313,29 @@ describe('Shared clipboard ownership for links and Markdown exports', () => {
   })
 
   it.each(actions.flatMap(action => (['false', 'rejection'] as const).map(outcome => ({ action, outcome }))))(
-    'releases a failed Web $action owner after $outcome for a fresh explicit retry', async ({ action, outcome }) => {
+    'releases a failed Web $action clipboard owner after $outcome without replaying it', async ({ action, outcome }) => {
       const deferred = deferredBoolean()
       jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
       const first = run(action)
       try {
         if (outcome === 'rejection') deferred.reject(new Error('Clipboard unavailable'))
         else deferred.resolve(false)
-        expect(await first).toBe(false)
+        expect(await first).toBe(action === 'export')
         expect(isWebClipboardWritePending()).toBe(false)
         expect(dialog.toast).toHaveBeenCalledTimes(1)
         expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({
-          title: t(action === 'link' ? 'chat.clipboardUnavailable' : 'messageBubble.multiSelectExportFailed'), tone: 'amber',
+          title: t(action === 'link' ? 'chat.clipboardUnavailable' : 'messageBubble.export'), tone: action === 'link' ? 'amber' : 'mint',
         }))
-        expectNoExportEffects()
+        if (action === 'export') {
+          expect(BrowserFileDownload.downloadBrowserTextFile).toHaveBeenCalledTimes(1)
+          expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ message: t('messageBubble.multiSelectExportDownloadPrepared') }))
+          expectNoNativeExportEffects()
+        } else {
+          expectNoExportEffects()
+        }
         expect(await run(action)).toBe(true)
         expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+        expect(BrowserFileDownload.downloadBrowserTextFile).toHaveBeenCalledTimes(action === 'export' ? 2 : 0)
         expect(dialog.toast).toHaveBeenCalledTimes(2)
         expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ tone: 'mint' }))
       } finally {
@@ -594,22 +604,47 @@ describe('Web Markdown download', () => {
     expectNoNativeFileEffects()
   })
 
-  it.each(['false', 'rejected'])('does not start a browser download after a %s clipboard result', async outcome => {
+  it.each(['false', 'rejected'])('downloads the reviewed Markdown after a %s clipboard result without claiming a copy', async outcome => {
     if (outcome === 'false') jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false)
     else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
-    expect(await exportMessages()).toBe(false)
-    expect(createObjectURL).not.toHaveBeenCalled()
-    expect(createElement).not.toHaveBeenCalled()
+    const before = JSON.stringify(selectedMessages)
+    expect(await exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t })).toBe(true)
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    const attemptedText = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(await createObjectURL.mock.calls[0][0].text()).toBe(attemptedText)
+    expect(attemptedText).toContain('Answer [1].')
+    expect(attemptedText).toContain('Atlas pilot policy')
+    expect(attemptedText).not.toMatch(/Private (?:outer|inner|tail)|private source content/)
+    expect(link.click).toHaveBeenCalledTimes(1)
+    expect(link.remove).toHaveBeenCalledTimes(1)
+    expect(dialog.toast).toHaveBeenLastCalledWith({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+    expect(JSON.stringify(selectedMessages)).toBe(before)
+    jest.advanceTimersByTime(30_000)
+    expect(revokeObjectURL.mock.calls).toEqual([['blob:markdown-download']])
     expectNoNativeFileEffects()
   })
 
-  it('does not start a download after cancellation while copying', async () => {
+  it.each(['false', 'rejected'])('reports failure when both a %s clipboard result and the browser download fail', async outcome => {
+    if (outcome === 'false') jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false)
+    else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    link.click.mockImplementationOnce(() => { throw new Error('Download unavailable') })
+    expect(await exportMessages()).toBe(false)
+    expect(link.click).toHaveBeenCalledTimes(1)
+    expect(dialog.toast).toHaveBeenLastCalledWith({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
+    jest.advanceTimersByTime(30_000)
+    expect(revokeObjectURL.mock.calls).toEqual([['blob:markdown-download']])
+    expectNoNativeFileEffects()
+  })
+
+  it.each([true, false])('does not start a download after cancellation while copying resolves %s', async copied => {
     let complete!: (value: boolean) => void
     jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise<boolean>(resolve => { complete = resolve }))
     const controller = new AbortController()
     const operation = exportSelectedMessagesMarkdown({ conversation, selectedMessages: [{ ...message, citations: undefined }], dialog, t, signal: controller.signal })
     controller.abort()
-    complete(true)
+    complete(copied)
     expect(await operation).toBe(false)
     expect(createObjectURL).not.toHaveBeenCalled()
     expect(createElement).not.toHaveBeenCalled()

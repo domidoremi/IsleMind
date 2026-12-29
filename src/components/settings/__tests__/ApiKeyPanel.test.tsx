@@ -438,6 +438,20 @@ it('keeps disabled keys unavailable as a new preference', async () => {
   expect(mockUpdate).not.toHaveBeenCalled()
 })
 
+it('saves a renamed connection with tiny overrides for a model no longer listed', async () => {
+  const overrides: Partial<AIProvider> = {
+    modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { previous: { temperature: 1e-7, topP: 1.25e-7 } } },
+    modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { previous: { maxTemperature: 2e-7 } } },
+  }
+  useSettingsStore.setState({ providers: [{ ...fixture(), ...overrides }] })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Renamed fixture')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ name: 'Renamed fixture', ...overrides })
+  expect(onUse).not.toHaveBeenCalled()
+})
+
 it('configures an exact model without selecting it, preserves search across tabs, and retries a failed parameter save', async () => {
   const models = Array.from({ length: 140 }, (_, i) => `model-${i}`)
   useSettingsStore.setState({ providers: [{ ...fixture(), models, manualModels: models }] })

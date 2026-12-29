@@ -198,6 +198,28 @@ async function interrupt(mechanism) {
   await until(async () => (await command('inspect-boot'))?.ready, 'real bootstrap completes before admitting new work', 45000)
 }
 
+// Recovery can terminalize a request whose final write failed. Only a successful
+// command matching the original durable row proves cancellation before death.
+function acknowledgedCancellation(kind, id, row, result) {
+  const value = row[kind], { journal } = row
+  if (result?.ok !== true || !isDeepStrictEqual(result.value, value) || value.status !== 'cancelled'
+    || value.result || value.failure || ![value.startedAt, value.cancellationRequestedAt, value.completedAt]
+      .every(at => Number.isSafeInteger(at) && at >= 0)) return false
+  const request = journal.at(-2), terminal = journal.at(-1)
+  if (journal.length < 4 || journal[0].type !== kind + '.created' || journal[1].type !== kind + '.started'
+    || !journal.every(entry => entry[kind + 'Id'] === id) || request.type !== kind + '.cancellation-requested'
+    || request.data?.reason !== 'caller_requested' || terminal.type !== kind + '.cancelled') return false
+  if (kind === 'task') return journal.length === 4 && value.toolId === 'e4-effect' && value.idempotencyKey === id
+
+  const deltas = journal.slice(2, -2)
+  return value.conversationId === 'e4-runtime-fixture' && value.responseMessageId === id + '-message'
+    && value.contextSnapshotId === id + '-context' && value.checkpoint?.outputText === expectedOutput
+    && deltas.length === value.checkpoint.streamEventCount && terminal.data?.streamEventCount === deltas.length
+    && terminal.data.outputLength === expectedOutput.length
+    && deltas.every(entry => entry.type === 'stream.event' && entry.data?.eventType === 'text-delta')
+    && deltas.map(entry => entry.data.text).join('') === expectedOutput
+}
+
 function snapshotChecks(snapshot, label, before) {
   check(`${label}: actual Expo connection uses WAL/FULL/foreign keys`,
     snapshot.journalMode.journal_mode === 'wal' && snapshot.synchronous.synchronous === 2 && snapshot.foreignKeys.foreign_keys === 1)
@@ -212,6 +234,14 @@ function snapshotChecks(snapshot, label, before) {
   }
   for (const { task, journal } of snapshot.tasks) check(`${label}: ${task.id} journal is contiguous and matches its row`,
     journal.length === task.journalSequence && journal.every((entry, index) => entry.sequence === index + 1))
+
+  for (const [kind, id] of [['run', 'e4-cancel-pending'], ['task', 'e4-task-cancel-pending']]) {
+    const matches = snapshot[kind + 's'].filter(row => row[kind].id === id)
+    if (before) check(`${label}: ${id} acknowledged cancellation and journal are unchanged`,
+      matches.length === 1 && isDeepStrictEqual(matches[0], before[kind + 's'].find(row => row[kind].id === id)))
+    else check(`${label}: ${id} cancellation was acknowledged and committed`,
+      matches.length === 1 && acknowledgedCancellation(kind, id, matches[0], snapshot.cancellations?.[kind]))
+  }
 
   // Checking only rows that survived the restart misses a lost completed task.
   // This fixture posts its one effect after task.started and returns no artifacts.
@@ -384,6 +414,75 @@ async function sourceReader() {
   check('source reader: no automatic original URL or provider request', receipt.requests.length === 0)
 }
 
+function chatReplyMatches(snapshot, conversationId, responseMessageId, matches) {
+  if (snapshot.conversation?.id !== conversationId) return false
+  const projected = snapshot.conversation.messages.filter(message => message.id === responseMessageId)
+  const persisted = snapshot.messages.filter(row => row.id === responseMessageId).map(row => JSON.parse(row.messageJson))
+  return [projected, persisted].every(messages => messages.length === 1 && messages[0].id === responseMessageId
+    && messages[0].role === 'assistant' && matches(messages[0]))
+}
+
+function hasChatPrefix(snapshot, conversationId, responseMessageId, pauseTrace) {
+  return chatReplyMatches(snapshot, conversationId, responseMessageId, message => {
+    const lifecycle = message.responseLifecycle
+    return message.status === 'streaming'
+      && message.completedAt === undefined && message.content === networkPrefix && message.responseText === networkPrefix
+      && lifecycle?.completedAt === undefined
+      && (pauseTrace ? lifecycle?.stage === 'paused' && lifecycle.history?.at(-1)?.stage === 'paused'
+        && lifecycle.history.at(-1).traceId === pauseTrace
+        : lifecycle?.stage === 'generating')
+  })
+}
+
+function hasFixtureChatRun(snapshot, conversationId, prompt) {
+  if (snapshot.runs.length !== 1) return false
+  const [{ run, journal }] = snapshot.runs
+  const created = journal[0]
+  return run?.kind === 'chat' && run.conversationId === conversationId
+    && run.providerId === 'e4-provider' && run.model === 'e4-model' && !run.parentRunId && !run.agentDefinition
+    && !!run.id && !!run.responseMessageId && !run.failure && !run.pendingModelOperation && run.cancellationRequestedAt === undefined
+    && run.lifecycleCheckpoint?.request.conversationId === conversationId
+    && run.lifecycleCheckpoint.request.messages.some(message => message.role === 'user' && message.text === prompt)
+    && run.checkpoint?.outputText === networkPrefix && run.journalSequence === journal.length
+    && created?.type === 'run.created' && created.data?.conversationId === conversationId
+    && created.data.responseMessageId === run.responseMessageId && journal[1]?.type === 'run.started'
+    && journal.every((entry, index) => entry.runId === run.id && entry.sequence === index + 1)
+    && journal.filter(entry => entry.type === 'stream.event' && entry.data?.eventType === 'text-delta')
+      .map(entry => entry.data.text).join('') === networkPrefix
+}
+
+function hasAcknowledgedChat(snapshot, conversationId) {
+  if (!hasFixtureChatRun(snapshot, conversationId, 'E4_HOLD')) return false
+  const [{ run }] = snapshot.runs
+  return run.status === 'running' && !run.result && run.completedAt === undefined
+    && run.lifecycleCheckpoint.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
+    && hasChatPrefix(snapshot, conversationId, run.responseMessageId)
+}
+
+function hasRestartPause({ run, journal }, after) {
+  if (after.runs.length !== 1) return false
+  const [recovered] = after.runs
+  const pause = recovered.journal.at(-1)
+  return pause?.type === 'run.paused' && pause.data?.reason === 'process_restart'
+    && pause.runId === run.id && pause.sequence === run.journalSequence + 1
+    && isDeepStrictEqual(recovered.journal.slice(0, -1), journal)
+    && isDeepStrictEqual(recovered.run, { ...run, status: 'paused', journalSequence: pause.sequence,
+      lifecycleCheckpoint: { ...run.lifecycleCheckpoint, waitingReason: 'process_restart' } })
+}
+
+async function waitForChatSnapshot(conversationId, matches, description, failureLabel) {
+  let snapshot
+  try {
+    return await until(async () => {
+      snapshot = await command('inspect-chat', { id: conversationId })
+      return matches(snapshot) && snapshot
+    }, description, 45000)
+  } catch (error) {
+    if (snapshot) observe(failureLabel, snapshot)
+    throw error
+  }
+}
+
 async function productionChat() {
   // Configure only synthetic data in the purpose-owned AVD; send through the rendered Chat UI.
   await command('release-boot')
@@ -413,49 +512,67 @@ async function productionChat() {
     return findNode(current, (node) => isInput(node) && node.includes('text="E4_HOLD"')) && findNode(current, isEnabledSend)
   }, 'exact composer text and enabled native Send control')
   capture('chat-ready-to-send')
+  const requestOffset = receipt.requests.length
   tap(device(['exec-out', 'uiautomator', 'dump', '/dev/tty']), isEnabledSend)
-  let before, lastSnapshot
-  try {
-    before = await until(async () => {
-      lastSnapshot = await command('inspect-chat', { id: conversationId })
-      return lastSnapshot.runs.some(({ run }) => run.checkpoint?.outputText === networkPrefix) && lastSnapshot
-    }, 'real provider text is acknowledged by native run persistence', 45000)
-  } catch (error) {
-    if (lastSnapshot) observe('production-chat-missing-acknowledgement', lastSnapshot)
-    throw error
-  }
+  // The run may be durable before the streaming projection's first checkpoint.
+  const before = await waitForChatSnapshot(conversationId, snapshot => hasAcknowledgedChat(snapshot, conversationId),
+    'provider prefix is present in the running Chat journal, conversation and SQLite message', 'production-chat-missing-acknowledgement')
   observe('production-chat-before-death', before)
   capture('chat-streaming')
-  const count = receipt.requests.length
+  const requests = receipt.requests.slice(requestOffset)
+  assert(requests.length === 1 && requests[0].mode === 'hold' && !requests[0].closedAt,
+    'Expected one open Chat provider request before force-stop')
   await interrupt('force-stop')
-  await command('release-boot')
-  const after = await until(async () => {
-    const current = await command('inspect-chat', { id: conversationId })
-    return current.runs.some(({ run }) => run.status === 'failed') && current.conversation && current
-  }, 'real bootstrap recovers an interrupted Chat run', 45000)
-  observe('production-chat-after-restart', after)
-  check('production Chat: interrupted SSE is not falsely successful', after.runs.every(({ run }) => run.status === 'failed' && run.failure?.code === 'interrupted'))
-  check('production Chat: acknowledged output is reconstructed exactly', after.runs[0].run.checkpoint.outputText === networkPrefix && after.conversation.messages.some((message) => message.role === 'assistant' && message.content === networkPrefix))
-  check('production Chat: restart does not replay a provider request', receipt.requests.length === count)
+  // interrupt waits for bootstrap recovery. A resumable provider run pauses;
+  // only an activity without a lifecycle checkpoint fails as interrupted.
+  const after = observe('production-chat-after-restart', await command('inspect-chat', { id: conversationId }))
+  const [{ run }] = before.runs
+  check('production Chat: restart appends one pause without replacing the run or its checkpoint',
+    hasRestartPause(before.runs[0], after))
+  check('production Chat: the same paused reply retains the exact prefix in memory and SQLite',
+    hasChatPrefix(after, conversationId, run.responseMessageId, `harness-pause-v1:${run.id}:${run.journalSequence + 1}`))
+  check('production Chat: restart does not replay a provider request', receipt.requests.length === requestOffset + 1)
   capture('chat-reconstructed')
+  await terminalChatRecovery()
+}
 
+function hasTerminalGap({ result, conversationId, responseMessageId, snapshot }) {
+  if (!result.ok || !hasFixtureChatRun(snapshot, conversationId, 'E4_COMPLETE')) return false
+  const [{ run, journal }] = snapshot.runs
+  const terminal = journal.at(-1)
+  return run.id === result.value.id && run.responseMessageId === responseMessageId && result.value.responseMessageId === responseMessageId
+    && result.value.conversationId === conversationId && result.value.journalSequence === run.journalSequence
+    && run.status === 'succeeded' && result.value.status === 'succeeded' && run.lifecycleCheckpoint.phase === 'complete'
+    && Number.isSafeInteger(run.completedAt) && run.completedAt === result.value.completedAt
+    && isDeepStrictEqual(run.result, run.checkpoint) && isDeepStrictEqual(run.result, result.value.result)
+    && terminal.type === 'run.succeeded' && terminal.data?.outputLength === networkPrefix.length
+    && terminal.data.streamEventCount === run.result.streamEventCount
+    && !journal.slice(0, -1).some(entry => ['run.succeeded', 'run.cancelled', 'run.failed'].includes(entry.type))
+    && chatReplyMatches(snapshot, conversationId, responseMessageId, message => message.status === 'streaming'
+      && message.content === '' && (message.responseText ?? '') === '' && message.completedAt === undefined)
+}
+
+async function terminalChatRecovery() {
+  const requestOffset = receipt.requests.length
   const gap = observe('terminal-commit-before-message-projection', await command('terminal-gap'))
-  check('terminal-gap fixture really acknowledged native success before projection', gap.result.ok && gap.result.value.result.outputText === networkPrefix)
-  if (!gap.result.ok) throw new Error('Terminal-gap fixture did not establish the required precondition; reconstruction is unverified.')
-  const terminalRequests = receipt.requests.length
+  const requests = receipt.requests.slice(requestOffset)
+  const ready = requests.length === 1 && requests[0].mode === 'complete' && hasTerminalGap(gap)
+  check('terminal-gap fixture committed one provider success while both reply projections are empty', ready)
+  if (!ready) throw new Error('Terminal-gap fixture did not establish the required precondition; reconstruction is unverified.')
   await interrupt('sigkill')
   device(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `islemind://chat/${gap.conversationId}`, pkg])
-  await sleep(3500)
-  const gapAfter = observe('terminal-output-reconstruction-after-death', await command('inspect-chat', { id: gap.conversationId }))
-  const reconstructed = gapAfter.conversation?.messages.filter((message) => message.id === gap.responseMessageId) ?? []
-  const persisted = gapAfter.messages.filter((message) => message.id === gap.responseMessageId)
-    .map((message) => JSON.parse(message.messageJson))
-  check('acknowledged terminal output is reconstructed across the projection crash window',
-    reconstructed.length === 1 && reconstructed[0].status === 'done' && reconstructed[0].content === networkPrefix,
-    'Native run/HTTP/SQLite/restart/UI; test entry deliberately withholds the disposable projection before death.')
-  check('reconstructed terminal output is persisted exactly once', persisted.length === 1
-    && persisted[0].status === 'done' && persisted[0].content === networkPrefix)
-  check('terminal output recovery never replays its completed provider request', receipt.requests.length === terminalRequests)
+  // Unlike bootstrap recovery, projecting an already completed run starts on conversation activation.
+  const reconstructed = message => message.status === 'done' && message.content === networkPrefix
+    && message.responseText === networkPrefix && message.completedAt === gap.result.value.completedAt
+    && message.responseLifecycle?.stage === 'completed'
+  const gapAfter = await waitForChatSnapshot(gap.conversationId,
+    snapshot => chatReplyMatches(snapshot, gap.conversationId, gap.responseMessageId, reconstructed),
+    'the completed reply is reconstructed once in memory and SQLite', 'terminal-output-missing-after-death')
+  observe('terminal-output-reconstruction-after-death', gapAfter)
+  check('terminal output reconstruction preserved the original successful run and journal',
+    isDeepStrictEqual(gapAfter.runs, gap.snapshot.runs),
+    'The test entry omitted message projection before death; the conversation and SQLite reply were checked after activation.')
+  check('terminal output recovery never replays its completed provider request', receipt.requests.length === requestOffset + 1)
   capture('chat-terminal-output-reconstruction')
 }
 
@@ -988,9 +1105,7 @@ async function main() {
   check('duplicate/concurrent task recovery returns compatible results', recovery.taskResults.every((result) => result.ok))
   check('completed run remains successful without replay', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-completed').run.status === 'succeeded')
   check('interrupted run is failed, not successful', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-interrupted').run.failure?.code === 'interrupted')
-  check('acknowledged run cancellation remains authoritative after death', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-cancel-pending').run.status === 'cancelled')
   const task = (id) => recovery.snapshot.tasks.find((item) => item.task.id === id).task
-  check('acknowledged task cancellation remains authoritative after death', task('e4-task-cancel-pending').status === 'cancelled')
   check('unknown external effect is never automatically replayed', task('e4-task-unknown-effect').failure?.code === 'interrupted' && receipt.effects.length === effectsBefore)
   check('queued work remains queued; old confirmation expires', task('e4-task-queued').status === 'queued' && task('e4-task-confirmation').status === 'expired')
   check('repeated recovery is idempotent', recovery.repeated.runs.ok && recovery.repeated.runs.value.length === 0 && recovery.repeated.tasks.ok && recovery.repeated.tasks.value.length === 0)

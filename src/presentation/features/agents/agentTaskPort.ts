@@ -17,6 +17,9 @@ export interface AgentTaskPort {
     subscribe(listener: (runId: string) => void): () => void
   }
   subscribe: AssistantRuntime['subscribe']
+  /** A gap prompts a read of the original run; neither observation grants execution rights. */
+  subscribeExecutionCheck(listener: (runId: string) => void): () => void
+  hasUnconfirmedExecution(runId: string, observedStatus: AssistantRun['status']): boolean
   backgroundEnabled(id: string): boolean
   setBackground(id: string, enabled: boolean): Promise<void>
   start(input: { conversationId: string; agentId: string; text: string; background?: boolean; taskKind?: 'chat' | 'research' | 'artifact' }): Promise<AssistantRun>

@@ -142,6 +142,8 @@ export interface TavernRelationshipMemoryCandidate {
   id: string
   characterId?: string
   unresolvedCharacterRef?: string
+  /** A missing ID must not be reinterpreted as a display name on the next review. */
+  unresolvedCharacterRefIsId?: true
   kind: TavernRelationshipMemoryKind
   content: string
   suggestedUserVisible: boolean
@@ -153,8 +155,15 @@ export interface TavernRelationshipMemoryCandidate {
   requiresUserConfirmation: true
 }
 
+// Parallel to unresolved refs when their original position or an exact ID must survive review.
+export interface TavernSceneRefSlot {
+  index: number
+  idOnly?: true
+}
+
 export interface TavernSceneChangeProposal {
   sceneId?: string
+  requiresExactTarget?: true
   unresolvedSceneRef?: string
   createNewScene?: boolean
   branchFromSceneId?: string
@@ -166,9 +175,11 @@ export interface TavernSceneChangeProposal {
   narrativeGoal?: string
   activeCharacterIds?: string[]
   unresolvedCharacterRefs?: string[]
+  unresolvedCharacterSlots?: TavernSceneRefSlot[]
   narratorStyle?: string
   speakingOrder?: string[]
   unresolvedSpeakingOrderRefs?: string[]
+  unresolvedSpeakingOrderSlots?: TavernSceneRefSlot[]
   reason: string
   requiresUserConfirmation: true
 }
@@ -176,6 +187,7 @@ export interface TavernSceneChangeProposal {
 export interface TavernCharacterDraftProposal {
   id: string
   characterId?: string
+  requiresExactTarget?: true
   name: string
   persona?: string
   speechStyle?: string
@@ -190,6 +202,7 @@ export interface TavernCharacterDraftProposal {
 export interface TavernLorebookDraftProposal {
   id: string
   loreId?: string
+  requiresExactTarget?: true
   title: string
   content: string
   keywords: string[]

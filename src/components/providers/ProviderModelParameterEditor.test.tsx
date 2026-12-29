@@ -5,7 +5,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { providerRequestSerializer } from '@/bootstrap/providerRequestBinding'
 import { resolveProviderModelParametersForDispatch } from '@/bootstrap/providerModelParameterRuntime'
-import { parseModelParameterDrafts, ProviderModelParameterEditor, type ProviderModelParameterDrafts } from './ProviderModelParameterEditor'
+import { modelParameterDrafts, parseModelParameterDrafts, ProviderModelParameterEditor, type ProviderModelParameterDrafts } from './ProviderModelParameterEditor'
 
 let mockTheme: CanonicalThemeId = 'minimal'
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', mockTheme), canonicalThemeId: mockTheme }) }))
@@ -34,6 +34,16 @@ function Editor({ items = models, initialModel = models[0], onSelect }: { items?
 }
 beforeEach(() => { mockTheme = 'minimal' })
 afterEach(() => jest.restoreAllMocks())
+
+it('reopens tiny model parameters as editable decimals without rounding', () => {
+  const saved = parseModelParameterDrafts({ first: { temperature: '0.000000125', topP: '0.0000001' },
+    other: { topP: '0.000001', temperature: '0', topK: '20' } })
+  const drafts = modelParameterDrafts(saved)
+  expect(drafts.first).toEqual({ temperature: '0.000000125', topP: '0.0000001' })
+  expect(drafts.other).toEqual({ topP: '0.000001', temperature: '0', topK: '20' })
+  expect(parseModelParameterDrafts(drafts)).toEqual(saved)
+  expect(() => parseModelParameterDrafts({ first: { topP: '1e-7' } })).toThrow('Invalid model parameter draft.')
+})
 
 it.each(['__proto__', 'constructor', 'prototype'])('rejects a reserved model identity in parameter drafts: %s', model => {
   const drafts = { [model]: { temperature: '0.5' }, ordinary: { maxTokens: '1024' } }

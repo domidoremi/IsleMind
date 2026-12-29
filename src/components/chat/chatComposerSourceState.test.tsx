@@ -1,7 +1,11 @@
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
 import { AppState, Pressable, type AppStateStatus } from 'react-native'
 import { IsleDialogProvider, useIsleDialog } from '@/components/ui/isle/Dialog'
-import type { TFunction } from 'i18next'
+import { createInstance, type TFunction } from 'i18next'
+import en from '@/i18n/resources/en.json'
+import ja from '@/i18n/resources/ja.json'
+import zhCN from '@/i18n/resources/zh-CN.json'
+import { resolveComposerInitialDraft } from './composerDraftState'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
@@ -100,10 +104,208 @@ it('offers every selectable skill to slash search and applies the matching late 
   expect(match?.description).toBe(target.description)
   await act(async () => { match?.run?.() })
   expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ skills: [target] }))
-  expect(props.applyQuickStartDraft).toHaveBeenCalledWith(target.firstUserMessage)
+  expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(1)
+  const [initialDraft, initialAttachments, restoreInitialDraftIfEmpty = false] = jest.mocked(props.applyQuickStartDraft).mock.calls[0]
+  const restore = (currentContent: string, currentAttachmentCount: number) => resolveComposerInitialDraft({
+    initialDraft, initialAttachments, restoreInitialDraftIfEmpty, currentContent, currentAttachmentCount,
+  })
+  expect(restore('Keep this paragraph ', 0).kind).toBe('preserve-current')
+  expect(restore('', 1).kind).toBe('preserve-current')
+  expect(restore('   ', 0)).toMatchObject({ kind: 'apply', content: target.firstUserMessage, attachments: [] })
   await view.rerender({ ...props, settings: { commandPaletteEnabled: false } })
   expect(view.result.current.composerCommands).toEqual([])
   expect(view.result.current.composerReferences.map(item => item.id)).toContain(target.id)
+})
+
+it('finds a later same-name skill by its bound model and switches only the chosen target after reordering', async () => {
+  const models = Array.from({ length: 7 }, (_, i) => 'writer-' + (i + 1))
+  const provider = { id: 'private-provider', name: 'Work', type: 'openai' as const, apiKey: '', models, enabled: true, modelCatalogKnown: true }
+  const entries = models.map((model, i) => ({ ...skill, id: 'private-skill-' + i, name: '周报', description: '汇总进度', providerId: provider.id, model }))
+  const last = entries[6]
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce(entries).mockResolvedValue([...entries].reverse())
+  const props = { ...options(), runtimeConversation: conversation, providers: [provider],
+    t: ((key: string, params?: { name?: string }) => params?.name ?? key) as TFunction }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const matches = () => view.result.current.composerCommands.filter(item => item.label.includes(last.model))
+    expect(view.result.current.composerCommands.slice(0, 6).some(item => item.id === 'skill-' + last.id)).toBe(false)
+    expect(matches().map(item => item.id)).toEqual(['skill-' + last.id])
+    expect(matches()[0].label).toContain(last.name)
+    expect(matches()[0].description).toContain(last.description)
+    await act(() => view.result.current.refreshSkills())
+    expect(matches().map(item => item.id)).toEqual(['skill-' + last.id])
+    expect(props.switchConversationModel).not.toHaveBeenCalled()
+    const snapshot = { skillIds: [last.id], names: [last.name], systemPrompt: last.systemPrompt, variables: {}, providerId: provider.id, model: last.model }
+    jest.mocked(applySkillStack).mockReturnValueOnce({ snapshot, conversationUpdates: { skillSnapshot: snapshot } })
+    jest.mocked(props.switchConversationModel).mockReturnValueOnce(true)
+    await act(async () => { matches()[0].run?.() })
+    expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ skills: [last] }))
+    expect(props.switchConversationModel).toHaveBeenCalledTimes(1)
+    expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, provider.id, last.model, {
+      rememberPreference: false, skillUpdates: { skillSnapshot: snapshot },
+    })
+  } finally { await view.unmount() }
+})
+
+it('distinguishes same-name skill connections, follows display edits and keeps partial bindings literal', async () => {
+  const common = { ...skill, name: 'Review', description: 'Check results', model: 'writer' }
+  const choice = { type: 'openai' as const, name: 'Work', apiKey: '', models: ['writer'], enabled: true, modelCatalogKnown: true }
+  const providers = ['west', 'east'].map(side => ({ ...choice, id: 'private-' + side, baseUrl: 'https://' + side + '.example.test/private-path' }))
+  const entries = providers.map(({ id }) => ({ ...common, id, providerId: id }))
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValue([...entries,
+    { ...common, id: 'provider-only', providerId: providers[0].id, model: undefined },
+    { ...common, id: 'model-only' }, { ...common, id: 'removed', providerId: 'private-missing' },
+    { ...entries[0], id: 'single', name: 'Summary' },
+  ])
+  const props = options()
+  props.providers = providers
+  props.settings.modelDisplayAliases = providers.map(({ id }) => ({ providerId: id, modelId: 'writer', displayName: 'Assistant' }))
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const command = (id: string) => view.result.current.composerCommands.find(item => item.id === 'skill-' + id)!
+    const text = (id: string) => [command(id).label, command(id).description].join(' ')
+    expect(text(entries[0].id)).toContain('Work · west.example.test')
+    expect(text(entries[1].id)).toContain('Work · east.example.test')
+    expect(text(entries[1].id)).toContain('Assistant')
+    expect(text(entries[1].id)).toContain('writer')
+    expect(text('provider-only')).toContain('west.example.test')
+    expect(text('provider-only')).not.toMatch(/writer|Assistant/)
+    expect(text('model-only')).toContain('writer')
+    expect(text('model-only')).not.toMatch(/Work|Assistant/)
+    expect(text('removed')).toContain('routing.connectionMissing')
+    expect(command('single')).toMatchObject({ label: 'skills.switchSkill', description: common.description })
+    expect(view.result.current.composerCommands.map(({ label, description }) => [label, description]).flat().join(' '))
+      .not.toMatch(/private-|Skill prompt/)
+    await view.rerender({ ...props, providers: [...providers].reverse(), settings: { ...props.settings, modelDisplayAliases: [] } })
+    expect(text(entries[1].id)).toContain('east.example.test')
+    expect(text(entries[1].id)).not.toContain('Assistant')
+    expect(applySkillStack).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+function savedWorkflow(id: string, tool: string, permissionCeiling: 'read-only' | 'read-write'): SkillDefinition {
+  const definition = {
+    schema: 'islemind.workflow.v2', id, name: 'Weekly review', description: 'Review notes for ' + id,
+    enabled: true, permissionCeiling, triggerHints: [], acceptanceChecks: [], createdAt: 1, updatedAt: 1,
+    steps: [{ id: 'one', title: 'Review', toolRequest: { toolId: tool, arguments: { query: 'Private argument' } } }],
+  }
+  return {
+    ...skill, id: 'skill-' + id, name: definition.name, description: 'Saved from a visible agent run.',
+    layer: 'advanced', enabledTools: [tool], tags: ['agent-workflow', 'approval:user-visible', 'workflow:' + id],
+    systemPrompt: 'Private prompt\nWorkflow definition:\n' + JSON.stringify(definition),
+  }
+}
+
+async function renderWorkflowCommands(skills: SkillDefinition[], setup: boolean, locale = 'en') {
+  const i18n = createInstance()
+  await i18n.init({ lng: locale, resources: { en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN } } })
+  const t = i18n.getFixedT(locale)
+  const props = { ...options(), t, runtimeConversation: setup ? null : conversation }
+  jest.mocked(listSkills).mockReset().mockResolvedValue(skills)
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  function Chat() {
+    const dialog = useIsleDialog()
+    const { composerCommands } = useChatComposerSourceState({ ...props, dialog })
+    return <>{composerCommands.slice(2).map(item => (
+      <Pressable key={item.id} testID={item.id} accessibilityLabel={item.description} onPress={() => item.run?.()} />
+    ))}</>
+  }
+  const screen = await render(<IsleDialogProvider><Chat /></IsleDialogProvider>)
+  await screen.findByTestId('skill-' + skills[0].id)
+  return { screen, t, props }
+}
+
+it.each([
+  { locale: 'en', setup: false }, { locale: 'ja', setup: true }, { locale: 'zh-CN', setup: false },
+])('reviews a same-name workflow for the chosen chat before applying it ($locale)', async ({ locale, setup }) => {
+  const first = savedWorkflow('reading', 'notes.read', 'read-only')
+  const second = savedWorkflow('editing', 'notes.edit', 'read-write')
+  const { screen, t, props } = await renderWorkflowCommands([first, second], setup, locale)
+  const command = screen.getByTestId('skill-' + second.id)
+  const preview = command.props.accessibilityLabel
+  await fireEvent.press(command)
+  expect(applySkillStack).not.toHaveBeenCalled()
+  expect(preview).toContain('notes.edit')
+  expect(preview).toContain(second.description)
+  expect(screen.getByText(t(setup ? 'scenes.newConversation' : 'chat.currentConversationOnly'))).toBeVisible()
+  expect(screen.getByText(t('trace.meta.workflowPermissionCeiling', {
+    value: t('capabilityExperience.workflowPermissions.read-write'),
+  }))).toBeVisible()
+  expect(screen.getByText(t('capabilityExperience.skillScope'))).toBeVisible()
+  expect(screen.getByText(t('trace.meta.workflowOutput', { value: t('capabilityExperience.workflowOutputs.reply') }))).toBeVisible()
+  expect(screen.getByText('notes.edit')).toBeVisible()
+  expect(screen.getByText('Review notes for editing')).toBeVisible()
+  expect(screen.queryByText(/notes.read|Private prompt|Private argument|approval:user-visible/)).toBeNull()
+  await fireEvent.press(screen.getByText(t('common.cancel')))
+  expect(applySkillStack).not.toHaveBeenCalled()
+  expect(props.setup!.applySetupSkill).not.toHaveBeenCalled()
+  expect(props.updateConversation).not.toHaveBeenCalled()
+  expect(props.switchConversationModel).not.toHaveBeenCalled()
+  expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+
+  await fireEvent.press(screen.getByTestId('skill-' + first.id))
+  expect(screen.getByText('notes.read')).toBeVisible()
+  expect(screen.queryByText('notes.edit')).toBeNull()
+  await fireEvent.press(screen.getByText(t('scenes.apply')))
+  expect(applySkillStack).toHaveBeenCalledTimes(1)
+  expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ skills: [first] }))
+  expect(props.setup!.applySetupSkill).toHaveBeenCalledTimes(setup ? 1 : 0)
+  expect(props.updateConversation).toHaveBeenCalledTimes(setup ? 0 : 1)
+})
+
+it('reviews a workflow and corrects its variables in a single dialog', async () => {
+  const workflow = savedWorkflow('reading', 'notes.read', 'read-only')
+  workflow.variables = [{ name: 'subject', type: 'text', required: true }]
+  workflow.firstUserMessage = 'Start the review'
+  const { screen, props, t } = await renderWorkflowCommands([workflow], false)
+  await fireEvent.press(screen.getByTestId('skill-' + workflow.id))
+  const confirm = () => fireEvent.press(screen.getByText(t('scenes.apply')))
+  await confirm()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(screen.getByText('notes.read')).toBeVisible()
+  expect(applySkillStack).not.toHaveBeenCalled()
+  expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByPlaceholderText('subject'), 'Quarterly notes')
+  await confirm()
+  expect(applySkillStack).toHaveBeenCalledTimes(1)
+  expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ variables: { subject: 'Quarterly notes' } }))
+  expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(1)
+  expect(props.applyQuickStartDraft).toHaveBeenCalledWith(workflow.firstUserMessage, [], true)
+})
+
+it.each(['missing', 'unrelated', 'ambiguous'])('never infers workflow permissions from tags or a %s definition', async state => {
+  const workflow = savedWorkflow('editing', 'notes.edit', 'read-write')
+  workflow.tags.push('permission:read-only')
+  if (state === 'missing') workflow.systemPrompt = 'Private prompt'
+  if (state === 'unrelated') workflow.systemPrompt = savedWorkflow('another', 'other.tool', 'read-only').systemPrompt
+  if (state === 'ambiguous') workflow.systemPrompt += '\n' + savedWorkflow('editing', 'other.tool', 'read-only').systemPrompt
+  const { screen, t } = await renderWorkflowCommands([workflow], false)
+  await fireEvent.press(screen.getByTestId('skill-' + workflow.id))
+  expect(screen.getByText(t(state === 'ambiguous' ? 'trace.meta.workflowSelectionAmbiguous' : 'trace.meta.workflowInvalid'))).toBeVisible()
+  expect(screen.getByText('notes.edit')).toBeVisible()
+  expect(screen.queryByText(/permission ceiling|other.tool|Private prompt|permission:read-only/i)).toBeNull()
+  await fireEvent.press(screen.getByText(t('common.cancel')))
+  expect(applySkillStack).not.toHaveBeenCalled()
+})
+
+it('separates required tools from edited scope without exposing private tags, secrets or raw arguments', async () => {
+  const workflow = savedWorkflow('editing', 'notes.edit', 'read-write')
+  workflow.description = ''
+  workflow.enabledTools = ['notes.read', 'notes.read', 'calendar:lookup', 'token=sample-only']
+  const { screen, t } = await renderWorkflowCommands([workflow], false)
+  const command = screen.getByTestId('skill-' + workflow.id)
+  expect(command.props.accessibilityLabel).toContain('notes.read')
+  expect(command.props.accessibilityLabel).not.toMatch(/sample-only|approval:user-visible|agent-workflow/)
+  await fireEvent.press(command)
+  expect(screen.getByText(t('messageBubble.saveAgentWorkflowMetricTools'))).toBeVisible()
+  expect(screen.getByText('notes.edit')).toBeVisible()
+  expect(screen.getByText(t('skills.enabledTools'))).toBeVisible()
+  expect(screen.getByText('notes.read')).toBeVisible()
+  expect(screen.getByText('calendar:lookup')).toBeVisible()
+  expect(screen.getByText('[redacted]')).toBeVisible()
+  expect(screen.queryByText(/sample-only|Private argument|approval:user-visible/)).toBeNull()
 })
 
 const notes = {
@@ -396,7 +598,7 @@ it.each(['existing', 'create'] as const)('applies a skill to the unsent setup dr
     expect(setup.applySetupSkill).toHaveBeenCalledWith({ systemPrompt: skill.systemPrompt })
     expect(props.switchConversationModel).not.toHaveBeenCalled()
     expect(props.updateConversation).not.toHaveBeenCalled()
-    expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage)
+    expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage, [], true)
     expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.applied' }))
   } finally { await view.unmount() }
 })
@@ -423,7 +625,7 @@ it.each(['accepted', 'unavailable', 'cancelled', 'switched'] as const)('checks t
     await act(async () => { confirm.resolve(state !== 'cancelled') })
     if (state === 'accepted') {
       expect(setup.applySetupSkill).toHaveBeenCalledWith(conversationUpdates)
-      expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft')
+      expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft', [], true)
     } else {
       expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
       if (state === 'unavailable') {
@@ -568,7 +770,7 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disable
     expect(props.updateConversation).toHaveBeenCalledTimes(applied)
     expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(applied)
     expect(props.dialog.toast).toHaveBeenCalledTimes(applied)
-    if (state === 'confirmed') expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage)
+    if (state === 'confirmed') expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage, [], true)
     if (state !== 'confirmed' && state !== 'cancelled') {
       expect(signal?.aborted).toBe(true)
       command?.run?.()
@@ -640,7 +842,7 @@ it('keeps the skill form open for corrections and applies typed values only once
     count: -2.5, notify: '', publish: false, tone: 'formal', subject: '  Topic  ', optional: '   ',
   } }))
   expect(props.updateConversation).toHaveBeenCalledTimes(1)
-  expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft')
+  expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft', [], true)
 })
 
 it('keeps the draft when the chat rejects a skill after variable confirmation', async () => {
@@ -698,7 +900,7 @@ it.each([
       })
     } else expect(props.switchConversationModel).not.toHaveBeenCalled()
     expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(accepted ? 1 : 0)
-    if (accepted) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
+    if (accepted) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage, [], true)
     expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: accepted ? 'skills.applied' : 'skills.applyFailed' }))
   } finally { await view.unmount() }
 })

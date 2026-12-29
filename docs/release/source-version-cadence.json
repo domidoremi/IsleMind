@@ -17,26 +17,35 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.386",
-  "sourceAndroidVersionCode": 511,
-  "includedThroughCommit": "d8d9e4568e61285fc2ec84f5948f75eb822dcb98",
+  "sourceVersion": "1.1.452",
+  "sourceAndroidVersionCode": 577,
+  "includedThroughCommit": "402336935d029de5056af69ea2f24f8d4f689813",
   "lastUpdate": {
-    "date": "2026-12-26",
-    "previousVersion": "1.1.385",
-    "previousVersionCommit": "0672d700434007413573e6254cb8580d7984fffd",
-    "previousIncludedThroughCommit": "52ca09157cfa5aaf74e75397faba7e21315720c5",
+    "date": "2026-12-29",
+    "previousVersion": "1.1.451",
+    "previousVersionCommit": "2121d700330b9ef19df0990b51d1e0faa48c273f",
+    "previousIncludedThroughCommit": "58b54028a1aad3cac736aa313c398325c63bd9b6",
     "verifiedLatestPushes": [
-      "b53a6bf4537e2612ff1c90c0d923d085da5d7f32",
-      "d8d9e4568e61285fc2ec84f5948f75eb822dcb98"
+      "87ab0171c1d230ed406189dc143dd9af45ac611a",
+      "9d773bd34814f0b89f118f6c1353d2712870507d",
+      "0b279ffcf64301c7d2f860a305c92824c647add5",
+      "640f2127aad9960b9b894752a51e35f464b06646",
+      "41e1ca1a8d9197e7d801f1a889d8009316aefc05",
+      "f675ef785eaf34679847795c47ea8e560f6e1dce",
+      "dcf6e98a61424ecb7ae495c08418bbd0ea714690",
+      "93ee2c2dc06ddb2bdfd34a77012cf31e072423f9",
+      "dd2a9d9ec2e5f0ca81b066b9a05a8f026f936cac",
+      "9d9929b453bf7f53dd9b7e1fc58b3338c7e3efd7",
+      "402336935d029de5056af69ea2f24f8d4f689813"
     ],
-    "checkpointReason": "多层返回时另一份文档取消了退出，重新编辑会继续写入草稿；仅回到前台不会恢复已放弃的内容。修前复现了重新输入无法恢复、另一编辑器抢先写入未提示两项失败，修后文档与导航 578 项、宿主 SQLite 46 项、同期任务调度 75 项、类型、布局、兼容和架构检查通过。真机返回、进程重启和前后台调度还没验证；仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "定时任务在派发前复核来源会话及其工具和知识范围，来源缺失或范围已变时不沿用旧设置启动，并在计划中说明原因。明确限定来源但未选中知识时不再扩大范围。启动任务不再重复复制会话历史或读取未使用的技能，准备取消时跳过尚未派发的上下文写入。按执行范围正确性、准备中断恢复与任务可用性更新补丁版本。三种周期的合成 Harness、SQLite 领取与重启、防重、失败提示、上下文排队及流式恢复、类型与架构检查通过。主机基线覆盖 100 个计划、1000 条历史记录及长会话，不能替代真机性能验收。缺少当前可运行的隔离应用和设备，原生重启、前后台交互及代表性性能还没验证。仅更新源码，不创建标签、Release 或安装包。"
   },
   "lastPublication": {
-    "date": "2026-12-26",
-    "tag": "v1.1.385",
-    "sourceCommit": "0672d700434007413573e6254cb8580d7984fffd",
-    "publishedAt": "2026-12-26T09:54:57Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.385"
+    "date": "2026-12-29",
+    "tag": "v1.1.450",
+    "sourceCommit": "d7bfb7989230f83a77813cee4e1305235698e4b2",
+    "publishedAt": "2026-12-28T20:22:03Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.450"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

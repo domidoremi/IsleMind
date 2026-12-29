@@ -38,6 +38,7 @@ import {
   KnowledgeRepositoryConflictError,
   LocalModelStateDataError,
   LocalModelStateRecoveryConflictError,
+  findCompetingMemoryFacts,
   isDownloadableLocalModel,
   knowledgeMemoryReviewMutationOptions,
   snapshotKnowledgeMemory,
@@ -227,7 +228,12 @@ function countKnowledgeStatuses(documents: KnowledgeDocument[]) {
   }, { ready: 0, indexing: 0, failed: 0, empty: 0 })
 }
 
-export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
+export function ContextPanel(props: ContextPanelProps) {
+  // A different catalog cannot settle the previous section's pending reads or writes.
+  return <ContextPanelBody key={props.section ?? 'all'} {...props} />
+}
+
+function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
@@ -588,16 +594,19 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       return
     }
     if (review.draft === plainDraft.current) savedPaste.current = review.identity
-    const needsIndex = saved.status !== 'ready'
+    const needsIndex = saved.status !== 'ready' || (source?.type === 'knowledge' && source.document.status !== 'ready')
     if (needsIndex) {
       setIncompleteImport(review.identity)
       setKnowledgeToolsOpen(true)
     }
-    if (review.outcome !== 'cancelled') {
-      assetFeedbackPending.current = false
-      dialog.toast({ title: t(needsIndex ? 'contextPanel.knowledgeImportNeedsIndex' : 'contextPanel.knowledgeImportSaved'),
-        tone: needsIndex ? 'amber' : 'mint', replaceKey: assetFeedbackKey })
+    if (review.outcome === 'cancelled') {
+      // A filtered file has no saved-draft or recovery hint once its index is ready.
+      if (review.draft || needsIndex) return
+      setImportCancelled(false)
     }
+    assetFeedbackPending.current = false
+    dialog.toast({ title: t(needsIndex ? 'contextPanel.knowledgeImportNeedsIndex' : 'contextPanel.knowledgeImportSaved'),
+      tone: needsIndex ? 'amber' : 'mint', replaceKey: assetFeedbackKey })
   }
 
   async function refresh(options?: { clearModelReadback?: boolean; requireModel?: boolean }): Promise<'ready' | 'failed' | 'retired'> {
@@ -652,21 +661,23 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     const readAssets = async (): Promise<'ready' | 'failed' | 'retired'> => {
       try {
         const review = pendingImportReview.current
+        // Only the shared context tools need both catalogs. A damaged record in
+        // the other library must not prevent reading or verifying a local edit.
         const [memoryItems, documentItems, jobs, debug, source] = await Promise.all([
-          listMemories(['pending', 'active', 'disabled']),
-          listKnowledgeDocuments(),
-          loadRagEmbeddingJobSummary(50),
-          loadRagDebugSnapshot(),
+          section === 'knowledge' ? null : listMemories(['pending', 'active', 'disabled']),
+          section === 'memory' ? [] : listKnowledgeDocuments(),
+          showContext ? loadRagEmbeddingJobSummary(50) : null,
+          section === 'memory' ? null : loadRagDebugSnapshot({ includeEvaluations: showContext }),
           review && review.outcome !== 'committed'
             ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
         ])
         if (signal.aborted || request !== catalogRead.current) return 'retired'
-        setMemories(memoryItems.map(snapshotKnowledgeMemory))
+        setMemories(memoryItems?.map(snapshotKnowledgeMemory) ?? [])
         setDocuments(documentItems.map(document => ({ ...document })))
         reviewKnowledgeImport(documentItems, source)
-        setEmbeddingJobs({ running: jobs.running, error: jobs.error })
-        setIndexingJobs(debug.indexingJobs)
-        setRagLogs(debug.evaluations)
+        setEmbeddingJobs(jobs ? { running: jobs.running, error: jobs.error } : null)
+        setIndexingJobs(debug?.indexingJobs ?? [])
+        setRagLogs(debug?.evaluations ?? [])
         setCatalogState('ready')
         assetReadbackRequiredRef.current = false
         setAssetReadbackRequired(false)
@@ -833,6 +844,16 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
 
   async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = pendingMemories, filtered = false) {
     if (signal.aborted || !targetMemories.length || confirmingMemories) return
+    const competing = findCompetingMemoryFacts(targetMemories)
+    if (competing) {
+      dialog.notice({
+        title: t('contextPanel.competingMemoriesTitle'),
+        message: [t('contextPanel.competingMemoriesMessage'), ...competing.map(memory => memory.content)].join('\n\n'),
+        tone: 'amber',
+        signal,
+      })
+      return
+    }
     const targets = targetMemories.map(memory => ({
       id: memory.id,
       options: { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal },
@@ -1098,12 +1119,12 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
           operation.phase = 'readback'
           setImportCanCancel(false)
           // The adapter has settled; cancelled imports may still have durable records.
+          setImportCancelled(true)
           if (prepared) pendingImportReview.current = { identity: prepared, draft: kind === 'text' ? reviewedPlainDraft : undefined, outcome: 'cancelled' }
           const readback = await refresh()
           if (!lifetimeSignal.aborted) {
             importReadbackRequiredRef.current = readback !== 'ready'
             setImportReadbackRequired(readback !== 'ready')
-            setImportCancelled(true)
           }
         }
         if (importOperationRef.current === operation) importOperationRef.current = null
@@ -1706,7 +1727,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       importing={importing}
       blocked={assetsBlocked}
       cancelling={cancellingImport}
-      cancelled={importCancelled}
+      cancelled={importCancelled && !importing}
       onCancel={importCanCancel ? cancelKnowledgeImport : undefined}
       plainTitle={plainTitle}
       plainText={plainText}

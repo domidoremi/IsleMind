@@ -165,7 +165,7 @@ export function useBootstrap() {
         blockingFailureReference = 'BOOT-STARTUP'
         initializePortableDataApplication()
         initializeConversationStorePersistence()
-        initializeConversationComposerDraftPersistence()
+        initializeConversationComposerDraftPersistence(useChatStore)
         initializeSettingsStorePersistence()
         initializeConversationSkills()
         initializeConversationReplyStart()

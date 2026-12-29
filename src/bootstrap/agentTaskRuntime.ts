@@ -1,9 +1,11 @@
 import * as Crypto from 'expo-crypto'
 import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, throwIfAborted, type AssistantRunId, type ChatRequest } from '@/core'
-import { freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
-import type { AssistantAgentResolver } from '@/modules/assistant-runtime'
+import { agentDefinitionDigest, freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
+import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assistant-runtime'
+import { conversationResourceScopeRevision } from '@/modules/conversations'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
+import type { AgentTaskBindingFailure, AgentTaskDispatchBinding } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { SkillDefinition } from '@/types/skillContracts'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -13,6 +15,7 @@ import { assertAgentModelBinding } from './agentModelBinding'
 import { applicationAssistantRuntime, assistantRunPersistence, bindAssistantRuntimeGateway } from './applicationAssistantRuntime'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { assertExecutionResourcesAvailable } from './executionResources'
 import { createConversationModelOperationSession } from './conversationModelOperationRuntime'
 import { createProviderRuntimeAdapter } from './providerRuntime'
 import { conversationPersistence } from './conversationPersistence'
@@ -27,14 +30,24 @@ import { taskEffectHistory } from './taskRuntime'
 export interface AgentTaskScheduledStartOptions {
   readonly runId: AssistantRunId
   readonly agentRevision: number
+  readonly agentDefinitionDigest?: string
   readonly analysisOnly: boolean
   readonly signal?: AbortSignal
   /** Recheck persisted plan/claim identity and foreground ownership after the
    * asynchronous preparation. It grants no background or resume permission. */
-  readonly assertCurrent: () => Promise<void>
+  readonly assertCurrent: (binding?: AgentTaskDispatchBinding) => Promise<void>
+  /** Only the deferred dispatcher can recheck the source in the claim write. */
+  readonly checksDispatchBinding?: true
   /** Synchronous observation immediately before Harness start is invoked, after
    * all preparation and cancellation fences. It grants no execution authority. */
   readonly onAdmissionStarted?: () => void
+  /** The launcher or Harness confirmed failure before creating this run. Settle, never replay. */
+  readonly onPreparationRejected?: (reason?: AgentTaskBindingFailure) => void
+}
+
+function rejectAgentBinding(scheduled: AgentTaskScheduledStartOptions | undefined, message: string): never {
+  scheduled?.onPreparationRejected?.('agent-unavailable')
+  throw new Error(message)
 }
 
 async function taskSources(id: string) {
@@ -46,18 +59,42 @@ const snapshots = createContextSnapshotAssembler({ clock: systemClock,
   ids: { next: (prefix) => `${prefix}-${Crypto.randomUUID()}` },
   repository: createSqliteContextSnapshotRepository(createExpoSqliteDatabaseProvider()) })
 
-async function executionBinding(conversationId: string, definition: AgentDefinition) {
-  const conversation = await conversationPersistence.loadRecord(conversationId)
-  if (!conversation) throw new Error('Conversation is unavailable')
-  const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
+function assertSourceConversation(conversation: { id: string } | undefined, scheduled: AgentTaskScheduledStartOptions | undefined): asserts conversation {
+  throwIfAborted(scheduled?.signal)
+  if (!conversation) {
+    scheduled?.onPreparationRejected?.('conversation-unavailable')
+    throw new Error('Conversation is unavailable')
+  }
+}
+
+async function loadTaskConversation(conversationId: string, scheduled?: AgentTaskScheduledStartOptions) {
+  // Keep the repository's full integrity checks, including answer versions.
+  // Task requests have their own messages: never freeze or retain the source
+  // transcript in an operation session, even while awaiting confirmation.
+  const record = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
+  assertSourceConversation(record, scheduled)
+  return { ...record, messages: [], answerVersionSelections: undefined }
+}
+
+async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
+  const signal = scheduled?.signal
+  const conversation = await loadTaskConversation(conversationId, scheduled)
+  const dispatchBinding = scheduled && {
+    agentId: definition.id, agentDefinitionDigest: scheduled.agentDefinitionDigest ?? agentDefinitionDigest(definition),
+    conversationId, resourceRevision: conversationResourceScopeRevision(conversation),
+  }
+  const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId, { signal })
+  throwIfAborted(signal)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
   assertAgentModelBinding(provider, freezeAgentDefinition(definition))
   const settings = { ...useSettingsStore.getState().settings }
   const scopedConversation = { ...conversation, providerId: provider.id, model: definition.modelBinding.modelId }
+  // The session can be reused after admission, beyond the preparation signal's lifetime.
   const session = await createConversationModelOperationSession({ conversation: scopedConversation, provider, settings })
+  throwIfAborted(signal)
   const gateway = createProviderGateway([createProviderRuntimeAdapter({ provider, settings })])
   const runtime = bindAssistantRuntimeGateway(gateway)
-  return { conversation, provider, settings, session, runtime, gateway }
+  return { dispatchBinding, provider, settings, session, runtime, gateway }
 }
 
 function agentResolver(conversationId: string): AssistantAgentResolver {
@@ -69,10 +106,13 @@ function agentResolver(conversationId: string): AssistantAgentResolver {
   }
 }
 
-async function prepareTask(conversationId: string, definition: AgentDefinition, text: string) {
-  const binding = await executionBinding(conversationId, definition)
+async function prepareTask(conversationId: string, definition: AgentDefinition, text: string, scheduled?: AgentTaskScheduledStartOptions) {
+  const signal = scheduled?.signal
+  const binding = await executionBinding(conversationId, definition, scheduled)
+  throwIfAborted(signal)
   const { provider, settings } = binding
-  const skills = await readApplicationDataRecord<SkillDefinition[]>('SKILLS') ?? []
+  const skills = definition.skillIds.length ? await readApplicationDataRecord<SkillDefinition[]>('SKILLS') ?? [] : []
+  throwIfAborted(signal)
   const selectedSkills = definition.skillIds.map((id) => {
     const skill = skills.find((item) => item.id === id)
     if (!skill || skill.systemPrompt.length > 24_000) throw new Error('Agent skill is unavailable or oversized')
@@ -92,9 +132,18 @@ async function prepareTask(conversationId: string, definition: AgentDefinition, 
     providerId: provider.id, model: definition.modelBinding.modelId, systemPrompt,
     messages: packed.messages.map((message, index) => ({ id: `task:message:${index}`, role: message.role, text: message.content })),
     maxTokens: model.defaultMaxTokens, generationParameterSources: {} }
-  const assembled = await snapshots.assemble({ conversationId, conversationMessageIds: [], requestText: text })
+  const assembled = await snapshots.assemble({ conversationId, conversationMessageIds: [], requestText: text, cancellationSignal: signal })
+  throwIfAborted(signal)
   if (!assembled.ok) throw new Error(assembled.error.message)
   return { ...binding, request, context: assembled.value.snapshot }
+}
+
+function continuedRun(runId: string, result: Awaited<ReturnType<AssistantRuntime['resume']>>) {
+  if (result.ok) return result.value
+  // A continuation can commit before its running snapshot reaches the host.
+  // Request observation of the original run, never a second continuation.
+  if (result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck(runId)
+  throw new Error(result.error.message)
 }
 
 /** Product commands compose the existing application Harness; no second executor or polling owner. */
@@ -102,11 +151,18 @@ export const agentTaskRuntime = {
   definitions: agentDefinitionManagement,
   listRuns: (conversationId?: string, before?: { createdAt: number; id: string }) => assistantRunPersistence.listRuns!({ conversationId, before, limit: 51 }),
   get: (id: string) => applicationAssistantRuntime.getRun(asAssistantRunId(id)),
+  listRunControlStates: (ids: readonly string[], signal?: AbortSignal) =>
+    assistantRunPersistence.listRunControlStates(ids.map(asAssistantRunId), signal),
   budget: (id: string) => assistantRunBudgetStore.get(id),
   sources: taskSources,
   activities: (id: string, before?: number) => assistantRunPersistence.listOperationActivities!(asAssistantRunId(id), before),
   effects: taskEffectHistory,
   subscribe: applicationAssistantRuntime.subscribe,
+  hasUnconfirmedExecution: assistantExecutionHost.hasUnconfirmedExecution,
+  subscribeExecutionCheck(listener: (runId: string) => void) {
+    // Ordinary lifecycle updates already reach the UI via the Harness projection.
+    return assistantExecutionHost.subscribeAgentStatus((id, reason) => { if (reason !== 'persisted') listener(id) })
+  },
   backgroundEnabled: assistantExecutionHost.backgroundEnabled,
   async setBackground(id: string, enabled: boolean) { await assistantExecutionHost.enableBackground(asAssistantRunId(id), enabled) },
   async start(input: { conversationId: string; agentId: string; text: string; background?: boolean; taskKind?: 'chat' | 'research' | 'artifact' }, scheduled?: AgentTaskScheduledStartOptions) {
@@ -116,9 +172,12 @@ export const agentTaskRuntime = {
     if (!text || text.length > 32_000) throw new Error('Agent task must contain 1–32000 characters')
     const definition = await agentDefinitionManagement.get(input.agentId)
     throwIfAborted(scheduled?.signal)
-    if (!definition) throw new Error('Agent definition is unavailable')
-    if (scheduled && definition.revision !== scheduled.agentRevision) throw new Error('The scheduled Agent revision has changed')
-    const prepared = await prepareTask(input.conversationId, definition, text)
+    if (!definition) rejectAgentBinding(scheduled, 'Agent definition is unavailable')
+    if (scheduled && definition.revision !== scheduled.agentRevision) rejectAgentBinding(scheduled, 'The scheduled Agent revision has changed')
+    if (scheduled?.agentDefinitionDigest !== undefined && agentDefinitionDigest(definition) !== scheduled.agentDefinitionDigest) {
+      rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
+    }
+    const prepared = await prepareTask(input.conversationId, definition, text, scheduled)
     throwIfAborted(scheduled?.signal)
     const { runtime, request, context } = prepared
     let session = prepared.session
@@ -126,16 +185,43 @@ export const agentTaskRuntime = {
       if (!session.forAgent) throw new Error('Analysis-only Agent tool binding is unavailable')
       session = await session.forAgent(freezeAgentDefinition(definition), { independentReadOnly: true })
     }
-    if (scheduled) {
-      await scheduled.assertCurrent()
+    if (scheduled && !scheduled.checksDispatchBinding) {
       throwIfAborted(scheduled.signal)
+      // An already-dispatched caller cannot move these reads into its earlier
+      // claim write. Still reject a restore that reused both ID and revision.
+      const current = await agentDefinitionManagement.get(input.agentId)
+      throwIfAborted(scheduled.signal)
+      if (JSON.stringify(current) !== JSON.stringify(definition)) rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
+      // Discovery can outlive a resource edit. Recheck the frozen session's
+      // source before dispatch without reading the transcript a second time.
+      const source = await conversationPersistence.loadResourceSummary(input.conversationId, scheduled.signal)
+      assertSourceConversation(source, scheduled)
+      if (conversationResourceScopeRevision(source) !== prepared.dispatchBinding?.resourceRevision) {
+        scheduled.onPreparationRejected?.('conversation-scope-changed')
+        throw new Error('The scheduled conversation resource scope has changed')
+      }
+    }
+    if (scheduled) {
+      throwIfAborted(scheduled.signal)
+      // A known resource refusal belongs to this occurrence, not an uncertain
+      // launch. Admission can also close while the dispatch barrier is written.
+      assertExecutionResourcesAvailable()
+      await scheduled.assertCurrent(prepared.dispatchBinding)
+      throwIfAborted(scheduled.signal)
+      assertExecutionResourcesAvailable()
     }
     const runId = scheduled?.runId ?? asAssistantRunId(`run-${Crypto.randomUUID()}`)
     if (input.background) await assistantExecutionHost.enableBackground(runId, true)
+    let rejectedBeforeCreate: AssistantRunId | undefined
     scheduled?.onAdmissionStarted?.()
     const result = await runtime.start({ runId, agentDefinition: definition, request, context, modelOperationSession: session,
+      ...(scheduled && { onPreparationRejected(id: AssistantRunId) { rejectedBeforeCreate = id } }),
       taskKind: input.taskKind ?? 'chat', agentResolver: agentResolver(input.conversationId) })
-    if (!result.ok) { if (input.background) await assistantExecutionHost.enableBackground(runId, false); throw new Error(result.error.message) }
+    if (!result.ok) {
+      if (scheduled && rejectedBeforeCreate === runId) scheduled.onPreparationRejected?.()
+      if (input.background) await assistantExecutionHost.enableBackground(runId, false)
+      throw new Error(result.error.message)
+    }
     return result.value
   },
   async resume(id: string) {
@@ -144,8 +230,7 @@ export const agentTaskRuntime = {
     const { runtime, session } = await executionBinding(run.conversationId, run.agentDefinition as AgentDefinition)
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.resume({ runId: run.id, modelOperationSession: session, agentResolver: agentResolver(run.conversationId) })
-    if (!result.ok) throw new Error(result.error.message)
-    return result.value
+    return continuedRun(run.id, result)
   },
   async approve(id: string, approved: boolean, identity: { continuationToken: string; continuationDigest: string }) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
@@ -154,11 +239,16 @@ export const agentTaskRuntime = {
     if (!session) throw new Error('Current tool capabilities are unavailable')
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.approve({ runId: run.id, approved, session, ...identity, agentResolver: agentResolver(run.conversationId) })
-    if (!result.ok) throw new Error(result.error.message)
-    return result.value
+    return continuedRun(run.id, result)
   },
   pause: (id: string) => applicationAssistantRuntime.pause(asAssistantRunId(id)),
-  cancel: (id: string) => applicationAssistantRuntime.cancel(asAssistantRunId(id)),
+  async cancel(id: string) {
+    const result = await applicationAssistantRuntime.cancel(asAssistantRunId(id))
+    // A stopped run has no execution scope left to signal a lost terminal
+    // receipt. Ask observers to read durable state, without retrying cancellation.
+    if (!result.ok && result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck(id)
+    return result
+  },
   steer: (id: string, text: string) => applicationAssistantRuntime.steer(asAssistantRunId(id), text),
   async saveDocument(id: string, title: string) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))

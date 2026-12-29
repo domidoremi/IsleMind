@@ -800,7 +800,7 @@ async function readUsagePortableSnapshot(transaction: SqliteExecutor, signal?: A
   })
 }
 
-function sameUsagePortableSnapshot(current: UsagePortableSnapshot, expected: UsagePortableSnapshot): boolean {
+export function sameUsagePortableSnapshot(current: UsagePortableSnapshot, expected: UsagePortableSnapshot): boolean {
   // The parser normalizes both row order and the field order inside each row.
   const sameRows = (first: readonly unknown[], second: readonly unknown[]) => first.length === second.length &&
     first.every((row, index) => JSON.stringify(row) === JSON.stringify(second[index]))

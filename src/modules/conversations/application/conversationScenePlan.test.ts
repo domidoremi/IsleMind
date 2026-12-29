@@ -4,7 +4,7 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
 import { createConversationBranchDraft } from './conversationBranch'
 import {
-  applyConversationResourceSelectionUpdates, applyConversationScenePlanPatch, captureConversationScenePlan, conversationScenePlanRevision,
+  applyConversationResourceSelectionUpdates, applyConversationScenePlanPatch, captureConversationScenePlan, conversationResourceScopeRevision, conversationScenePlanRevision,
   createConversationScenePlanCommand, projectConversationScenePlan, resolveConversationSceneSettings, resolveSceneSkillVariables,
 } from './conversationScenePlan'
 
@@ -72,6 +72,23 @@ test('later explicit skill/resource edits update an existing restriction while o
   expect(next.resourceScopeOverride).toEqual({ schema: 'islemind.conversation-resource-scope.v1', tools: 'selected', knowledge: 'selected' })
   expect(scoped.resourceScopeOverride.tools).toBe('none')
   expect(applyConversationResourceSelectionUpdates(scoped, { enabledTools: undefined }).resourceScopeOverride?.tools).toBe('none')
+})
+
+test('resource revisions retain empty restrictions and legacy knowledge limits, ignoring order and unrelated edits', () => {
+  const marker = { schema: 'islemind.conversation-resource-scope.v1' } as const
+  const legacy = conversationResourceScopeRevision(conversation)
+  expect(conversationResourceScopeRevision({ id: conversation.id, knowledgeSources: [] })).toBe(legacy)
+  expect(conversationResourceScopeRevision({ id: conversation.id, knowledgeSources: ['a'] })).not.toBe(legacy)
+  for (const key of ['tools', 'knowledge'] as const) {
+    expect(conversationResourceScopeRevision({ id: conversation.id,
+      resourceScopeOverride: { ...marker, [key]: 'selected' } })).not.toBe(legacy)
+  }
+  const selected = { ...conversation, enabledTools: ['one', 'two'], knowledgeSources: ['A', 'B'],
+    resourceScopeOverride: { ...marker, tools: 'selected', knowledge: 'selected' } as const }
+  const reordered = { ...selected, title: 'Renamed', updatedAt: 12, enabledTools: ['two', 'one'], knowledgeSources: ['B', 'A', 'A'] }
+  expect(conversationResourceScopeRevision(reordered)).toBe(conversationResourceScopeRevision(selected))
+  expect(() => conversationResourceScopeRevision({ ...selected, knowledgeSources: 'A' as unknown as string[] })).toThrow()
+  expect(() => conversationResourceScopeRevision({ ...selected, resourceScopeOverride: marker })).toThrow()
 })
 
 test('declaration overrides survive later global changes, while resource restrictions cannot enable features', () => {

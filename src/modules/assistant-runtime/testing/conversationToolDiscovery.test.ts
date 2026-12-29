@@ -14,6 +14,7 @@ import { createModelOperationBatch } from '../application/modelOperationBatch'
 import { createAssistantRuntime } from '../runtime'
 import { createInMemoryRunStore } from './inMemoryRunStore'
 import { createAgentDefinition, freezeAgentDefinition } from '../agentDefinition'
+import { delegationRequest } from '../agentCollaboration'
 import { resolveAgentModelBinding } from '@/bootstrap/agentModelBinding'
 
 const context = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('context'), createdAt: 1,
@@ -379,6 +380,30 @@ test.each(['pause', 'cancel', 'receipt-write-failure'] as const)('Harness %s aft
     expect((await restarted.resume({ runId, modelOperationSession: fresh })).ok).toBe(false)
     expect(f.executeExternal).not.toHaveBeenCalled()
   }
+})
+
+test.each(['full', 'auto'] as const)('a resumed Agent intersects a direct declaration with the fresh %s catalog', async mode => {
+  const f = await fixture()
+  const definition = freezeAgentDefinition({ ...createAgentDefinition({ id: 'scoped', name: 'Scoped', providerId: 'provider', modelId: 'gpt-4o' }),
+    allowedToolIds: f.descriptors.map(operation => operation.id), delegateAgentIds: ['child'], modelBinding: resolveAgentModelBinding(f.input.provider, 'gpt-4o') })
+  const restricted = (await f.session.forAgent!({ ...definition, allowedToolIds: ['workspace:03'] }))!
+  const request = delegationRequest(restricted.prepareRequest(f.request), { ...f.run, agentDefinition: definition }, true)
+  const fresh = (await createConversationModelOperationSession({ ...f.input,
+    settings: { ...f.input.settings, toolDeclarationMode: mode } }, f.dependencies))!
+  const resumed = (await fresh.forAgent!(definition))!
+  const [saved] = request.toolDefinitions!
+  expect(request.toolDefinitions).toHaveLength(2)
+  for (const turn of [f.turn(request, 'workspace:07', { target: 'other' }),
+    f.turn({ ...request, toolDefinitions: [] }, saved.operationId, { target: 'none' }),
+    f.turn({ ...request, toolDefinitions: [saved, saved] }, saved.operationId, { target: 'duplicate' }),
+    f.turn({ ...request, toolDefinitions: [{ ...saved, inputSchema: { type: 'object' } }] }, saved.operationId, { target: 'changed' })]) {
+    const result = await resumed.evaluateTurn(turn)
+    expect(result.kind === 'continue' && result.receipt.status).toBe('rejected')
+  }
+  expect(f.executeExternal).not.toHaveBeenCalled()
+  const retained = await resumed.evaluateTurn(f.turn(request, saved.operationId, { target: 'retained' }))
+  expect(retained.kind === 'continue' && retained.receipt.status).toBe('succeeded')
+  expect(f.executeExternal).toHaveBeenCalledTimes(1)
 })
 
 test('agent scoping only discovers the frozen parent subset and a small child keeps full definitions', async () => {

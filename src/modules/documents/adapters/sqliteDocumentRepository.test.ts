@@ -419,6 +419,29 @@ describe('document editor recovery (host SQLite)', () => {
     return { initialDraft, saved: null, draft: { title: 'Draft', body } }
   }
 
+  it('rescues a recovered edit as a new document without modifying an unreadable original', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository()
+      const saved = await repo.create({ title: 'Original', body: 'Saved' })
+      const key = documentRecoveryKey({ id: saved.id })
+      const { cursor } = await repo.draftRecovery!.load(key)
+      const draft = { title: 'Recovered', body: 'Unsaved text' }
+      await repo.draftRecovery!.write(cursor, { saved, draft, initialDraft: editable(saved) })
+      await f.db.run('UPDATE saved_documents SET payloadJson = ? WHERE id = ?', ['{}', saved.id])
+
+      const reopened = f.repository()
+      const restored = await reopened.draftRecovery!.load(key)
+      await expect(reopened.get(saved.id)).rejects.toThrow()
+      const copy = await reopened.create(restored.content!.draft, restored.cursor)
+      expect(copy.id).not.toBe(saved.id)
+      expect(await reopened.get(copy.id)).toMatchObject(draft)
+      expect((await reopened.draftRecovery!.load(key)).content).toBeNull()
+      expect(await reopened.list()).toHaveLength(2)
+      expect(await f.db.getFirst('SELECT payloadJson FROM saved_documents WHERE id = ?', [saved.id])).toEqual({ payloadJson: '{}' })
+    } finally { f.close() }
+  })
+
   it('cold-restores one million Unicode characters with provenance and the original saved revision', async () => {
     const f = fixture()
     try {
@@ -534,6 +557,32 @@ describe('document editor recovery (host SQLite)', () => {
       await f.db.run('UPDATE document_editor_recovery SET payloadJson = ? WHERE scope = ?', [payload, key])
       await expect(f.repository().draftRecovery!.load(key)).rejects.toThrow()
       expect(await f.db.getFirst('SELECT payloadJson FROM document_editor_recovery WHERE scope = ?', [key])).toEqual({ payloadJson: payload })
+    } finally { f.close() }
+  })
+
+  it('recovers edits to a separate blank document without touching a corrupt new-draft record', async () => {
+    const f = fixture()
+    try {
+      const key = documentRecoveryKey({}), payload = '{"draft":{"body":"unfinished'
+      const store = f.repository().draftRecovery!
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content())
+      await f.db.run('UPDATE document_editor_recovery SET payloadJson = ? WHERE scope = ?', [payload, key])
+
+      const repo = f.repository()
+      await expect(repo.draftRecovery!.load(key)).rejects.toThrow()
+      const saved = await repo.create({ title: 'Untitled', body: '' })
+      const savedKey = documentRecoveryKey({ id: saved.id })
+      const fresh = await repo.draftRecovery!.load(savedKey)
+      expect(fresh.content).toBeNull()
+      const edit = { saved, initialDraft: editable(saved), draft: { title: 'Renamed', body: 'New unsaved text' } }
+      await repo.draftRecovery!.write(fresh.cursor, edit)
+
+      const reopened = f.repository()
+      expect(await reopened.get(saved.id)).toEqual(saved)
+      expect((await reopened.draftRecovery!.load(savedKey)).content).toEqual(edit)
+      expect(await f.db.getFirst('SELECT revision, payloadJson FROM document_editor_recovery WHERE scope = ?', [key]))
+        .toEqual({ revision: cursor.revision, payloadJson: payload })
     } finally { f.close() }
   })
 

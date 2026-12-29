@@ -95,6 +95,9 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
             {updatedAt !== undefined && updatedAt > messageTimestamp ? (
               <Text accessibilityRole="alert" style={captionStyle}>{t('source.updatedAfterResponse')}</Text>
             ) : null}
+            {updatedAt !== undefined && excerptUpdatedAt !== undefined && updatedAt !== excerptUpdatedAt ? (
+              <Text accessibilityRole="alert" style={captionStyle}>{t('source.excerpt.sourceChanged')}</Text>
+            ) : null}
             {status === 'loading' ? <AppLoadingIndicator accessibilityLabel={t('source.loadingSavedSource')} style={{ marginTop: 12 }} /> : null}
             {status === 'missing' || status === 'unlinked' || status === 'error' ? (
               <Text accessibilityRole="alert" style={{ ...textStyle, marginTop: 12 }}>
@@ -105,9 +108,6 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
               <View style={{ gap: 8 }}>
                 {requestedSectionId ? <Text accessibilityRole={selectedChunk ? undefined : 'alert'} style={captionStyle}>
                   {t(selectedChunk ? 'source.excerpt.selectedSection' : 'source.excerpt.sectionMissing')}
-                </Text> : null}
-                {excerptUpdatedAt !== undefined && updatedAt !== excerptUpdatedAt ? <Text accessibilityRole="alert" style={captionStyle}>
-                  {t('source.excerpt.sourceChanged')}
                 </Text> : null}
                 {document.status !== 'ready' ? <Text accessibilityRole="alert" style={textStyle}>{t('source.savedDocumentNotReady')}</Text> : null}
                 {citation.chunkId && !citedChunk ? <Text accessibilityRole="alert" style={textStyle}>{t('source.citedSectionMissing')}</Text> : null}

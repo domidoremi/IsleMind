@@ -12,7 +12,7 @@ export function DeleteAllConversationsButton({ compact = false, disabled = false
 }) {
   const { t } = useTranslation()
   const dialog = useIsleDialog()
-  const hasConversations = useChatStore(state => state.historyHasMore
+  const hasConversations = useChatStore(state => state.historyHasMore || state.historyRows.length > 0
     || state.conversations.some(conversation => !state.draftConversationIds.has(conversation.id)))
   const loading = useChatStore(state => state.isLoading)
   const [deleting, setDeleting] = useState(false)

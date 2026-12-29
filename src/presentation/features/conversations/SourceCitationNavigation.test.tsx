@@ -1,10 +1,11 @@
-import { act, fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render, within } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import type { MessageCitation } from '@/types/contextContracts'
 import { SourceCitationNavigation } from './SourceCitationNavigation'
 
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { index: number }) =>
+  key === 'source.citation' ? 'Captured section ' + values?.index : key }) }))
 jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 const mockFocus = { restore: jest.fn(), cancel: jest.fn() }
@@ -14,6 +15,18 @@ const citations: MessageCitation[] = [
   { id: 'a', type: 'knowledge', title: 'First source' },
   { id: 'b', type: 'memory', title: 'Second source' },
 ]
+
+it.each([false, true])('distinguishes same-titled sections when switching captured sources (wide: %s)', async wide => {
+  const rows = [{ ...citations[0], chunkIndex: 8 }, { ...citations[0], id: 'earlier', chunkIndex: 0 }]
+  const onSelect = jest.fn()
+  const screen = await render(<SourceCitationNavigation citations={rows} selectedId="a" wide={wide} onSelect={onSelect} />)
+  if (!wide) await fireEvent.press(screen.getByTestId('source-citation-picker'))
+  expect(within(screen.getByTestId('source-citation-0')).getByText('source.knowledge · Captured section 9')).toBeVisible()
+  const earlier = screen.getByRole('button', { name: '2. First source · Captured section 1' })
+  expect(within(earlier).getByText('source.knowledge · Captured section 1')).toBeVisible()
+  await fireEvent.press(earlier)
+  expect(onSelect.mock.calls).toEqual([['earlier']])
+})
 
 it('marks the explicit source as selected without changing it on repeated activation', async () => {
   const onSelect = jest.fn()

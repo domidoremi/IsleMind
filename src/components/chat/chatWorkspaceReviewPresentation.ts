@@ -9,6 +9,7 @@ export type ChatWorkspaceReviewKind =
 export type ChatWorkspaceReviewStatus =
   | 'pending'
   | 'needs-attention'
+  | 'duplicate'
   | 'conflict'
   | 'blocked'
 

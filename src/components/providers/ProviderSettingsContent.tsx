@@ -2121,8 +2121,10 @@ export function ProviderImportModal({
   const [input, setInput] = useState('')
   const existingProviders = useSettingsStore(state => state.providers)
   const settings = useSettingsStore(state => state.settings)
-  const [review, setReview] = useState<ReturnType<typeof parseProviderImportText> | null>(null)
-  const [skipExisting, setSkipExisting] = useState(true)
+  const [preview, setPreview] = useState<{ result: ReturnType<typeof parseProviderImportText>; skipExisting: boolean } | null>(null)
+  const activePreview = useRef(preview)
+  const review = preview?.result
+  const skipExisting = preview?.skipExisting ?? true
   const [previewLimit, setPreviewLimit] = useState(8)
   const previewRevealFocus = useWebRevealFocus()
   const importStageFocus = useWebRevealFocus<View | TextInput>()
@@ -2131,7 +2133,6 @@ export function ProviderImportModal({
   const importableCount = (review?.providers.length ?? 0) - (skipExisting ? conflicts : 0)
   const deferredInput = useDeferredValue(input)
   const inputValue = useRef(input)
-  inputValue.current = input
   const draftEpoch = useRef(0)
   const draftReadAbort = useRef<AbortController | null>(null)
   const manualEditRevision = useRef(0)
@@ -2207,23 +2208,30 @@ export function ProviderImportModal({
     setClipboardState('idle')
     setFileReadPending(false)
   }
+  // Retire old confirmations synchronously, even when the next preview has identical text.
+  function replacePreview(next: typeof preview) {
+    activePreview.current = next
+    setPreview(next)
+  }
   const resetDraft = () => {
     retireDraftReads()
     inputValue.current = ''
     setInput('')
-    setReview(null)
-    setSkipExisting(true)
+    replacePreview(null)
     setPreviewLimit(8)
     setContentHeight(0)
   }
   const requestDiscard = useSettingsDraft(visible && Boolean(input), importBusy, () => { resetDraft(); onClose() }, undefined,
-    () => JSON.stringify([visible, inputValue.current, skipExisting, manualEditRevision.current]),
+    () => JSON.stringify([visible, inputValue.current, activePreview.current?.skipExisting ?? true, manualEditRevision.current]),
     () => visible && Boolean(inputValue.current))
   const closeWithoutSubmit = () => {
     if (!submitLock.current) void requestDiscard(() => undefined)
   }
   const keyboardRequestClose = useKeyboardAwareModalRequestClose(closeWithoutSubmit)
-  useEffect(() => { if (!visible) resetDraft(); return cancelDraftReads }, [visible])
+  useEffect(() => {
+    if (!visible) resetDraft()
+    return () => { activePreview.current = null; cancelDraftReads() }
+  }, [visible])
 
   useEffect(() => {
     if (!visible) {
@@ -2273,7 +2281,7 @@ export function ProviderImportModal({
       return false
     }
     inputValue.current = nextInput
-    setReview(null)
+    replacePreview(null)
     setInput(nextInput)
     if (!preserveEditor) scrollBodyToEndSoon()
     return true
@@ -2285,13 +2293,13 @@ export function ProviderImportModal({
 
   function openReview(result: ReturnType<typeof parseProviderImportText>) {
     retireDraftReads()
-    setReview(result)
+    replacePreview({ result, skipExisting: true })
     Keyboard.dismiss()
   }
 
   async function submit(event: GestureResponderEvent) {
-    const text = input.trim()
-    if (!text || importBusy || submitLock.current) return
+    const text = inputValue.current.trim()
+    if (!text || importBusy || submitLock.current || preview !== activePreview.current) return
     if (text.length > MAX_IMPORT_TEXT_FILE_BYTES) {
       toastImportTextTooLarge()
       return
@@ -2524,7 +2532,7 @@ export function ProviderImportModal({
                     ref={importStageFocus.targetId === 'input' ? importStageFocus.targetRef : undefined}
                     value={input}
                     accessibilityLabel={t('providerSettings.importContent')}
-                    onChangeText={value => { if (inputValue.current !== value) manualEditRevision.current += 1; inputValue.current = value; setInput(value); setReview(null) }}
+                    onChangeText={value => { if (inputValue.current !== value) manualEditRevision.current += 1; inputValue.current = value; setInput(value); replacePreview(null) }}
                     maxLength={MAX_IMPORT_TEXT_FILE_BYTES}
                     editable={!importBusy && !persistencePending}
                     onFocus={keyboardRequestClose.markKeyboardActive}
@@ -2564,12 +2572,15 @@ export function ProviderImportModal({
                       <WorkspaceTabs role="radio" testID="provider-import-duplicates" accessibilityLabel={conflictLabel}
                         value={skipExisting ? 'skip' : 'keep'} disabled={importBusy || persistencePending}
                         tabs={[{ value: 'skip', label: t('providerSettings.importSkipExisting') }, { value: 'keep', label: t('providerSettings.importKeepBoth') }]}
-                        onChange={policy => setSkipExisting(policy === 'skip')} />
+                        onChange={policy => {
+                          if (preview === activePreview.current && !submitLock.current) replacePreview({ result: review, skipExisting: policy === 'skip' })
+                        }} />
                     </View> : null}
                     {review.providers.length > 0 && !importableCount ? <Text style={{ color: colors.ui.tone.warning.foreground }}>{t('providerSettings.importNothingNew')}</Text> : null}
                     <IsleButton label={t('common.edit')} disabled={importBusy || persistencePending} onPress={event => {
+                      if (preview !== activePreview.current || submitLock.current) return
                       importStageFocus.focusAfterReveal(event, 'input')
-                      setReview(null)
+                      replacePreview(null)
                     }} />
                   </View>}
                 </View>

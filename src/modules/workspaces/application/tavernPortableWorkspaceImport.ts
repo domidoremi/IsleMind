@@ -18,8 +18,10 @@ import {
   type TavernWorkspaceScopeRecord,
 } from './tavernWorkspaceRepository'
 
-export const TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA =
+const LEGACY_BACKUP_SCHEMA =
   'islemind.tavern-portable-workspace-backup.v1'
+export const TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA =
+  'islemind.tavern-portable-workspace-backup.v2'
 
 const DEFAULT_MAX_REPOSITORY_CHARACTERS = 16 * 1024 * 1024
 const DEFAULT_MAX_BACKUP_CHARACTERS = 48 * 1024 * 1024
@@ -126,7 +128,7 @@ interface DigestIdentity {
 }
 
 interface PortableBackupEnvelope {
-  schema: typeof TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA
+  schema: typeof TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA | typeof LEGACY_BACKUP_SCHEMA
   backupId: string
   capturedAt: number
   mutationAt: number
@@ -216,7 +218,7 @@ export function createTavernPortableWorkspaceImportRuntime(
           backup.envelope.mutationAt,
           maxRepositoryCharacters,
         )
-        if (normalizedTarget.contents !== backup.envelope.targetContents) {
+        if (normalizedTarget.contents !== backup.target.contents) {
           throw new PortableImportFailure(
             'backup_mismatch',
             'The Tavern portable import does not match its immutable backup target.',
@@ -592,8 +594,8 @@ export function createTavernPortableWorkspaceImportRuntime(
     let source: PreparedRepository
     let target: PreparedReplacement
     try {
-      source = parseRepositoryExact(envelope.sourceExact, maxRepositoryCharacters)
-      target = parseReplacementContents(envelope.targetContents, maxRepositoryCharacters)
+      source = parseRepositoryExact(envelope.sourceExact, maxRepositoryCharacters, envelope.schema)
+      target = parseReplacementContents(envelope.targetContents, maxRepositoryCharacters, envelope.schema)
     } catch (error) {
       throw new PortableImportFailure(
         error instanceof CanonicalDataFailure && error.oversized ? 'backup_oversized' : 'backup_corrupt',
@@ -673,6 +675,11 @@ function preparePortableTarget(
   }
 }
 
+// Backup identity must not depend on the device's current locale or ICU version.
+function compareScopeIds(left: { scopeId: string }, right: { scopeId: string }): number {
+  return left.scopeId < right.scopeId ? -1 : left.scopeId > right.scopeId ? 1 : 0
+}
+
 function prepareRepository(
   value: TavernWorkspaceRepositorySnapshot<TavernSnapshot>,
   maxCharacters: number,
@@ -709,7 +716,7 @@ function prepareRepository(
       snapshot,
       updatedAt: scope.updatedAt as number,
     }
-  }).sort((left, right) => left.scopeId.localeCompare(right.scopeId))
+  }).sort(compareScopeIds)
   const activeScopeLinks = prepareLinks(value.activeScopeLinks, scopeIds)
   const snapshot: TavernWorkspaceRepositorySnapshot<TavernSnapshot> = {
     schema: TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA,
@@ -749,7 +756,7 @@ function prepareReplacement(
       snapshot,
       updatedAt: scope.updatedAt as number,
     }
-  }).sort((left, right) => left.scopeId.localeCompare(right.scopeId))
+  }).sort(compareScopeIds)
   const activeScopeLinks = prepareLinks(rawLinks, scopeIds)
   return {
     scopes,
@@ -764,17 +771,14 @@ function prepareLinks(
 ): Record<string, string> {
   const entries = Object.entries(value)
   if (entries.length > MAX_ACTIVE_SCOPE_LINK_COUNT) throw new CanonicalDataFailure(false)
-  const links: Record<string, string> = {}
-  for (const [conversationScopeId, activeScopeId] of entries.sort(([left], [right]) => left.localeCompare(right))) {
+  for (const [conversationScopeId, activeScopeId] of entries) {
     if (normalizeTavernWorkspaceScopeId(conversationScopeId) !== conversationScopeId ||
         normalizeTavernWorkspaceScopeId(activeScopeId) !== activeScopeId ||
-        conversationScopeId === activeScopeId || !scopeIds.has(activeScopeId) ||
-        Object.hasOwn(links, conversationScopeId)) {
+        conversationScopeId === activeScopeId || !scopeIds.has(activeScopeId)) {
       throw new CanonicalDataFailure(false)
     }
-    links[conversationScopeId] = activeScopeId
   }
-  return links
+  return Object.fromEntries(entries)
 }
 
 function buildExpectedRepository(
@@ -813,27 +817,43 @@ function replacementFromRepository(
   )
 }
 
-function parseRepositoryExact(raw: string, maxCharacters: number): PreparedRepository {
+function verifyPayloadEncoding(
+  schema: PortableBackupEnvelope['schema'],
+  raw: string,
+  parsed: { readonly scopes: readonly { scopeId: string }[] },
+  canonical: string,
+  maxCharacters: number,
+): void {
+  if (raw === canonical) return
+  // v1 wrote locale-dependent key and scope order. Only accept those differences
+  // after checking the original digests; nested array order remains significant.
+  if (schema !== LEGACY_BACKUP_SCHEMA || JSON.stringify(parsed) !== raw ||
+      serializeBounded({ ...parsed, scopes: [...parsed.scopes].sort(compareScopeIds) }, maxCharacters) !== canonical) {
+    throw new CanonicalDataFailure(false)
+  }
+}
+
+function parseRepositoryExact(
+  raw: string, maxCharacters: number, schema: PortableBackupEnvelope['schema'],
+): PreparedRepository {
   if (!isBoundedRaw(raw, maxCharacters)) throw new CanonicalDataFailure(raw.length > maxCharacters)
   const parsed = parseJson(raw) as TavernWorkspaceRepositorySnapshot<TavernSnapshot>
   const prepared = prepareRepository(parsed, maxCharacters)
-  if (prepared.exact !== raw) throw new CanonicalDataFailure(false)
+  verifyPayloadEncoding(schema, raw, parsed, prepared.exact, maxCharacters)
   return prepared
 }
 
-function parseReplacementContents(raw: string, maxCharacters: number): PreparedReplacement {
+function parseReplacementContents(
+  raw: string, maxCharacters: number, schema: PortableBackupEnvelope['schema'],
+): PreparedReplacement {
   if (!isBoundedRaw(raw, maxCharacters)) throw new CanonicalDataFailure(raw.length > maxCharacters)
-  const parsed = parseJson(raw)
+  const parsed = parseJson(raw) as Pick<PreparedReplacement, 'scopes' | 'activeScopeLinks'>
   if (!isPlainRecord(parsed) || !hasOnlyKeys(parsed, ['activeScopeLinks', 'scopes']) ||
       !Array.isArray(parsed.scopes) || !isPlainRecord(parsed.activeScopeLinks)) {
     throw new CanonicalDataFailure(false)
   }
-  const prepared = prepareReplacement(
-    parsed.scopes as TavernWorkspaceReplacementScope<TavernSnapshot>[],
-    parsed.activeScopeLinks as Record<string, string>,
-    maxCharacters,
-  )
-  if (prepared.contents !== raw) throw new CanonicalDataFailure(false)
+  const prepared = prepareReplacement(parsed.scopes, parsed.activeScopeLinks, maxCharacters)
+  verifyPayloadEncoding(schema, raw, parsed, prepared.contents, maxCharacters)
   return prepared
 }
 
@@ -866,7 +886,7 @@ function parseBackupEnvelope(
     'sourceIdentity',
     'targetContents',
     'targetIdentity',
-  ]) || value.schema !== TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA ||
+  ]) || (value.schema !== TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA && value.schema !== LEGACY_BACKUP_SCHEMA) ||
       value.backupId !== expectedBackupId || !isTimestamp(value.capturedAt) ||
       !isTimestamp(value.mutationAt) || typeof value.sourceExact !== 'string' ||
       typeof value.targetContents !== 'string') {
@@ -880,7 +900,7 @@ function parseBackupEnvelope(
     throw new CanonicalDataFailure(false)
   }
   const envelope: PortableBackupEnvelope = {
-    schema: TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA,
+    schema: value.schema,
     backupId: expectedBackupId,
     capturedAt: value.capturedAt,
     mutationAt: value.mutationAt,
@@ -889,7 +909,8 @@ function parseBackupEnvelope(
     targetContents: value.targetContents,
     targetIdentity,
   }
-  if (serializeBounded(envelope, maxCharacters) !== raw) throw new CanonicalDataFailure(false)
+  const encoded = envelope.schema === LEGACY_BACKUP_SCHEMA ? JSON.stringify(value) : serializeBounded(envelope, maxCharacters)
+  if (encoded !== raw) throw new CanonicalDataFailure(false)
   return envelope
 }
 
@@ -899,16 +920,8 @@ function serializeRepositoryContents(
   maxCharacters: number,
 ): string {
   return serializeBounded({
-    scopes: [...scopes]
-      .sort((left, right) => left.scopeId.localeCompare(right.scopeId))
-      .map((scope) => ({
-        scopeId: scope.scopeId,
-        snapshot: scope.snapshot,
-        updatedAt: scope.updatedAt,
-      })),
-    activeScopeLinks: Object.fromEntries(
-      Object.entries(activeScopeLinks).sort(([left], [right]) => left.localeCompare(right)),
-    ),
+    scopes: scopes.map(({ scopeId, snapshot, updatedAt }) => ({ scopeId, snapshot, updatedAt })),
+    activeScopeLinks,
   }, maxCharacters)
 }
 
@@ -933,8 +946,8 @@ function serializeBounded(value: unknown, maxCharacters: number): string {
         return result
       }
       if (!isPlainRecord(candidate)) throw new CanonicalDataFailure(false)
-      const result: Record<string, unknown> = {}
-      for (const key of Object.keys(candidate).sort((left, right) => left.localeCompare(right))) {
+      const result: Record<string, unknown> = Object.create(null)
+      for (const key of Object.keys(candidate).sort()) {
         if (candidate[key] === undefined) continue
         result[key] = normalize(candidate[key], depth + 1)
       }

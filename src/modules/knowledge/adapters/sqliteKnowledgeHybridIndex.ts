@@ -30,7 +30,7 @@ import {
 import {
   createLocalKnowledgeEmbedding,
 } from '../domain/localVectorIndex'
-import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { knowledgeReadinessTrigger, sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 import { fuseHybridKnowledgeCandidates } from '../domain/retrievalCandidateFusion'
 import { rerankKnowledgeSources } from '../domain/retrievalReranking'
 import { resolveKnowledgeVectorCandidate } from '../domain/vectorRetrievalCandidate'
@@ -49,6 +49,7 @@ const VECTOR_MIGRATION_VERSION = 1
 const PROVIDER_JOB_MIGRATION_VERSION = 2
 const SOURCE_LIFECYCLE_MIGRATION_VERSION = 3
 const CACHE_REVISION_MIGRATION_VERSION = 4
+const DOCUMENT_READINESS_MIGRATION_VERSION = 5
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1_000
 const VECTOR_SCAN_PAGE_SIZE = 128
 const MAX_QUERY_LENGTH = 16_384
@@ -250,6 +251,7 @@ export interface SqliteKnowledgeHybridIndexDependencies<Provider> {
 }
 
 export interface KnowledgeHybridIndex<Provider> extends KnowledgeDocumentIndexPort {
+  prepareDocumentDeletion(options?: KnowledgeRepositoryOperationOptions): Promise<void>
   synchronizeEmbeddings(
     chunks: readonly KnowledgeChunkRecord[],
     options: KnowledgeEmbeddingOperationOptions<Provider>,
@@ -439,6 +441,15 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
                 END;
               `)
             }
+          },
+        },
+        {
+          scope: MIGRATION_SCOPE,
+          version: DOCUMENT_READINESS_MIGRATION_VERSION,
+          name: 'document-readiness-cache',
+          async up(transaction) {
+            await transaction.exec(knowledgeReadinessTrigger('knowledge_hybrid_cache_state'))
+            await transaction.exec('UPDATE knowledge_hybrid_cache_state SET revision = lower(hex(randomblob(16))) WHERE id = 1')
           },
         },
       ])
@@ -932,6 +943,16 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       throwIfAborted(options.signal)
     },
 
+    async prepareDocumentDeletion({ signal } = {}) {
+      const value = await database(signal)
+      const row = await value.getFirst<{ count: number }>(
+        `SELECT count(*) AS count FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'knowledge_chunks'
+          AND name IN ('knowledge_hybrid_source_delete', 'knowledge_hybrid_cache_source_delete')`,
+      )
+      throwIfAborted(signal)
+      if (row?.count !== 2) throw new KnowledgeHybridIndexDataError('Missing hybrid index deletion triggers.')
+    },
+
     async deleteDocumentEmbeddings(documentId, options = {}) {
       const normalizedId = normalizeIdentifier(documentId, 'document id')
       const value = await database(options.signal)
@@ -974,6 +995,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
               MAX(CASE WHEN e.source = 'onnx' AND typeof(e.embeddingJson) = 'text' THEN 1 ELSE 0 END) AS hasOnnx,
               MAX(CASE WHEN e.source = 'provider' AND typeof(e.embeddingJson) = 'text' THEN 1 ELSE 0 END) AS hasProvider
        FROM knowledge_chunks AS c
+       JOIN knowledge_documents AS d ON d.id = c.documentId
        LEFT JOIN chunk_embeddings AS e ON e.chunkId = c.id
        WHERE ${scope.sql}`,
       scope.parameters,
@@ -1013,7 +1035,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         `SELECT c.id, c.retrievalRevision, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt,
                 d.sourceUri, d.rawPath, e.embeddingJson, e.source, e.model
          FROM knowledge_chunks AS c
-         LEFT JOIN knowledge_documents AS d ON d.id = c.documentId
+         JOIN knowledge_documents AS d ON d.id = c.documentId
          LEFT JOIN chunk_embeddings AS e ON e.chunkId = c.id
          WHERE ${scope.sql} AND c.id <= ?${afterId === undefined ? '' : ' AND c.id > ?'}
          ORDER BY c.id
@@ -1188,7 +1210,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       const rows = await executor.getAll<Record<string, unknown>>(
         `SELECT c.id, c.retrievalRevision, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt, d.sourceUri, d.rawPath
          FROM knowledge_chunks AS c JOIN knowledge_documents AS d ON d.id = c.documentId
-         WHERE c.id IN (${batch.map(() => '?').join(', ')})`, batch,
+         WHERE c.id IN (${batch.map(() => '?').join(', ')}) AND d.status = 'ready'`, batch,
       )
       throwIfAborted(signal)
       for (const row of rows) currentById.set(row.id, row)

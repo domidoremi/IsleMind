@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { AppStateStatus } from 'react-native'
+import { getAgentTaskScheduleImportRetry } from '@/bootstrap/agentTaskScheduleImportRecovery'
 
 function deferred() {
   let resolve!: () => void
@@ -9,6 +10,7 @@ function deferred() {
 }
 
 const start = jest.fn<Promise<void>, [boolean]>()
+let retryStart: () => Promise<void>
 const shouldRetryStart = jest.fn<boolean, []>()
 const setForeground = jest.fn<Promise<void>, [boolean]>()
 const stop = jest.fn()
@@ -37,9 +39,13 @@ new Function('require', 'module', 'exports', 'Promise', transformTypeScriptModul
   if (name === 'react') return require('react')
   if (name === 'react-native') return { AppState: appState }
   if (name === '@/bootstrap/agentTaskScheduleFeedback') return { reportAgentTaskScheduleFailure: report }
+  if (name === '@/bootstrap/agentTaskScheduleImportRecovery') return require(name)
   if (name === '@/bootstrap/agentTaskScheduling') {
     load()
-    return { agentTaskScheduling: { start, shouldRetryStart, hasFailedReset: () => false, setForeground, stop } }
+    return { agentTaskScheduling: {
+      start(value: boolean, retry: () => Promise<void>) { retryStart = retry; return start(value) },
+      shouldRetryStart, hasFailedReset: () => false, setForeground, stop,
+    } }
   }
   throw new Error(`Unexpected schedule hook dependency: ${name}`)
 }, hookModule, hookModule.exports, { resolve: () => importReady })
@@ -136,28 +142,50 @@ test('observes foreground changes and reports a current failure once', async () 
   expect(report).toHaveBeenCalledWith(error)
 })
 
+test('duplicate active events do not report the same pending foreground failure twice', async () => {
+  await renderHook(() => useAgentTaskScheduling(true))
+  await emit('background')
+  const pending = deferred(), error = new Error('Synthetic foreground reconciliation failure')
+  setForeground.mockReturnValue(pending.promise)
+  await emit('active')
+  await emit('active')
+  await act(async () => { pending.reject(error) })
+  expect(report.mock.calls).toEqual([[error]])
+  expect(setForeground.mock.calls).toEqual([[false], [true]])
+})
+
 test('reports module-loading failure without starting or leaving a task owner', async () => {
   const error = new Error('Synthetic module-loading failure')
   load.mockImplementationOnce(() => { throw error })
   const view = await renderHook(() => useAgentTaskScheduling(true))
   expect(report).toHaveBeenCalledWith(error)
   expect(start).not.toHaveBeenCalled()
+  const retry = getAgentTaskScheduleImportRetry()
+  if (!retry) throw new Error('Expected the failed import to offer a retry')
   await view.unmount()
+  expect(getAgentTaskScheduleImportRetry()).toBeUndefined()
+  await retry()
+  expect(load).toHaveBeenCalledTimes(1)
   expect(stop).not.toHaveBeenCalled()
   expect(listeners.size).toBe(0)
 })
 
-test('retries a transient import only on a real foreground return, then keeps the same owner', async () => {
+test('a real foreground return retires the import retry and keeps the same owner', async () => {
   const error = new Error('Synthetic unavailable bundle')
   load.mockImplementationOnce(() => { throw error })
   const view = await renderHook(() => useAgentTaskScheduling(true))
+  const retry = getAgentTaskScheduleImportRetry()
+  if (!retry) throw new Error('Expected the failed import to offer a retry')
   await emit('active')
   await emit('inactive')
   await emit('background')
+  await retry()
   expect(load).toHaveBeenCalledTimes(1)
   expect(report).toHaveBeenCalledWith(error)
   expect(start).not.toHaveBeenCalled()
   await emit('active')
+  expect(getAgentTaskScheduleImportRetry()).toBeUndefined()
+  await retry()
   expect(load).toHaveBeenCalledTimes(2)
   expect(start.mock.calls).toEqual([[true]])
   await emit('background')
@@ -218,7 +246,7 @@ test('a late startup failure after cleanup does not report into a replacement li
   expect(stop).toHaveBeenCalledTimes(1)
 })
 
-test('a failed initial start retries only on the next real foreground return, not duplicate active events', async () => {
+test('a failed initial start retries automatically on a real foreground return, not duplicate active events', async () => {
   const error = new Error('Synthetic initial schedule read failed')
   start.mockRejectedValueOnce(error)
   shouldRetryStart.mockReturnValueOnce(true)
@@ -263,6 +291,21 @@ test('foreground events do not overlap a pending start or replay a start automat
   await emit('background')
   await emit('active')
   expect(start).toHaveBeenCalledTimes(2)
+})
+
+test('a retained retry cannot overlap startup or restart a retired root', async () => {
+  const pending = deferred()
+  start.mockReturnValueOnce(pending.promise)
+  const root = await renderHook(() => useAgentTaskScheduling(true))
+  const retry = retryStart
+  await retry()
+  expect(start).toHaveBeenCalledTimes(1)
+  await act(async () => { pending.reject(new Error('Synthetic startup failure')) })
+  await root.unmount()
+  await renderHook(() => useAgentTaskScheduling(true))
+  await retry()
+  expect(start.mock.calls).toEqual([[true], [true]])
+  expect(report).toHaveBeenCalledTimes(1)
 })
 
 test('a failed root cannot restart through its queued foreground callback after unmount', async () => {

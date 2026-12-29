@@ -1,4 +1,4 @@
-import { buildConversationTerminalUsage, getMessageResponseText, conversationAnswerGroups, selectConversationRequestMessages } from '@/modules/conversations'
+import { assertReplyAttachmentsAvailable, buildConversationTerminalUsage, getMessageResponseText, conversationAnswerGroups, selectConversationRequestMessages } from '@/modules/conversations'
 import type { Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
@@ -60,12 +60,27 @@ export function isSupersededConversationStop(operation: void | Promise<void>): b
   return !!operation && supersededStops.has(operation)
 }
 
+// Regeneration can keep an older completed answer selected across many attempts.
+// Only the attempt appended directly after the original tail belongs to this start.
+export function captureConversationRestartCancellation(getConversation: () => Conversation | undefined) {
+  const tail = getConversation()?.messages.at(-1)
+  const previousId = tail?.id
+  const rootId = tail?.answerVersionOf ?? previousId
+  return () => {
+    const messages = getConversation()?.messages
+    if (!messages || !previousId) return false
+    const index = messages.findLastIndex(message => message.id === previousId)
+    const attempt = index < 0 ? undefined : messages[index + 1]
+    return attempt?.status === 'cancelled' && attempt.answerVersionOf === rootId
+  }
+}
+
 export function createConversationControlController(
   dependencies: ConversationControlDependencies,
 ): ConversationControlController {
   type StopTarget = { revision: number; messageId: string }
   const pendingStops = new Map<string, { target: StopTarget; operation: Promise<void> }>()
-  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void> }>()
+  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void>; stopped: () => boolean }>()
 
   function stop(conversationId: string): void | Promise<void> {
     const active = dependencies.getActiveStream(conversationId)
@@ -236,7 +251,8 @@ export function createConversationControlController(
     assertCanRestart()
     const revision = getConversationStoreRestoreRevision()
     const pending = pendingRestarts.get(conversationId)
-    if (pending?.revision === revision) return pending.operation
+    if (pending?.revision === revision && !pending.stopped()) return pending.operation
+    const stopped = captureConversationRestartCancellation(() => dependencies.getConversation(conversationId))
     const operation = (async () => {
       const conversation = dependencies.getConversation(conversationId)
       if (!conversation) return
@@ -244,21 +260,31 @@ export function createConversationControlController(
       if (!latest?.messages.some(message => message.id === messageId && message.role === 'assistant')) {
         throw new Error('conversation_retry_requires_branch')
       }
-      if (!conversation.messages.some(message => message.role === 'user')) return
+      const request = conversation.messages.findLast(message => message.role === 'user')
+      if (!request) return
+      const tailId = conversation.messages.at(-1)?.id
+      assertReplyAttachmentsAvailable(conversation.messages)
       await stop(conversationId)
       assertCanRestart()
-      // The append owner rechecks this exact target after asynchronous stop.
-      // Old messages and their source/request identities are never removed.
+      // Stop can replace the answer's projection, but must not retarget the
+      // restart to another question or let it stop a newer attempt.
+      const current = dependencies.getConversation(conversationId)
+      if (current?.messages.findLast(message => message.role === 'user') !== request
+        || current.messages.at(-1)?.id !== tailId
+        || !current.messages.some(message => message.id === messageId && message.role === 'assistant')) {
+        throw new Error('conversation_answer_target_changed')
+      }
       await dependencies.startAssistantReplyAfterHistoryProjection(conversationId, messageId)
     })().catch(error => {
-      if (isConversationStoreRevisionCurrent(revision) && dependencies.isConversationCurrent(conversationId)) {
+      if (pendingRestarts.get(conversationId)?.operation === operation && isConversationStoreRevisionCurrent(revision)
+        && dependencies.isConversationCurrent(conversationId) && !stopped()) {
         dependencies.reportReplyStartFailure(kind, error)
       }
       throw error
     }).finally(() => {
       if (pendingRestarts.get(conversationId)?.operation === operation) pendingRestarts.delete(conversationId)
     })
-    pendingRestarts.set(conversationId, { revision, operation })
+    pendingRestarts.set(conversationId, { revision, operation, stopped })
     return operation
   }
 

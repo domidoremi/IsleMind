@@ -501,6 +501,33 @@ describe('provider stream cancellation boundaries', () => {
     },
   )
 
+  it('keeps an accepted reply current if dispatch rejects before returning a handle', async () => {
+    const harness = createStreamingHarness()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    jest.mocked(harness.input.complete).mockReturnValueOnce(pending)
+    harness.dependencies.dispatch = async (_request, _text, complete) => {
+      complete({ text: 'accepted' })
+      throw new Error('late dispatch failure')
+    }
+    const result = await harness.runtime.start(harness.input)
+    if (result.kind !== 'started') throw new Error('The accepted reply lost its transport handle')
+    expect(result.handle.controller).toBe(harness.input.requestController)
+    await result.handle.done
+    expect(harness.state.active).toBeUndefined()
+    expect(harness.input.complete).toHaveBeenCalledTimes(1)
+    const [reply, { isCurrent }] = jest.mocked(harness.input.complete).mock.calls[0]
+    expect(reply).toEqual({ text: 'accepted' })
+    expect(isCurrent()).toBe(true)
+    finish()
+    await pending
+    await Promise.resolve()
+    expect(isCurrent()).toBe(false)
+    expect(harness.input.startFailed).not.toHaveBeenCalled()
+    expect(harness.input.providerFailed).not.toHaveBeenCalled()
+    expect(harness.input.completionFailed).not.toHaveBeenCalled()
+  })
+
   it('ignores callbacks during cancellation before dispatch returns its handle', async () => {
     const harness = createStreamingHarness()
     let returnHandle!: () => void

@@ -14,6 +14,7 @@ import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import { AgentTaskListItem } from './AgentTaskListItem'
+import { agentExecutionNeedsReview } from './agentRunPresentation'
 import { AGENT_TASK_FILTERS, filterAgentTaskPage } from './agentTaskListPresentation'
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import { useAgentTaskBrowse } from './useAgentTaskBrowse'
@@ -24,9 +25,10 @@ import { parseAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 export type AgentTaskSource = { phase: 'loading' | 'missing' | 'failed' } | { phase: 'ready'; title: string }
 
 /** Task commands are injected; this screen never owns an executor or a polling loop. */
-export function AgentTasksScreen({ runtime, scheduling, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onManageAgents, onOpenConversation, onOpenDesktop }: {
+export function AgentTasksScreen({ runtime, scheduling, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onOpenScheduleSource, onManageAgents, onOpenConversation, onOpenDesktop }: {
   runtime: AgentTaskPort; conversationId?: string; source?: AgentTaskSource; onRetrySource?(): void; onNewTask?(): void;
   scheduling?: AgentTaskSchedulePort;
+  onOpenScheduleSource?(conversationId: string): void;
   pageHeadingRef?: RefObject<View | null>;
   onOpenRun(id: string): void; onManageAgents(): void; onOpenConversation?(): void; onOpenDesktop?(): void
 }) {
@@ -47,6 +49,12 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
   const canStart = sourceReady && !busy && !catalogLoading && !catalogError && !!selectedAgent && !!text.trim()
   const scheduledDueAt = parseAgentTaskScheduleLocalTime(launch.draft.scheduleTime, Date.now())
   const scheduleRetryable = sourceReady && !busy && launch.scheduleRetryable
+  const savedMessage = launch.scheduledPlanId
+    ? t(scheduling?.newRunsEnabled ? 'agentSchedules.created' : 'agentSchedules.savedWhileSuspended') : undefined
+  const scheduleFeedback = launch.scheduleUnconfirmed || launch.scheduleNotSaved || launch.scheduleRetired
+    ? <Text accessibilityRole="alert" style={body}>{t(launch.scheduleRetired ? 'agentSchedules.retired'
+      : launch.scheduleNotSaved ? 'agentSchedules.notSaved' : 'agentSchedules.unconfirmed')}</Text>
+    : undefined
   const scheduleTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const createSchedule = () => {
     if (!scheduling || !sourceReady || busy) return
@@ -56,11 +64,12 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
       if (firstDueAt === null) launch.change({ scheduleTime: launch.draft.scheduleTime })
       return
     }
-    void launch.schedule(scheduling, selectedAgent.revision, { firstDueAt, repeat: launch.draft.scheduleRepeat,
+    void launch.schedule(scheduling, selectedAgent, { firstDueAt, repeat: launch.draft.scheduleRepeat,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: launch.draft.scheduleAnalysisOnly })
   }
   const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined
-  const visibleRuns = filterAgentTaskPage(runs, filter, query)
+  const unconfirmed = new Set(runs.filter(run => agentExecutionNeedsReview(run, runtime.hasUnconfirmedExecution)).map(run => run.id))
+  const visibleRuns = filterAgentTaskPage(runs, filter, query, unconfirmed)
   const emptyMessage = t(runs.length || before ? 'taskExperience.noMatches' : 'agentTasks.empty')
   const resultMessage = historyLoading || historyError ? undefined : visibleRuns.length
     ? t('taskExperience.pageCount', { shown: visibleRuns.length, count: runs.length }) : emptyMessage
@@ -133,9 +142,9 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
       </View>
       {launch.startedRunId ? <IsleButton label={t('taskExperience.openStartedTask')} onPress={() => onOpenRun(launch.startedRunId!)} /> : null}
       {scheduling ? <AgentSection testID="agent-task-schedules" title={t('agentSchedules.title')}
-        summary={t(launch.scheduledPlanId ? 'agentSchedules.created' : 'agentSchedules.summary')}
-        collapsedFeedback={launch.scheduleUnconfirmed ? <Text accessibilityRole="alert" style={body}>{t('agentSchedules.unconfirmed')}</Text> : undefined}>
-        <Text style={body}>{t('agentSchedules.foregroundOnly')}</Text>
+        summary={savedMessage ?? t(scheduling.newRunsEnabled ? 'agentSchedules.summary' : 'agentSchedules.runsSuspended')}
+        collapsedFeedback={scheduleFeedback}>
+        <Text style={body}>{t(scheduling.newRunsEnabled ? 'agentSchedules.foregroundOnly' : 'agentSchedules.runsSuspendedHint')}</Text>
         <IsleInput testID="agent-task-schedule-time" label={t('agentSchedules.firstTime')} accessibilityLabel={t('agentSchedules.firstTime')}
           placeholder={t('agentSchedules.firstTimeHint')} value={launch.draft.scheduleTime} maxLength={16}
           editable={!busy} onChangeText={scheduleTime => launch.change({ scheduleTime })} />
@@ -150,13 +159,19 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
         <IsleToggle title={t('agentSchedules.analysisOnly')}
           description={t('agentSchedules.analysisOnlyHint')} active={launch.draft.scheduleAnalysisOnly} disabled={busy}
           onPress={() => launch.change({ scheduleAnalysisOnly: !launch.draft.scheduleAnalysisOnly })} />
-        {launch.scheduleUnconfirmed ? <Text accessibilityRole="alert" style={body}>{t('agentSchedules.unconfirmed')}</Text> : null}
-        <IsleButton testID="agent-task-schedule-create" label={t(launch.scheduleRetryable ? 'agentSchedules.retryCreate' : 'agentSchedules.create')}
+        {scheduleFeedback}
+        <IsleButton testID="agent-task-schedule-create" label={t(launch.scheduleRetryable ? 'agentSchedules.retryCreate'
+          : scheduling.newRunsEnabled ? 'agentSchedules.create' : 'agentSchedules.savePlan')}
           onPress={createSchedule} busy={launch.schedulingBusy} disabled={!scheduleRetryable && (!canStart || scheduledDueAt === null)} />
-        {launch.scheduledPlanId ? <Text testID="agent-task-schedule-created" accessibilityLiveRegion="polite" style={body}>{t('agentSchedules.created')}</Text> : null}
+        {savedMessage ? <Text testID="agent-task-schedule-created" accessibilityLiveRegion="polite" style={body}>{savedMessage}</Text> : null}
         <AgentTaskSchedules port={scheduling} conversationId={conversationId} onOpenRun={onOpenRun} disabled={busy} />
       </AgentSection> : null}
     </View> : null}
+    {!conversationId && scheduling ? <AgentSection testID="agent-task-schedules" title={t('agentSchedules.allTitle')}
+      summary={t('agentSchedules.allSummary')}>
+      {!scheduling.newRunsEnabled ? <Text style={body}>{t('agentSchedules.runsSuspended')}</Text> : null}
+      <AgentTaskSchedules port={scheduling} onOpenRun={onOpenRun} onOpenSource={onOpenScheduleSource} disabled={busy} />
+    </AgentSection> : null}
     {conversationId ? <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('agentTasks.history')}</Text> : null}
     {historyError ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.historyLoadFailed')}</Text> : null}
     {showSearch ? <><IsleInput testID="agent-task-search" placeholder={t('taskExperience.search')} accessibilityLabel={t('taskExperience.search')}
@@ -169,7 +184,7 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
     ListEmptyComponent={!historyError ? <Text accessibilityLiveRegion={historyLoading ? 'polite' : undefined} style={[body, styles.empty]}>
       {historyLoading ? t('agentTasks.loading') : emptyMessage}
     </Text> : null}
-    renderItem={({ item }) => <AgentTaskListItem run={item} onOpen={() => onOpenRun(item.id)} />}
+    renderItem={({ item }) => <AgentTaskListItem run={item} executionUnconfirmed={unconfirmed.has(item.id)} onOpen={() => onOpenRun(item.id)} />}
     ListFooterComponent={before || nextHistoryPageBefore ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
         {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} onPress={event => changePage(event)} /> : null}
         {nextHistoryPageBefore ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}

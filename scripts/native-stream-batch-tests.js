@@ -18,7 +18,7 @@ const projection = { conversationId: 'stage9-history-v1-' + history.fixtureId + 
 
 function shell(command) {
   if (command === 'pidof com.islemind.stage9') return '42'
-  if (command === 'dumpsys activity activities | grep mResumedActivity') return 'mResumedActivity: com.islemind.stage9/.MainActivity'
+  if (command === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
   throw new Error('unexpected shell command: ' + command)
 }
 
@@ -42,7 +42,7 @@ function streamReceipt(args, index) {
     commandId, startupReference: { ...startupReference }, history: { ...projection },
     usage: { seededAt: usage.seededAt, expectedRecords: 100, fixtureId: usage.fixtureId }, visibleIndex: 19, displayedMessages: 20,
     fixture: 'island-text-v1', batches: 25, eventsPerBatch: 40, batchDelayMs: 16, renderedCodeUnits: 1000,
-    finalTextVerified: true, intermediateLayouts: 1, firstIntermediateLayoutBatch: 1,
+    finalTextVerified: true, intermediateLayouts: 1, firstIntermediateLayoutBatch: 1, firstIntermediateVisibleIndex: 19,
     presented: { commandId, clock: 'android-uptime', pid: 42, uptimeMs, activityElapsedMs: uptimeMs - 950,
       processElapsedMs: uptimeMs - 900 },
     androidObservation: { scenario: 'stream-refresh', pidBefore: 42, pidAfter: 42,
@@ -80,7 +80,7 @@ test('a single stream observation is bound to the app history and the preceding 
   const context = { sampleId, startupReference, activityStart: 950, history: projection, usage, previousEnd: 1550, sequence: 0 }
   const original = structuredClone({ receipt, context })
   assert.deepEqual(validateStreamObservation(receipt, context), {
-    sample: { ...receipt.androidObservation, runId: status.runId, sampleId },
+    sample: { ...receipt.androidObservation, runId: status.runId, sampleId, hermesHeapEndpoints: null },
     metrics: { latencyMs: 500, maxObservedMemoryBytes: 2048, maxUnobservedGapMs: 500 }, attempt: 2,
   })
   assert.deepEqual({ receipt, context }, original)
@@ -93,6 +93,21 @@ test('a single stream observation is bound to the app history and the preceding 
   assert.throws(() => validateStreamObservation(bench, { ...context, history: undefined, usage: undefined }))
 })
 
+test('PSS weights each stream window once even if one has many more readings', async () => {
+  const h = harness((receipt, name, index) => {
+    if (name !== 'stream-history-observe' || index !== 5) return
+    const observation = receipt.androidObservation
+    observation.memorySamples = [0, 110, 220, 330, 440].map(offset => ({
+      clock: 'android-uptime', atMs: observation.start.atMs + offset, bytes: 8192 }))
+  })
+  const result = await h.run()
+  assert.equal(result.maxObservedMemoryBytes, 8192)
+  assert.equal(result.memoryObservation.sampleCount, 34)
+  assert.equal(result.memoryObservation.singleReadingWindows, 29)
+  assert.deepEqual(result.memoryObservation.windowMaxima, { p50Bytes: 2048, p95Bytes: 2048,
+    percentileMethod: 'nearest-rank', maxSampleId: h.calls[6].args.sampleId })
+})
+
 test('collects a serial app-mode history and Usage stream batch', async () => {
   const h = harness()
   const result = await h.run()
@@ -100,6 +115,9 @@ test('collects a serial app-mode history and Usage stream batch', async () => {
   assert.equal(result.nativeQualified, false)
   assert.equal(result.scope, 'isolated-streaming-history-tail')
   assert.equal(result.visibleIndex, 19)
+  assert.equal(result.hermesHeapEndpoints.validPairs, 0)
+  assert.equal(result.hermesHeapEndpoints.missingPairs, 30)
+  assert.equal(result.hermesHeapEndpoints.maxDelta, null)
   assert.equal(result.displayedMessages, 20)
   assert.deepEqual(result.history, projection)
   assert.deepEqual(result.usage, usage)
@@ -127,11 +145,16 @@ for (const [fault, overrides] of Object.entries({
 }
 
 for (const [fault, change] of Object.entries({
+  'development bundle without heap readings': r => { r.hermes = true; r.dev = true },
+  'non-Hermes bundle without heap readings': r => { r.hermes = false; r.dev = false },
+  'incomplete runtime flags without heap readings': r => { r.hermes = true },
   'wrong workload': r => { r.androidObservation.workload.usageRecords-- },
   'missing history count': r => { delete r.androidObservation.workload.historyMessages },
   'different history': r => { r.history.conversationId += '-old' },
   'different Usage snapshot': r => { r.usage.seededAt++ },
   'tail not visible': r => { r.visibleIndex-- },
+  'missing intermediate visibility': r => { delete r.firstIntermediateVisibleIndex },
+  'intermediate tail not visible': r => { r.firstIntermediateVisibleIndex-- },
   'truncated list': r => { r.displayedMessages-- },
   'different launch': r => { r.startupReference.uptimeMs-- },
   'replacement Activity since startup': r => { r.presented.activityElapsedMs-- },

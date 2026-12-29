@@ -1,7 +1,10 @@
-import type { ChatWorkspaceReviewProjection as WorkspaceReviewProjection } from '@/modules/workspaces'
+import type {
+  ChatWorkspacePendingReviewCounts,
+  ChatWorkspaceReviewProjection as WorkspaceReviewProjection,
+} from '@/modules/workspaces'
 import type {
   ChatWorkspaceReviewProjection as ChatReviewProjection,
-  ChatWorkspaceReviewStatus,
+  ChatWorkspaceReviewWritebackProjection,
 } from '@/components/chat/chatWorkspaceReviewPresentation'
 
 export function projectChatWorkspaceReview(
@@ -14,7 +17,7 @@ export function projectChatWorkspaceReview(
     canClearPrivateMemory: projection.counts.totalPrivateRelationshipMemoryCount > 0,
     pendingWritebacks: projection.pendingWritebacks.map((pending) => ({
       id: pending.id,
-      status: resolveStatus(pending.counts.privateRelationshipMemoryCandidateCount),
+      ...resolveApproval(pending.counts),
       reviewUnitCount: pending.counts.reviewUnitCount,
       kindCounts: {
         summary: pending.counts.summaryCount,
@@ -23,7 +26,6 @@ export function projectChatWorkspaceReview(
         memory: pending.counts.relationshipMemoryCandidateCount,
         scene: pending.counts.sceneCount,
       },
-      canApprove: pending.counts.reviewUnitCount > 0,
       canDismiss: pending.counts.reviewUnitCount > 0,
       approveConfirmationRequired:
         pending.counts.persistablePrivateRelationshipMemoryCandidateCount > 0,
@@ -31,6 +33,17 @@ export function projectChatWorkspaceReview(
   }
 }
 
-function resolveStatus(privateCandidateCount: number): ChatWorkspaceReviewStatus {
-  return privateCandidateCount > 0 ? 'needs-attention' : 'pending'
+function resolveApproval(
+  counts: ChatWorkspacePendingReviewCounts,
+): Pick<ChatWorkspaceReviewWritebackProjection, 'status' | 'canApprove'> {
+  const blockedCount = counts.blockedDraftCount + counts.duplicateRelationshipMemoryCandidateCount + counts.conflictingRelationshipMemoryCandidateCount
+  const canApprove = counts.reviewUnitCount > blockedCount
+  if (!canApprove && blockedCount > 0) {
+    if (counts.blockedDraftCount > 0) return { canApprove, status: 'blocked' }
+    return { canApprove, status: counts.conflictingRelationshipMemoryCandidateCount > 0 ? 'conflict' : 'duplicate' }
+  }
+  return {
+    canApprove,
+    status: blockedCount > 0 || counts.privateRelationshipMemoryCandidateCount > 0 ? 'needs-attention' : 'pending',
+  }
 }

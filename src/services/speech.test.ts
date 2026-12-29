@@ -48,6 +48,7 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 jest.mock('@/i18n/service', () => ({}))
 jest.mock('@/modules/providers', () => ({
   DEFAULT_PROVIDER_CAPABILITIES: jest.requireActual('@/modules/providers/providerRegistry').DEFAULT_PROVIDER_CAPABILITIES,
+  MAX_PROVIDER_SPEECH_INPUT_LENGTH: jest.requireActual('@/modules/providers/providerMediaAdapter').MAX_PROVIDER_SPEECH_INPUT_LENGTH,
   providerCompatibilityCapabilityCanBeSentForProvider: () => true,
 }))
 
@@ -116,9 +117,11 @@ it('does not start playback when an outstanding synthesis finishes after stop', 
   const synthesis = deferred<string>()
   mockSynthesizeSpeech.mockReturnValueOnce(synthesis.promise)
   const reading = speakText('Stop this answer', provider)
+  const { signal } = mockSynthesizeSpeech.mock.calls[0][0]
   stopSpeaking()
   synthesis.resolve('U1RPVA==')
   await reading
+  expect(signal?.aborted).toBe(true)
   expect(mockWrite).not.toHaveBeenCalled()
   expect(mockCreatePlayer).not.toHaveBeenCalled()
   expect(mockSpeak).not.toHaveBeenCalled()
@@ -130,8 +133,11 @@ it.each(['resolved', 'rejected'] as const)('does not play or fall back when canc
   const synthesis = deferred<string>()
   mockSynthesizeSpeech.mockReturnValueOnce(synthesis.promise)
   const reading = speakText('Leaving this conversation', provider, signal)
-  expect(mockSynthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ text: 'Leaving this conversation', signal }))
+  const request = mockSynthesizeSpeech.mock.calls[0][0]
+  expect(request.text).toBe('Leaving this conversation')
+  expect(request.signal.aborted).toBe(false)
   controller.abort()
+  expect(request.signal.aborted).toBe(true)
   if (outcome === 'resolved') synthesis.resolve('U1RPVA==')
   else synthesis.reject(new Error('Cancelled request'))
   await reading
@@ -210,9 +216,11 @@ it.each(['stop', 'cancel'] as const)('settles %s cleanup when the system speech 
 
 it.each(['provider', 'local'] as const)('releases the owner listener when %s speech finishes normally', async kind => {
   const controller = new AbortController()
+  const onFinish = jest.fn()
   const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
   mockSynthesizeSpeech.mockResolvedValueOnce(kind === 'provider' ? 'SUQz' : '')
-  await speakText('Complete answer', provider, controller.signal)
+  await speakText('Complete answer', provider, controller.signal, undefined, onFinish)
+  expect(onFinish).not.toHaveBeenCalled()
   mockStop.mockClear()
   if (kind === 'provider') {
     const active = mockCreatePlayer.mock.results[0].value
@@ -224,15 +232,18 @@ it.each(['provider', 'local'] as const)('releases the owner listener when %s spe
     mockSpeak.mock.calls[0][1].onDone()
   }
   expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  expect(onFinish).toHaveBeenCalledTimes(1)
   controller.abort()
+  expect(onFinish).toHaveBeenCalledTimes(1)
   expect(mockStop).not.toHaveBeenCalled()
 })
 
 it('releases failed provider playback and falls back locally without waiting for another speech request', async () => {
   const controller = new AbortController()
+  const onFinish = jest.fn()
   const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
   mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
-  await speakText('Audio that cannot be decoded', provider, controller.signal)
+  await speakText('Audio that cannot be decoded', provider, controller.signal, undefined, onFinish)
   const active = mockCreatePlayer.mock.results[0].value
   const update = active.addListener.mock.calls[0][1]
   mockStop.mockClear()
@@ -248,7 +259,9 @@ it('releases failed provider playback and falls back locally without waiting for
   update({ error: 'Repeated decoder failure', didJustFinish: false })
   update({ error: null, didJustFinish: true })
   expect(mockSpeak).toHaveBeenCalledTimes(1)
+  expect(onFinish).not.toHaveBeenCalled()
   mockSpeak.mock.calls[0][1].onDone()
+  expect(onFinish).toHaveBeenCalledTimes(1)
   expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
   mockStop.mockClear()
   controller.abort()
@@ -352,6 +365,24 @@ describe('Android asynchronous provider playback fallback', () => {
     expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
     expect(active.remove).toHaveBeenCalledTimes(1)
     if (action === 'supersede') expect(mockCreatePlayer.mock.results[1].value.remove).not.toHaveBeenCalled()
+  })
+
+  it('releases the reading immediately on stop while recovering from a synchronous player failure', async () => {
+    const ready = deferred<[]>()
+    const initializing = deferred<void>()
+    const onFinish = jest.fn()
+    mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+    mockCreatePlayer.mockReturnValueOnce({ ...player(), play: () => { throw new Error('Cannot play') } })
+    mockGetVoices.mockImplementationOnce(() => { initializing.resolve(); return ready.promise })
+    const reading = speakText('Fallback after startup failure', provider, undefined, undefined, onFinish)
+    await initializing.promise
+    expect(onFinish).not.toHaveBeenCalled()
+    stopSpeaking()
+    expect(onFinish).toHaveBeenCalledTimes(1)
+    ready.resolve([])
+    await reading
+    expect(onFinish).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).not.toHaveBeenCalled()
   })
 
   it('reports failed fallback voice initialization and releases the owner', async () => {
@@ -508,13 +539,27 @@ it.each(['en', 'ja', 'zh-CN'] as const)('uses the effective %s app language for 
 })
 
 describe('long local speech', () => {
-  it('reads the whole answer in sequence without splitting a Unicode character or releasing its owner early', async () => {
+  it('keeps remote speech for the full supported input length', async () => {
+    const text = 'a'.repeat(3998) + '😀'
+    mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+    await speakText(text, provider)
+    expect(mockSynthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ text }))
+    expect(mockCreatePlayer).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).not.toHaveBeenCalled()
+  })
+
+  it.each(['configured', 'default'])('reads the entire answer locally instead of sending a prefix to the %s provider', async source => {
     const controller = new AbortController()
     const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const finish = jest.fn()
     const text = 'a'.repeat(3999) + '😀' + '文'.repeat(4001)
-    mockSynthesizeSpeech.mockResolvedValueOnce('')
+    mockGetPrimaryConfiguredProvider.mockResolvedValue(provider)
+    mockSynthesizeSpeech.mockResolvedValue('SUQz')
 
-    await speakText(text, provider, controller.signal)
+    await speakText(text, source === 'configured' ? provider : undefined, controller.signal, undefined, finish)
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
+    expect(mockCreatePlayer).not.toHaveBeenCalled()
     expect(mockSpeak).toHaveBeenCalledTimes(1)
     expect(removeListener).not.toHaveBeenCalled()
     const first = mockSpeak.mock.calls[0][1]
@@ -532,8 +577,10 @@ describe('long local speech', () => {
     expect(segments[0]).toBe('a'.repeat(3999))
     expect(segments[1].startsWith('😀')).toBe(true)
     expect(removeListener).not.toHaveBeenCalled()
+    expect(finish).not.toHaveBeenCalled()
     mockSpeak.mock.calls[2][1].onDone()
     expect(removeListener).toHaveBeenCalledTimes(1)
+    expect(finish).toHaveBeenCalledTimes(1)
   })
 
   it('reads every segment through the public local speech entry', async () => {
@@ -591,7 +638,6 @@ describe('long local speech', () => {
     const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
     const onPlaybackError = jest.fn()
     const failure = new Error('Local segment failed')
-    mockSynthesizeSpeech.mockResolvedValueOnce('')
     await speakText('文'.repeat(4001), provider, controller.signal, onPlaybackError)
     const first = mockSpeak.mock.calls[0][1]
     first[event](failure)
@@ -656,13 +702,16 @@ describe('Android local speech initialization', () => {
 
   it('does not enqueue speech when stopped during initialization', async () => {
     const ready = deferred<[]>()
+    const onFinish = jest.fn()
     mockGetVoices.mockReturnValueOnce(ready.promise)
-    const reading = speakText('Stop before local speech is ready', localProvider)
+    const reading = speakText('Stop before local speech is ready', localProvider, undefined, undefined, onFinish)
 
     stopSpeaking()
+    expect(onFinish).toHaveBeenCalledTimes(1)
     ready.resolve([])
     await reading
 
+    expect(onFinish).toHaveBeenCalledTimes(1)
     expect(mockSpeak).not.toHaveBeenCalled()
   })
 
@@ -815,6 +864,32 @@ describe('Web local speech availability', () => {
   })
 })
 
+it.each(['lookup', 'synthesis'] as const)('cancels only the superseded %s when two readings share an owner', async phase => {
+  const owner = new AbortController()
+  const lookup = deferred<AIProvider>()
+  const synthesis = deferred<string>()
+  mockGetPrimaryConfiguredProvider.mockReturnValueOnce(lookup.promise)
+  if (phase === 'synthesis') mockSynthesizeSpeech.mockReturnValueOnce(synthesis.promise)
+  mockSynthesizeSpeech.mockResolvedValueOnce('TkVX')
+  const first = speakText('First message', phase === 'lookup' ? undefined : provider, owner.signal)
+  const previous = (phase === 'lookup' ? mockGetPrimaryConfiguredProvider : mockSynthesizeSpeech).mock.calls[0][0].signal
+  expect(previous.aborted).toBe(false)
+  await speakText('Next message', provider, owner.signal)
+  const current = mockSynthesizeSpeech.mock.calls.at(-1)![0].signal
+  lookup.resolve(provider)
+  synthesis.resolve('T0xE')
+  await first
+
+  expect(previous.aborted).toBe(true)
+  expect(owner.signal.aborted).toBe(false)
+  expect(current.aborted).toBe(false)
+  expect(mockWrite).toHaveBeenCalledTimes(1)
+  expect(mockWrite).toHaveBeenCalledWith(expect.any(String), 'TkVX', { encoding: 'base64' })
+  expect(mockSpeak).not.toHaveBeenCalled()
+  owner.abort()
+  expect(mockCreatePlayer.mock.results[0].value.pause).toHaveBeenCalledTimes(1)
+})
+
 it('does not fall back for an outdated request whose provider lookup fails late', async () => {
   const lookup = deferred<AIProvider>()
   mockGetPrimaryConfiguredProvider.mockReturnValueOnce(lookup.promise)
@@ -837,9 +912,11 @@ it.each([['modern', AbortController], ['React Native', NativeAbortController]] a
     mockGetPrimaryConfiguredProvider.mockReturnValueOnce(lookup.promise)
     const reading = speakText('Leave before provider lookup finishes', undefined, signal)
     try {
-      expect(mockGetPrimaryConfiguredProvider).toHaveBeenCalledWith({ signal })
-    } finally {
+      const request = mockGetPrimaryConfiguredProvider.mock.calls[0][0]
+      expect(request.signal.aborted).toBe(false)
       controller.abort()
+      expect(request.signal.aborted).toBe(true)
+    } finally {
       lookup.resolve(provider)
       await expect(reading).resolves.toBeUndefined()
     }
@@ -896,6 +973,25 @@ describe('transcription audio size limit', () => {
   function audioBase64(size: number): string {
     return 'AAAA'.repeat(Math.floor(size / 3)) + (size % 3 === 1 ? 'AA==' : size % 3 === 2 ? 'AAA=' : '')
   }
+
+  it('rejects an empty recording before selecting a provider or reading its contents', async () => {
+    mockGetInfo.mockResolvedValueOnce({ exists: true, size: 0 })
+    mockGetPrimaryConfiguredProvider.mockResolvedValueOnce(provider)
+
+    await expect(transcribeLocalAudio(uri)).rejects.toThrow('Audio recording is empty')
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 3])('does not send an empty read even when the reported size is %s', async size => {
+    mockGetInfo.mockResolvedValueOnce({ exists: true, size })
+    mockRead.mockResolvedValueOnce('')
+
+    await expect(transcribeLocalAudio(uri, provider)).rejects.toThrow('Audio recording is empty')
+    expect(mockRead).toHaveBeenCalledTimes(1)
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
 
   it.each(['unavailable', 'missing', 'unknown', 'underreported'] as const)(
     'rejects oversized audio before transcription when file information is %s', async information => {

@@ -539,6 +539,15 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(graph.stdout).toContain('cycles=0')
   })
 
+  test('runs the live-plan self-test in standalone Node with transitive source aliases and no live credentials', () => {
+    const result = spawnSync(process.execPath, [
+      path.join(__dirname, 'provider-compatibility-live-smoke-plan.js'), '--self-test',
+    ], { cwd: root, env: runner.isolatedEnvironment(), encoding: 'utf8', timeout: 30000, windowsHide: true })
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Provider compatibility live smoke plan self-test passed')
+  })
+
   test('wires safe PR/manual jobs and evidence uploads without scheduling or publishing', () => {
     const workflow = yaml.parse(fs.readFileSync(path.join(root, '.github/workflows/provider-maintenance.yml'), 'utf8'))
     expect(Object.keys(workflow.on).sort()).toEqual(['pull_request', 'workflow_dispatch'])

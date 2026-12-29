@@ -3,8 +3,8 @@ import { router } from 'expo-router'
 import { regenerateLastConversationAssistant, retryConversationMessage, resumePausedConversationMessage, stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { speakText } from '@/services/speech'
-import type { Conversation } from '@/types/chatContracts'
+import { speakText, stopSpeaking } from '@/services/speech'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, prepareAndroidUndoDraft } from './chatMessageBubbleActions'
 
@@ -26,8 +26,11 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: object) => unknown) => select({ providers: [] }) }))
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ resolveProviderBrand: () => undefined }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
-jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
-jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}), stopSpeaking: jest.fn() }))
+jest.mock('@/modules/conversations', () => ({
+  ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
+  ...jest.requireActual('@/modules/conversations/application/conversationAttachmentPolicy'),
+}))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   regenerateLastConversationAssistant: jest.fn(async () => {}), retryConversationMessage: jest.fn(async () => {}),
   resumePausedConversationMessage: jest.fn(), stopConversationMessage: jest.fn(),
@@ -36,14 +39,17 @@ jest.mock('@/presentation/features/conversations/conversationMessageActionComman
 jest.mock('./chatMessageBubbleActions', () => ({
   continueChatAgentWorkflow: jest.fn(), continueChatMessageWorkArtifact: jest.fn(), prepareAndroidUndoDraft: jest.fn(),
 }))
-jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop }: {
+jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop, onPreviewAttempt }: {
   group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void; onStop: () => void
+  onPreviewAttempt: (message?: Conversation['messages'][number]) => void
 }) => {
   const { Pressable } = require('react-native')
   mockSelectAnswer = () => onSelect(group.messages[0])
   mockControlActions.stop = onStop
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Select saved answer" onPress={mockSelectAnswer} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Preview attempt" onPress={() => onPreviewAttempt(group.messages.at(-1))} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Return to answer" onPress={() => onPreviewAttempt()} />
     <Pressable accessibilityRole="button" accessibilityLabel="Stop answer" onPress={onStop} />
   </>
 } }))
@@ -148,7 +154,7 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
   try {
     const oldSpeak = mockSpeakAnswer
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
-    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
+    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function), expect.any(Function))
 
     controller.abort()
     const current = new AbortController()
@@ -157,8 +163,44 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function), expect.any(Function))
   } finally { await view.unmount() }
+})
+
+it('stops reading when the row switches to a stopped attempt or back to the selected answer', async () => {
+  const { props, controller } = answerSelectionFixture()
+  const attempt = { ...props.message, id: 'partial', status: 'cancelled' as const, content: 'Partial reply' }
+  props.answerGroup!.messages.push(attempt)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  const press = (name: string) => fireEvent.press(view.getByRole('button', { name }))
+  try {
+    await press('Speak answer')
+    jest.mocked(stopSpeaking).mockClear()
+    await press('Preview attempt')
+    expect(stopSpeaking).toHaveBeenCalledTimes(1)
+    await act(() => jest.mocked(speakText).mock.calls[0][3]?.(new Error('Late synthesis failure')))
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await press('Speak answer')
+    expect(jest.mocked(speakText).mock.calls.map(call => call[0])).toEqual([props.message.content, attempt.content])
+    await press('Return to answer')
+    expect(stopSpeaking).toHaveBeenCalledTimes(2)
+    expect(controller.signal.aborted).toBe(false)
+  } finally { await view.unmount() }
+})
+
+it('does not let a retired preview button replace a newer reading in the same workspace', async () => {
+  const { props } = answerSelectionFixture()
+  const view = await render(<ChatActiveMessageItem {...props} linkedMessage={props.answerGroup!.messages[0]} />)
+  const speakPreview = mockSpeakAnswer
+  await view.rerender(<ChatActiveMessageItem {...props} />)
+  await act(() => mockSpeakAnswer())
+  const speakSelected = mockSpeakAnswer
+  await act(() => speakPreview())
+  expect(speakText).toHaveBeenCalledTimes(1)
+  await view.unmount()
+  await act(() => jest.mocked(speakText).mock.calls[0][4]?.())
+  await act(() => speakSelected())
+  expect(speakText).toHaveBeenCalledTimes(1)
 })
 
 it('shows a current speech failure and allows another reading attempt', async () => {
@@ -179,7 +221,7 @@ it('shows a current speech failure and allows another reading attempt', async ()
     })
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function), expect.any(Function))
     expect(props.dialog.toast).toHaveBeenCalledTimes(1)
   } finally { await view.unmount() }
 })
@@ -204,7 +246,7 @@ it('ignores an old speech failure after returning and permits the new owner to r
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function), expect.any(Function))
     expect(props.dialog.toast).not.toHaveBeenCalled()
   } finally { await view.unmount() }
 })
@@ -530,8 +572,69 @@ it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map
   },
 )
 
+const missingPdf: Attachment = { id: 'pdf', type: 'pdf', name: 'Notes.pdf', mimeType: 'application/pdf', uri: '', size: 4 }
+const image: Attachment = { id: 'image', type: 'image', name: 'Photo.png', mimeType: 'image/png', uri: 'file:///photo.png', size: 3, base64: 'AQID' }
+
+it.each(['latest retry', 'branch retry', 'regenerate'] as const)('explains a missing attachment before %s without sending a partial request', async action => {
+  const { props } = fixture(action)
+  mockChatState.conversations[0].messages[0].attachments = [image, missingPdf]
+  const original = JSON.stringify(mockChatState)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: action === 'regenerate' ? action : 'branch retry' }))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'chat.attachmentUnavailable', message: 'chat.composerTemporaryAttachments', tone: 'amber',
+    }))
+    expect(props.dialog.confirm).not.toHaveBeenCalled()
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(retryConversationMessage).not.toHaveBeenCalled()
+    expect(branchConversationFromMessage).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(JSON.stringify(mockChatState)).toBe(original)
+  } finally { await view.unmount() }
+})
+
+it('keeps the current answer open when the file becomes unavailable during confirmation', async () => {
+  const { props } = fixture('regenerate')
+  const source = mockChatState.conversations[0]
+  source.messages[0].attachments = [image]
+  jest.mocked(props.dialog.confirm).mockImplementationOnce(async () => {
+    source.messages[0] = { ...source.messages[0], attachments: [{ ...image, base64: undefined, uri: '' }] }
+    return true
+  })
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'regenerate' }))
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'chat.attachmentUnavailable' }))
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(mockUnsubscribe).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('allows retry with live files and saved text even if an earlier turn lost its temporary file', async () => {
+  const { props } = fixture('latest retry')
+  const { messages } = mockChatState.conversations[0]
+  messages[0].attachments = [image, {
+    id: 'text', type: 'text', name: 'Notes', mimeType: 'text/plain', uri: '', size: 5,
+    textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'doc', revision: 'r1', title: 'Notes', text: 'Saved', updatedAt: 1 },
+  }]
+  messages.unshift({ ...messages[0], id: 'earlier', attachments: [missingPdf] }, { ...props.message, id: 'previous-answer' })
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'branch retry' }))
+    expect(retryConversationMessage).toHaveBeenCalledWith('source', 'answer')
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each(actions)('runs a current %s confirmation against the intended conversation', async action => {
   const { props } = fixture(action)
+  // Branching alone sends nothing. Retrying a branch must ignore missing files after its endpoint.
+  if (action === 'branch') mockChatState.conversations[0].messages[0].attachments = [missingPdf]
+  if (action === 'branch retry') mockChatState.conversations[0].messages[2].attachments = [missingPdf]
   jest.mocked(props.dialog.confirm).mockResolvedValueOnce(true)
   if (action !== 'regenerate') jest.mocked(branchConversationFromMessage).mockImplementationOnce(() => {
     mockChatState.currentId = 'draft'
@@ -633,6 +736,33 @@ it('retries the latest interrupted answer once without opening a branch confirma
     expect(router.push).not.toHaveBeenCalled()
     expect(JSON.stringify(mockChatState)).toBe(original)
   } finally { await view.unmount() }
+})
+
+it.each(['latest retry', 'regenerate'] as const)('keeps a failed save from a stopped %s out of the next attempt', async action => {
+  const { props } = fixture(action)
+  const source = mockChatState.conversations[0]
+  if (action === 'regenerate') props.message.status = 'done'
+  jest.mocked(props.dialog.confirm).mockResolvedValue(true)
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
+  const start = jest.mocked(action === 'regenerate' ? regenerateLastConversationAssistant : retryConversationMessage)
+  start.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const failure = new Error('Synthetic delayed save failure')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const button = view.getByRole('button', { name: action === 'regenerate' ? action : 'branch retry' })
+    await fireEvent.press(button)
+    source.messages.push({ ...props.message, id: 'stopped', answerVersionOf: 'answer', status: 'cancelled' })
+    await fireEvent.press(button)
+    expect(start).toHaveBeenCalledTimes(2)
+    source.messages.push({ ...props.message, id: 'current', answerVersionOf: 'answer', status: 'error' })
+    await act(() => first.reject(failure))
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await act(() => second.reject(failure))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: action === 'regenerate' ? 'chat.regenerateFailed' : 'chat.retryFailed', tone: 'danger',
+    }))
+  } finally { first.resolve(); second.resolve(); await view.unmount() }
 })
 
 it.each(['current', 'retired', 'restored'] as const)('shows a latest-answer retry failure only in the original chat (%s)', async state => {

@@ -49,6 +49,10 @@ export interface AgenticRagOptions {
   profileReason?: string
   memorySources?: RetrievalSource[]
   retrieveKnowledge: (query: string, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
+  /** Retain original source objects still current after waiting for other reads. */
+  filterCurrentKnowledge?: (sources: readonly RetrievalSource[], options: RagRetrievalOptions) => Promise<ReadonlySet<RetrievalSource>>
+  /** Revalidate provided memory hits and local knowledge hits together at fan-in. */
+  filterCurrentContext?: AgenticRagOptions['filterCurrentKnowledge']
   retrieveAgentic?: (query: string, plan: RagQueryPlan, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
   now?: () => number
   tokenBudget?: number
@@ -114,7 +118,7 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
     profileReason: options.profileReason,
     now,
     tokenBudget,
-    maxContextItems: options.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS,
+    maxContextItems: options.maxContextItems,
   })
   trace.push(completeRagTrace({
     id: `${plan.id}-plan`,
@@ -156,7 +160,7 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
     },
   }, options.now?.() ?? Date.now()))
 
-  const packed = packRagContext(plan, reranked.after, tokenBudget)
+  const packed = packRagContext(plan, reranked.after)
   throwIfAgenticRagCancelled(options.signal)
   trace.push(completeRagTrace({
     id: `${plan.id}-pack`,
@@ -194,9 +198,6 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
       candidateCount: retrieved.candidates.length,
       fallbackReasons: collectFallbackReasons(plan, reranked.strategy, retrieved.embeddingFallbackReasons),
       latencyMs: Math.max(0, (options.now?.() ?? Date.now()) - planStarted),
-      tokenBudget: plan.tokenBudget,
-      estimatedContextTokens: estimateTextTokens(packed.contextPrompt),
-      tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
     },
   }
 }
@@ -253,7 +254,7 @@ export function createRagQueryPlan(input: {
     subQueries,
     enabledTechniques,
     retrievalBudget: profile === 'deep' ? 24 : complexity === 'complex' ? 18 : 12,
-    contextItemBudget: input.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS,
+    contextItemBudget: finiteNonNegativeInteger(input.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS) ?? 0,
     tokenBudget: resolveRagContextTokenBudget({
       requestedTokenBudget: input.tokenBudget,
       modelContextWindow: input.modelContextWindow,
@@ -303,16 +304,17 @@ export function rerankAgenticCandidates(plan: RagQueryPlan, candidates: RagRetri
   }
 }
 
-export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], tokenBudget = DEFAULT_CONTEXT_TOKEN_BUDGET): RagContextPack {
+export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], tokenBudget = plan.tokenBudget): RagContextPack {
   const selected: RagRetrievalCandidate[] = []
-  const budget = finiteNonNegativeInteger(tokenBudget) ?? 0
+  const budget = finiteNonNegativeInteger(Math.min(tokenBudget, plan.tokenBudget)) ?? 0
+  if (budget !== plan.tokenBudget) plan = { ...plan, tokenBudget: budget }
   for (const candidate of candidates) {
+    if (selected.length >= plan.contextItemBudget) break
     const compressed = compressCandidate(candidate, plan, Math.max(180, Math.floor(budget / Math.max(1, plan.contextItemBudget)) * 4))
     // Include instructions, labels and provenance in the same hard budget.
     // Even the first candidate may be too large; never silently overflow.
     if (estimateTextTokens(renderRagContextPrompt(plan, [...selected, compressed])) > budget) continue
     selected.push(compressed)
-    if (selected.length >= plan.contextItemBudget) break
   }
   const citations = selected.map((source, index) => ({
     id: source.id,
@@ -340,7 +342,7 @@ export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandi
     label: `[${index + 1}]`,
   }))
   const contextPrompt = renderRagContextPrompt(plan, selected)
-  const quality = evaluateRagContext(plan, candidates, selected)
+  const quality = evaluateRagContext(plan, candidates, selected, contextPrompt)
   return {
     plan,
     sources: selected,
@@ -651,7 +653,9 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
     plan.hydePrompt ?? '',
   ].map((item) => item.trim()).filter(Boolean)
   const perQueryLimit = Math.max(4, Math.ceil(plan.retrievalBudget / Math.max(1, variants.length)))
-  const memoryCandidates = (options.memorySources ?? []).map((source, index) => toCandidate(source, 'memory', plan.query, index))
+  const { filterCurrentContext, filterCurrentKnowledge } = options
+  const memorySources = [...(options.memorySources ?? [])]
+  const capturedMemories = memorySources.map((source, index) => toCandidate(source, 'memory', plan.query, index))
   const retrievalMode = shouldUseAdvancedIndexes(plan) ? 'advanced' as const : 'baseline' as const
   const embeddingSources = new Set<string>()
   const embeddingFallbackReasons = new Set<string>()
@@ -672,7 +676,7 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
     const hits = await options.retrieveKnowledge(variant, perQueryLimit, retrievalOptions)
     throwIfAgenticRagCancelled(options.signal)
     const origin: RagRetrievalOrigin = variant === plan.hydePrompt ? 'hyde' : variant === plan.query ? 'knowledge' : 'query-rewrite'
-    return hits.map((source, index) => toCandidate(source, origin, variant, index))
+    return { hits, origin, variant }
   })
   const batches = await Promise.all(pendingBatches).catch(async (error: unknown) => {
     // Keep the caller's local permit until every started read settles, even
@@ -683,15 +687,36 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
   throwIfAgenticRagCancelled(options.signal)
   const advancedHits = shouldRetrieveAgentic(plan) && options.retrieveAgentic
     ? await options.retrieveAgentic(plan.query, plan, Math.max(4, Math.ceil(plan.retrievalBudget / 3)), retrievalOptions)
-    : []
+    : undefined
   throwIfAgenticRagCancelled(options.signal)
-  const advancedCandidates = advancedHits.map((source, index) => toCandidate(
+  // Validate before deduplication: the same chunk ID can denote two versions,
+  // and a higher-scoring stale hit must not displace the current one.
+  let retained: ReadonlySet<RetrievalSource> | undefined
+  if (filterCurrentContext) {
+    const sources = [...memorySources, ...batches.flatMap(batch => batch.hits)]
+    retained = await filterCurrentContext(sources, retrievalOptions)
+    throwIfAgenticRagCancelled(options.signal)
+  } else if (filterCurrentKnowledge && (batches.length > 1 || advancedHits)) {
+    const sources = batches.flatMap(batch => batch.hits)
+    if (sources.length) retained = await filterCurrentKnowledge(sources, retrievalOptions)
+    throwIfAgenticRagCancelled(options.signal)
+  }
+  const memoryCandidates = filterCurrentContext
+    ? capturedMemories.filter((_, index) => retained?.has(memorySources[index]))
+    : capturedMemories
+  const knowledgeCandidates: RagRetrievalCandidate[] = []
+  for (const { hits, origin, variant } of batches) {
+    hits.forEach((source, index) => {
+      if (!retained || retained.has(source)) knowledgeCandidates.push(toCandidate(source, origin, variant, index))
+    })
+  }
+  const advancedCandidates = (advancedHits ?? []).map((source, index) => toCandidate(
     source,
     inferAdvancedOrigin(source),
     plan.query,
     index
   ))
-  const candidates = dedupeCandidates([...memoryCandidates, ...batches.flat(), ...advancedCandidates])
+  const candidates = dedupeCandidates([...memoryCandidates, ...knowledgeCandidates, ...advancedCandidates])
   const byOrigin = candidates.reduce<NonNullable<RagContextPack['retrievalStats']>['byOrigin']>((acc, candidate) => {
     acc[candidate.origin] = (acc[candidate.origin] ?? 0) + 1
     return acc
@@ -866,7 +891,7 @@ function buildSourceReason(candidate: RagRetrievalCandidate, overlap: number, cr
 }
 
 function applyLostInMiddleOrdering(candidates: RagRetrievalCandidate[], limit: number): RagRetrievalCandidate[] {
-  const selected = candidates.slice(0, Math.max(1, limit))
+  const selected = candidates.slice(0, Math.max(0, limit))
   const result: RagRetrievalCandidate[] = []
   selected.forEach((candidate, index) => {
     if (index % 2 === 0) result.unshift(candidate)
@@ -887,7 +912,9 @@ function compressCandidate(candidate: RagRetrievalCandidate, plan: RagQueryPlan,
   }
 }
 
-function evaluateRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], selected: RagRetrievalCandidate[]): RagEvaluationResult {
+function evaluateRagContext(
+  plan: RagQueryPlan, candidates: RagRetrievalCandidate[], selected: RagRetrievalCandidate[], contextPrompt: string,
+): RagEvaluationResult {
   const sourceCount = selected.length
   const cited = selected.filter((source) => source.id && (source.excerpt || source.content)).length
   const citationCoverage = sourceCount ? cited / sourceCount : 0
@@ -917,7 +944,8 @@ function evaluateRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidat
     warnings,
     fallbackReasons: collectFallbackReasons(plan, plan.enabledTechniques.includes('cross-encoder') ? 'cross-encoder-fallback' : plan.enabledTechniques.includes('colbert') ? 'colbert-lite' : 'local-statistical'),
     tokenBudget: plan.tokenBudget,
-    estimatedContextTokens: selected.reduce((sum, source) => sum + estimateTextTokens(source.content), 0),
+    estimatedContextTokens: estimateTextTokens(contextPrompt),
+    tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
   }
 }
 

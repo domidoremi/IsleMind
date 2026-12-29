@@ -265,14 +265,14 @@ async function command(name: string, args: Record<string, string>): Promise<unkn
     await startRun('e4-completed', true)
     await startRun('e4-interrupted', false)
     await startRun('e4-cancel-pending', false)
-    await pendingRuns.get('e4-cancel-pending')!.runtime.cancel(asAssistantRunId('e4-cancel-pending'))
+    const run = await pendingRuns.get('e4-cancel-pending')!.runtime.cancel(asAssistantRunId('e4-cancel-pending'))
     await startTask('e4-task-completed', 'completed')
     await startTask('e4-task-queued', 'queued')
     await startTask('e4-task-confirmation', 'confirmation')
     await startTask('e4-task-unknown-effect', 'running')
     await startTask('e4-task-cancel-pending', 'running')
-    await pendingTasks.get('e4-task-cancel-pending')!.cancel(asTaskId('e4-task-cancel-pending'))
-    return inspect()
+    const task = await pendingTasks.get('e4-task-cancel-pending')!.cancel(asTaskId('e4-task-cancel-pending'))
+    return { ...await inspect(), cancellations: { run, task } }
   }
   if (name === 'recover') {
     await post('milestone', { name: 'recovery-entered' })

@@ -1,5 +1,6 @@
 import type { Conversation, Message } from '@/types/chatContracts'
 import { conversationAnswerGroups } from '../domain/conversationAnswerVersions'
+import { assertReplyAttachmentsAvailable } from './conversationAttachmentPolicy'
 
 export function appendConversationAnswerAttempt(
   conversation: Conversation, message: Message, targetMessageId?: string,
@@ -12,6 +13,7 @@ export function appendConversationAnswerAttempt(
     || !conversation.messages.some(item => item.role === 'user')) {
     throw new Error('conversation_answer_target_changed')
   }
+  assertReplyAttachmentsAvailable(conversation.messages)
   return {
     messages: [...conversation.messages, { ...message, answerVersionOf: last.rootId }],
     answerVersionSelections: conversation.answerVersionSelections,

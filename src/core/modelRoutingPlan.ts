@@ -4,6 +4,7 @@ export interface ModelRouteTarget {
   model: string
 }
 
+export const MAX_MODEL_ROUTING_PLANS = 50
 export const MAX_MODEL_ROUTING_GROUP_MEMBERS = 64
 export type ModelRoutingGroupStrategy = 'priority' | 'round-robin' | 'health-first'
 
@@ -45,7 +46,7 @@ export function normalizeModelRoutingPlan(value: unknown): ModelRoutingPlan | un
 
 export function normalizeModelRoutingPlans(value: unknown): ModelRoutingPlan[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length > 50) throw new TypeError('Invalid routing plans.')
+  if (!Array.isArray(value) || value.length > MAX_MODEL_ROUTING_PLANS) throw new TypeError('Invalid routing plans.')
   const plans = value.map(normalizeModelRoutingPlan)
   if (plans.some(plan => !plan) || new Set(plans.map(plan => plan!.id)).size !== plans.length) throw new TypeError('Invalid routing plan.')
   return plans as ModelRoutingPlan[]

@@ -1,6 +1,8 @@
 import { ragEvaluationRepository } from '@/bootstrap/ragEvaluationRepository'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import {
+  filterCurrentKnowledgeFtsSources,
+  filterCurrentLocalContextSources,
   searchKnowledgeWithFallback,
 } from '@/bootstrap/knowledgeRetrievalRuntime'
 import {
@@ -10,10 +12,11 @@ import {
   buildExactKnowledgeScope,
   resolveKnowledgeScopeReferences,
   conversationMemoryScopes,
-  type KnowledgeMemoryScope,
   reportKnowledgeDiagnosticBestEffort,
+  type KnowledgeMemorySearchHit,
   runAgenticRag,
 } from '@/modules/knowledge'
+import { fitContextPrompt } from '@/core'
 import { st } from '@/i18n/service'
 import { logContextOperation } from '@/services/runtimeHealthLog'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -23,7 +26,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
-import type { Settings } from '@/types/settingsContracts'
+import type { RagProfile, Settings } from '@/types/settingsContracts'
 import { executionResources } from './executionResources'
 import type {
   RagEvaluationResult,
@@ -65,6 +68,10 @@ export interface RetrievedConversationFlareContext {
 export interface ConversationKnowledgeContextOptions {
   settings?: Settings
   provider?: AIProvider | null
+  profile?: RagProfile
+  profileReason?: string
+  tokenBudget?: number
+  maxContextItems?: number
   conversationMemoryOnly?: boolean
   recordRagEvaluation?: boolean
 }
@@ -92,6 +99,10 @@ function captureConversationKnowledgeContext(
   const { title, systemPrompt, providerId, model, maxTokens } = conversation
   return {
     documents,
+    profile: options.profile,
+    profileReason: options.profileReason,
+    tokenBudget: options.tokenBudget,
+    maxContextItems: Math.floor(Math.max(0, Math.min(options.maxContextItems ?? MAX_CONTEXT_ITEMS, MAX_CONTEXT_ITEMS))),
     memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: { title, systemPrompt, providerId, model, maxTokens },
@@ -172,21 +183,17 @@ async function retrieveCapturedConversationKnowledgeContext(
   const query = [content, conversation.title]
     .filter(Boolean)
     .join('\n')
-  let memorySources: RetrievalSource[]
-  try {
-    memorySources = settings.memoryEnabled
-      ? await searchMemorySources(
-        query,
-        settings.memoryTopK ?? 4,
-        captured.memoryScopes,
-        signal,
-      )
-      : []
-  } catch (error) {
-    rethrowCancellation(error, signal)
-    throw error
-  }
+  const memoryLimit = settings.memoryTopK ?? 4
+  const memoryHits = settings.memoryEnabled && memoryLimit > 0 && query.trim()
+    ? await knowledgeRepository.searchMemories({ query, limit: memoryLimit, statuses: ['active'], scopes: captured.memoryScopes, signal })
+      .catch(error => { rethrowCancellation(error, signal); throw error })
+    : []
   throwIfCancelled(signal)
+  const memoryHitBySource = new Map(memoryHits.map(hit => [memoryHitToSource(hit), hit] as const))
+  const memorySources = [...memoryHitBySource.keys()]
+  const filterCurrentContext = memorySources.length
+    ? (sources: readonly RetrievalSource[], options: { signal?: AbortSignal }) => filterCurrentLocalContextSources(sources, memoryHitBySource, options)
+    : undefined
 
   // A legacy title can change owners during memory search. Revalidation may only narrow the original IDs.
   if (settings.memoryEnabled && documents?.exact && selectedKnowledge?.some(id => !documents.values.includes(id))) {
@@ -196,11 +203,12 @@ async function retrieveCapturedConversationKnowledgeContext(
     selectedKnowledge = selectedKnowledge.filter(id => current.includes(id))
   }
   if (!documents || selectedKnowledge?.length === 0) {
-    const sources = memorySources.slice(0, MAX_CONTEXT_ITEMS)
-    return {
-      sources,
-      prompt: formatConversationContextPrompt(sources),
-    }
+    const retained = await filterCurrentContext?.(memorySources, { signal })
+    throwIfCancelled(signal)
+    return fitContextPrompt(
+      memorySources.filter(source => retained?.has(source)),
+      captured.maxContextItems, captured.tokenBudget, formatConversationContextPrompt,
+    )
   }
 
   const knowledgeScope = selectedKnowledge
@@ -226,11 +234,13 @@ async function retrieveCapturedConversationKnowledgeContext(
       memorySources,
       modelContextWindow: modelConfig.contextWindow,
       maxOutputTokens: Math.min(conversation.maxTokens, modelConfig.maxOutputTokens),
-      maxContextItems: Math.max(
-        settings.knowledgeTopK ?? 4,
-        settings.memoryTopK ?? 4,
-        MAX_CONTEXT_ITEMS,
-      ),
+      // Cap the final pack, not the candidate search, so quality and citations describe the visible evidence.
+      profile: captured.profile,
+      profileReason: captured.profileReason,
+      tokenBudget: captured.tokenBudget,
+      maxContextItems: captured.maxContextItems,
+      filterCurrentKnowledge: filterCurrentContext ? undefined : filterCurrentKnowledgeFtsSources,
+      filterCurrentContext,
       retrieveKnowledge: (variant, limit, options) => searchKnowledgeWithFallback({
         query: variant,
         limit,
@@ -263,16 +273,9 @@ async function retrieveCapturedConversationKnowledgeContext(
       }, signal)
     }
 
-    const sources = rag.sources.slice(0, MAX_CONTEXT_ITEMS)
     return {
-      sources,
-      // Keep ranked labels and source ids one-to-one. A caller-configured topK
-      // can make the RAG pack larger than the mobile Chat projection; reusing
-      // that larger prompt would leave invisible/unaccounted blocks after the
-      // source list is capped.
-      prompt: sources.length === rag.sources.length
-        ? rag.contextPrompt || formatConversationContextPrompt(sources)
-        : formatConversationContextPrompt(sources),
+      sources: rag.sources,
+      prompt: rag.contextPrompt,
       plan: rag.plan,
       trace: rag.trace,
       quality: rag.quality,
@@ -378,39 +381,21 @@ function formatConversationContextPrompt(sources: RetrievalSource[]): string {
   ].join('\n\n')
 }
 
-async function searchMemorySources(
-  query: string,
-  limit: number,
-  scopes: readonly KnowledgeMemoryScope[],
-  signal?: AbortSignal,
-): Promise<RetrievalSource[]> {
-  if (!query.trim() || limit <= 0) return []
-  const hits = await knowledgeRepository.searchMemories({
-    query,
-    limit,
-    statuses: ['active'],
-    scopes,
-    signal,
-  })
-  throwIfCancelled(signal)
-  return hits.map((memory) => {
-    const reason = [`source=${memory.sourceKind}`]
-    if (memory.confidence !== undefined) {
-      reason.push(`confidence=${Number(memory.confidence.toFixed(2))}`)
-    }
-    if (memory.sourceDetail) reason.push(memory.sourceDetail)
-    return {
-      id: memory.id,
-      type: 'memory' as const,
-      title: memory.status === 'pending'
-        ? st('contextStore.pendingMemory')
-        : st('contextStore.longTermMemory'),
-      content: memory.content,
-      excerpt: memory.content,
-      score: memory.score,
-      sourceReason: reason.join(' · '),
-    }
-  })
+function memoryHitToSource(memory: KnowledgeMemorySearchHit): RetrievalSource {
+  const reason = [`source=${memory.sourceKind}`]
+  if (memory.confidence !== undefined) {
+    reason.push(`confidence=${Number(memory.confidence.toFixed(2))}`)
+  }
+  if (memory.sourceDetail) reason.push(memory.sourceDetail)
+  return {
+    id: memory.id,
+    type: 'memory',
+    title: st('contextStore.longTermMemory'),
+    content: memory.content,
+    excerpt: memory.content,
+    score: memory.score,
+    sourceReason: reason.join(' · '),
+  }
 }
 
 function dedupeSources(sources: RetrievalSource[]): RetrievalSource[] {

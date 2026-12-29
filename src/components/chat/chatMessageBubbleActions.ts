@@ -24,6 +24,8 @@ import {
   buildWorkflowEvidenceRepairPrompt,
   buildWorkflowSkillSaveConfirmOptions,
 } from './workflowPresentation'
+import { WorkflowSkillSaveReview } from './WorkflowSkillSaveReview'
+import type { ApplyWorkspaceDraft } from './useChatWorkspaceDraftSession'
 import { collectVisibleProcessTraces, formatProcessTraceForCopy } from './tracePresentation'
 
 type ChatMessageActionDialog = {
@@ -35,14 +37,25 @@ type ChatMessageActionDialog = {
     cancelLabel: string
     tone: 'mint' | 'danger'
     chips?: Array<{ label: string; tone?: 'default' | 'mint' | 'amber' | 'danger' }>
-    metrics?: Array<{ label: string; before?: string; after?: string; tone?: 'default' | 'mint' | 'amber' | 'danger' }>
     signal?: AbortSignal
     renderBody?: () => ReactNode
   }) => Promise<boolean>
 }
 
-type ApplyStarterDraft = (draft: string) => void
+interface MessageDraftAction {
+  dialog: ChatMessageActionDialog
+  message: Message
+  onApplyStarter: ApplyWorkspaceDraft
+  t: TFunction
+}
+
+// Follow-ups are standalone prompts. Do not merge them with an unrelated attachment or replace text.
+function messageDraftStarter(action: MessageDraftAction, insertedTitle: string) {
+  return (prompt: string) => action.onApplyStarter(prompt, [], true, insertedTitle)
+}
+
 const reviewingActions = new Map<string, () => boolean>()
+const reviewingSkillSaves = new Map<string, () => boolean>()
 
 export function copyChatMessageText({
   message,
@@ -83,72 +96,36 @@ export async function copyChatMessageWorkArtifact({
   try { return await writeClipboardText(workArtifact.handoffText) === true } catch { return false }
 }
 
-export function continueChatMessageWorkArtifact({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function continueChatMessageWorkArtifact(action: MessageDraftAction) {
+  const { dialog, message, t } = action
   const continuePrompt = buildWorkArtifactContinuationPrompt(message, t)
   if (!continuePrompt) {
     dialog.toast({ title: t('messageBubble.copyWorkArtifactEmpty'), tone: 'amber' })
     return
   }
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.continueWorkArtifactInserted'))
   onApplyStarter(continuePrompt)
-  dialog.toast({ title: t('messageBubble.continueWorkArtifactInserted'), tone: 'mint' })
 }
 
-export function continueChatAgentWorkflow({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function continueChatAgentWorkflow(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.continueAgentWorkflowInserted'))
   onApplyStarter(buildWorkflowContinuationPrompt(message, t))
-  dialog.toast({ title: t('messageBubble.continueAgentWorkflowInserted'), tone: 'mint' })
 }
 
-export function prepareAndroidUndoDraft({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function prepareAndroidUndoDraft(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.prepareAndroidUndoInserted'))
   const undoPrompt = t('messageBubble.prepareAndroidUndoPrompt', {
     context: buildAndroidUndoPromptContext(message, t('messageBubble.emptyResponse')),
   })
   onApplyStarter(undoPrompt)
-  dialog.toast({ title: t('messageBubble.prepareAndroidUndoInserted'), tone: 'mint' })
 }
 
-export function repairAgentEvidenceDraft({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function repairAgentEvidenceDraft(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.repairAgentEvidenceInserted'))
   onApplyStarter(buildWorkflowEvidenceRepairPrompt(message, t))
-  dialog.toast({ title: t('messageBubble.repairAgentEvidenceInserted'), tone: 'mint' })
 }
 
 export function confirmActionForMessage({
@@ -245,19 +222,30 @@ export function saveWorkflowSkillFromMessage({
 }) {
   const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
   if (!isCurrent()) return
-  const confirmOptions = buildWorkflowSkillSaveConfirmOptions(message, t)
+  const key = JSON.stringify([conversationId, message.id])
+  if (reviewingSkillSaves.get(key)?.()) return
+  const options = buildWorkflowSkillSaveConfirmOptions(message, t)
+  if (!options) {
+    dialog.toast({ title: t('messageBubble.saveAgentWorkflowUnavailable'), tone: 'amber' })
+    return
+  }
+  const { message: description, chips, sections, reviewed } = options
+  let saving = false
+  const isOccupied = () => saving || isCurrent()
+  reviewingSkillSaves.set(key, isOccupied)
   void dialog.confirm({
     title: t('messageBubble.saveAgentWorkflowTitle'),
-    message: confirmOptions.message,
+    message: description,
     confirmLabel: t('messageBubble.saveAgentWorkflow'),
     cancelLabel: t('common.cancel'),
     tone: 'mint',
-    chips: confirmOptions.chips,
-    metrics: confirmOptions.metrics,
+    chips,
+    renderBody: sections.length ? () => createElement(WorkflowSkillSaveReview, { sections }) : undefined,
     signal,
   }).then(async (confirmed) => {
     if (!confirmed || !isCurrent()) return
-    const result = await saveConversationWorkflowSkillFromMessage(conversationId, message.id)
+    saving = true
+    const result = await saveConversationWorkflowSkillFromMessage(conversationId, message.id).confirm(reviewed)
     if (!isCurrent()) return
     if (!result.ok) {
       dialog.toast({ title: t('messageBubble.saveAgentWorkflowUnavailable'), message: result.reason, tone: 'amber' })
@@ -284,6 +272,8 @@ export function saveWorkflowSkillFromMessage({
       message: userFacingErrorDetail(error) || t('messageBubble.saveAgentWorkflowFailedMessage'),
       tone: 'danger',
     })
+  }).finally(() => {
+    if (reviewingSkillSaves.get(key) === isOccupied) reviewingSkillSaves.delete(key)
   })
 }
 

@@ -20,6 +20,7 @@ import {
   exportSelectedMessagesMarkdown,
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
+import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
@@ -219,11 +220,12 @@ export function useChatMessageSelectionController({
     })
   }, [selection, dialog, language, selectedMessages, selectionLifetime, t])
 
+  const { phase: exportPhase, run: runExport } = useActionFeedback(selection, 0)
   const exportSelectedMessages = useCallback(async () => {
     const current = committedSelection.current
-    if (current?.snapshot !== selection) return false
-    return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: current.signal })
-  }, [conversation, dialog, language, selectedMessages, selection, t])
+    if (current?.snapshot !== selection || current.signal.aborted) return false
+    return runExport(() => exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: current.signal }))
+  }, [conversation, dialog, language, runExport, selectedMessages, selection, t])
 
   const deleteSelectedMessages = useCallback(async () => {
     const current = committedSelection.current
@@ -273,6 +275,7 @@ export function useChatMessageSelectionController({
     copySelectedMessages,
     deleteSelectedMessages,
     editUserMessage,
+    exportPending: exportPhase === 'pending',
     exportSelectedMessages,
     multiSelectActive,
     quoteMessage,

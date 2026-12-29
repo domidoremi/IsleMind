@@ -9,13 +9,17 @@ import {
   releasePortableDataApplication,
 } from '@/presentation/features/settings/portableDataCommand'
 import { portableDataPayloadRuntime } from './portableDataPayload'
-import { portableDataResetRuntime } from './portableDataReset'
 import { st } from '@/i18n/service'
 
 const portableDataPayload: PortableDataPayloadPort = Object.freeze({
   exportJson: (options = {}) => portableDataPayloadRuntime.exportJson(options),
   importJson: (json: string, options = {}) => portableDataPayloadRuntime.importJson(json, options),
-  clearAllData: () => portableDataResetRuntime.clearAllData(),
+  clearAllData() {
+    // Reset depends on scheduling. Keep it out of bootstrap, but enter the
+    // shared reset queue synchronously when the user actually requests it.
+    const { portableDataResetRuntime } = require('./portableDataReset') as typeof import('./portableDataReset')
+    return portableDataResetRuntime.clearAllData()
+  },
 })
 
 const portableDataTransfer = createExpoPortableDataTransferPort({

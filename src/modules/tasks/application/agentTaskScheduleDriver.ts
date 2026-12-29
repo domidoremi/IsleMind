@@ -20,7 +20,7 @@ export interface AgentTaskScheduleDriverDependencies {
   readonly clock: Clock
   readonly scheduler: AgentTaskScheduler
   readonly wakeups: AgentTaskScheduleWakeupPort
-  /** Timer-originated failures must reach the application's existing feedback. */
+  /** Failures from timers and durable change events reach the existing feedback. */
   readonly onError: (error: unknown) => void
   /** Disposable feedback after a current, durable coordinator observation. */
   readonly onTick?: (result: AgentTaskSchedulerTickResult) => void
@@ -37,15 +37,18 @@ export interface AgentTaskScheduleDriverSnapshot {
 export interface AgentTaskScheduleDriver {
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
-  /** Call after an explicit plan edit or a durable run change. Coalesces events
-   * during a tick; it does not cancel accepted work, approve, or resume a run.
-   * Explicit callers observe rejection; timer callbacks report through onError. */
+  /** Explicit callers wait for the shared worker and observe rejection. */
   refresh(): Promise<void>
+  /** A committed edit or durable run event requests reconciliation without
+   * taking over error reporting from an existing worker. */
+  notifyChange(): void
   stop(): void
   /** Stop admission and wait for the current physical worker before clearing
    * owned scheduling data. Callers serialize a replacement start with reset;
    * this does not cancel any admitted Harness run. */
   stopAndWait(): Promise<void>
+  /** Read-only hint for unsettled claims, including those beyond this tick's batch. */
+  isRecoveryPending(claimId: string): boolean
   getSnapshot(): AgentTaskScheduleDriverSnapshot
 }
 
@@ -65,6 +68,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   let generation = 0
   let requested = false
   let recoveryRequested = false
+  let readingRecovery = false
   let recoveryClaims = new Set<string>()
   let pending: DriverWorker | undefined
   let inFlight: AbortController | undefined
@@ -91,12 +95,14 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   function reportError(epoch: number, error: unknown) {
     if (currentLifecycle(epoch)) dependencies.onError(error)
   }
-  function arm(dueAt: number | null, epoch: number): void {
+  function arm(dueAt: number | null, epoch: number, readAt = 0): void {
     clearDeadline()
     if (dueAt === null) return
     if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new TypeError('Invalid scheduled task wakeup.')
     const request: NonNullable<typeof scheduled> = { dueAt }
-    const remaining = Math.max(0, dueAt - now())
+    // A rollback during the read must not stretch a short lease into a long
+    // clock-only wait. The coordinator still checks the real due time on wake.
+    const remaining = Math.max(0, dueAt - Math.max(now(), readAt))
     const clockCheck = remaining > clockCheckIntervalMs
     const wake = () => {
       if (scheduled !== request || !currentLifecycle(epoch)) return
@@ -112,7 +118,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
           return
         }
       }
-      void requestWork(false).catch(error => reportError(epoch, error))
+      requestWork('timer')
     }
     scheduled = request
     try {
@@ -135,6 +141,9 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
       try {
         if (recoveryRequested) {
           recoveryRequested = false
+          // A change during the read must still queue a fresh cohort. Until
+          // this one arrives, no unsettled result is known to be current.
+          readingRecovery = true
           const ids = await dependencies.wakeups.readRecoveryClaimIds({ now: now(), signal: controller.signal })
           if (!current(epoch, controller)) continue
           if (!Array.isArray(ids) || ids.length > MAX_AGENT_TASK_EXECUTION_PLANS
@@ -142,6 +151,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
             throw new TypeError('Invalid scheduled task recovery cohort.')
           }
           recoveryClaims = new Set(ids)
+          readingRecovery = false
         }
         const result = await dependencies.scheduler.tick({ signal: controller.signal })
         if (!current(epoch, controller)) continue
@@ -151,36 +161,36 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
         if (result.kind === 'processed') dependencies.onTick?.(result)
         if (!current(epoch, controller)) continue
         if (requested || result.kind !== 'processed') continue
-        const dueAt = await dependencies.wakeups.readNextWakeAt({ now: now(), signal: controller.signal,
+        const readAt = now()
+        const dueAt = await dependencies.wakeups.readNextWakeAt({ now: readAt, signal: controller.signal,
           recoveryClaimIds: [...recoveryClaims] })
         if (!current(epoch, controller) || requested) continue
         if (dueAt === null) recoveryClaims.clear() // Remaining identities are now terminal or absent.
-        arm(dueAt, epoch)
+        arm(dueAt, epoch, readAt)
       } catch (error) {
         if (!current(epoch, controller)) continue
         context.failureGeneration = epoch
         failure = { error, generation: epoch }
         throw error
       } finally {
+        readingRecovery = false
         if (inFlight === controller) inFlight = undefined
       }
     }
   }
 
-  function beginWork(): DriverWorker {
+  function beginWork(feedback: 'caller' | 'driver'): void {
     const context: DriverWorkerContext = { generation }
     const promise = Promise.resolve().then(() => process(context)).finally(() => {
       if (pending?.context === context) pending = undefined
       // An event at the promise-settlement boundary belongs to the current
       // lifecycle, not the completed worker. Never lose that coalesced request.
-      if (!pending && requested && started && foreground) {
-        const epoch = generation
-        void beginWork().promise.catch(error => reportError(epoch, error))
-      }
+      if (!pending && requested && started && foreground) beginWork('driver')
     })
-    const worker = { context, promise }
-    pending = worker
-    return worker
+    pending = { context, promise }
+    // One automatic reporter per worker, not per event. Explicit starts and
+    // foreground returns already have a caller responsible for their failure.
+    if (feedback === 'driver') void promise.catch(error => reportError(context.generation, error))
   }
 
   function awaitLifecycle(worker: DriverWorker, epoch: number): Promise<void> {
@@ -201,16 +211,18 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     return pending.context.generation === generation ? pending.promise : awaitLifecycle(pending, generation)
   }
 
-  function requestWork(reconcile: boolean): Promise<void> {
+  function requestWork(source: 'timer' | 'change' | 'explicit'): void {
     clearDeadline()
-    if (!started || !foreground) return Promise.resolve()
+    if (!started || !foreground) return
     requested = true
-    if (reconcile) recoveryRequested = true
-    if (!pending) beginWork()
-    return currentWork()
+    if (source !== 'timer') recoveryRequested = true
+    if (!pending) beginWork(source === 'explicit' ? 'caller' : 'driver')
   }
 
-  function refresh(): Promise<void> { return requestWork(true) }
+  function refresh(): Promise<void> {
+    requestWork('explicit')
+    return currentWork()
+  }
 
   function setForeground(value: boolean): Promise<void> {
     if (value === foreground) return currentWork()
@@ -246,11 +258,15 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     },
     setForeground,
     refresh,
+    notifyChange: () => requestWork('change'),
     stop,
     stopAndWait() {
       const worker = pending
       stop()
       return worker?.promise ?? Promise.resolve()
+    },
+    isRecoveryPending(claimId) {
+      return started && foreground && (recoveryRequested || readingRecovery || recoveryClaims.has(claimId))
     },
     getSnapshot() {
       return { phase: !started ? 'inactive' : !foreground ? 'background'

@@ -108,7 +108,11 @@ function HistorySearchWebCell({ children, onFocusCapture, onLayout, style }: Com
 }
 
 export function ConversationsScreenContent(props: ConversationsScreenContentProps) {
-  return <PageFeedbackBoundary><ConversationsScreenBody {...props} /></PageFeedbackBoundary>
+  return (
+    <PageFeedbackBoundary>
+      <ConversationsScreenBody {...props} />
+    </PageFeedbackBoundary>
+  )
 }
 
 function ConversationsScreenBody({ active = true, shellNavigation = false, onHome, onResumeConversation }: ConversationsScreenContentProps) {
@@ -158,6 +162,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const historyLoadingMore = useChatStore((state) => state.historyLoadingMore)
   const historyPageFailed = useChatStore((state) => state.historyPageFailed)
   const draftConversationIds = useChatStore((state) => state.draftConversationIds)
+  const failedDraft = useChatStore(state => state.failedDraftIds.length
+    ? state.conversations.find(item => item.id === state.failedDraftIds[0]) : undefined)
   const conversations = useMemo(
     () => mergeHistoryRows(historyRows, storedConversations, draftConversationIds),
     [draftConversationIds, historyRows, storedConversations]
@@ -851,6 +857,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const handleSearchFocus = useCallback(() => {
     clearRowScrollFrames()
     clearCurrentConversationVisibilityFrame()
+    // Returning to edit after native submit withdraws the queued open, not the search.
+    pendingSearchSubmitRef.current = null
     setSearchInputFocused(true)
     setScrollTopActionVisibility(false)
     setCurrentConversationActionVisibility(false)
@@ -1230,6 +1238,20 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
         summary={historySummary}
       />
       <PageFeedbackRegion style={{ marginHorizontal: 14, marginBottom: 8 }} />
+      {failedDraft ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginHorizontal: 14, marginBottom: 8 }}>
+          <View style={{ flex: 1, minWidth: 140 }}>
+            {failedDraft.title ? <Text numberOfLines={1} style={{ color: colors.text }}>{failedDraft.title}</Text> : null}
+            <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.warning.foreground }}>
+              {t('chat.pendingSendNotSaved')}
+            </Text>
+          </View>
+          <IsleButton compact label={t('common.edit')} onPress={() => {
+            // Only the focused route should acknowledge recovery, not a navigation request.
+            if (useChatStore.getState().failedDraftIds.includes(failedDraft.id)) navigateToChat(failedDraft.id)
+          }} />
+        </View>
+      ) : null}
       {webListDescription ? (
         <Text nativeID={listDescriptionId} testID="history-list-description" style={{ display: 'none' }}>{webListDescription}</Text>
       ) : null}

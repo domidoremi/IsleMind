@@ -99,11 +99,12 @@ function harness(batchSize?: number) {
     snapshots.set(input.runId, { runId: input.runId, status: 'queued' })
     return { runId: input.runId }
   })
+  const onReconciledBeforeDispatch = jest.fn(() => {})
   const dependencies = {
-    clock: { now: () => environment.now }, claims, runs: { read, launch },
+    clock: { now: () => environment.now }, claims, runs: { read, launch }, onReconciledBeforeDispatch,
     isActive: () => environment.active, isForeground: () => environment.foreground, batchSize,
   }
-  return { environment, claims, snapshots, read, launch, scheduler: createAgentTaskScheduler(dependencies),
+  return { environment, claims, snapshots, read, launch, onReconciledBeforeDispatch, scheduler: createAgentTaskScheduler(dependencies),
     another: () => createAgentTaskScheduler(dependencies) }
 }
 
@@ -203,10 +204,34 @@ describe('agent task scheduler failure and recovery', () => {
     })
     await expect(h.scheduler.tick()).rejects.toBe(failure)
     expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.current()).toMatchObject(committed
+      ? { state: 'dispatching', leaseUntil: 2000 } : { state: 'claimed', leaseUntil: 0 })
     h.environment.now += 1001
     await h.scheduler.tick()
     expect(h.claims.current().state).toBe(committed ? 'needs-review' : 'accepted')
     expect(h.launch).toHaveBeenCalledTimes(committed ? 0 : 1)
+  })
+
+  it('does not release another owner after a failed dispatch transaction', async () => {
+    const h = harness(), failure = new Error('Synthetic interrupted dispatch')
+    h.claims.compareAndSet.mockImplementationOnce(async claim => {
+      h.claims.seed('claimed', { ...claim, revision: claim.revision + 1, leaseUntil: 3000 })
+      throw failure
+    })
+    await expect(h.scheduler.tick()).rejects.toBe(failure)
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', revision: 2, leaseUntil: 3000 })
+    expect(await h.another().tick()).toMatchObject({ dispatched: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
+  })
+
+  it('preserves both dispatch and release errors and still releases the rest of the batch', async () => {
+    const h = harness(), failure = new Error('Synthetic dispatch failure'), cleanup = new Error('Synthetic release failure')
+    h.claims.planned.push({ ...occurrence, id: 'other', planId: 'other-plan', runId: 'other-run' })
+    h.claims.compareAndSet.mockRejectedValueOnce(failure).mockRejectedValueOnce(cleanup)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [failure, cleanup] })
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: 2000 })
+    expect(h.claims.current('other')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
   })
 
   it('rejects an expired dispatch CAS without starting work', async () => {
@@ -341,11 +366,23 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
-  it('settles an authoritative preparation failure without an accepted run or a retry', async () => {
+  it('keeps both errors if releasing the observation lease after a failed launch receipt also fails', async () => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const failure = new Error('receipt'), cleanup = new Error('cleanup')
+    const release = jest.fn(async (_claim: AgentTaskSchedulerClaim) => true).mockRejectedValueOnce(cleanup)
+    Object.assign(h.claims, { releaseObservation: release })
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(failure)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [failure, cleanup] })
+    expect(release.mock.calls).toEqual([[h.claims.current()]])
+    expect(h.claims.current().state).toBe('dispatching')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([undefined, 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('settles a preparation failure (%s) without an accepted run or a retry', async reason => {
     const h = harness()
-    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId, reason })
     expect(await h.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 0, conflicts: 0 })
-    expect(h.claims.current()).toMatchObject({ state: 'failed', reason: 'preparation-failed', runId: occurrence.runId })
+    expect(h.claims.current()).toMatchObject({ state: 'failed', reason: reason ?? 'preparation-failed', runId: occurrence.runId })
     expect(h.snapshots.size).toBe(0)
     await h.another().tick()
     expect(h.launch).toHaveBeenCalledTimes(1)
@@ -388,11 +425,45 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
-  it('a failed preparation receipt write remains uncertain after recovery rather than replaying the run', async () => {
+  it.each([undefined, 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)(
+    'retries only the matching preparation receipt (%s) after a transient write failure', async reason => {
+      const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+      h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId, reason })
+      h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(new Error('transient receipt failure'))
+      expect(await h.scheduler.tick()).toMatchObject({ accepted: 0, needsReview: 0, conflicts: 0 })
+      expect(h.claims.current()).toMatchObject({ state: 'failed', reason: reason ?? 'preparation-failed' })
+      expect(h.claims.compareAndSet.mock.calls[2][0]).toEqual(h.claims.compareAndSet.mock.calls[1][0])
+      await h.another().tick()
+      expect(h.launch).toHaveBeenCalledTimes(1)
+      expect(h.snapshots.size).toBe(0)
+    },
+  )
+
+  it.each(['committed', 'taken-over'] as const)('a preparation receipt retry cannot overwrite a %s revision', async change => {
     const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const error = new Error('lost preparation receipt')
     h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
-    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(new Error('preparation receipt write failed'))
-    await expect(h.scheduler.tick()).rejects.toThrow('preparation receipt write failed')
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockImplementationOnce(async (...args) => {
+      if (change === 'committed') await compare(...args)
+      else {
+        const current = h.claims.current()
+        h.claims.records.set(current.id, { ...current, revision: current.revision + 1, state: 'accepted' })
+      }
+      throw error
+    })
+    await expect(h.scheduler.tick()).rejects.toBe(error)
+    expect(h.claims.current()).toMatchObject({ state: change === 'committed' ? 'failed' : 'accepted', revision: 3 })
+    expect(h.claims.compareAndSet.mock.calls[2][0]).toEqual(h.claims.compareAndSet.mock.calls[1][0])
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('repeated preparation receipt write failures remain uncertain after recovery rather than replaying the run', async () => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const errors = [new Error('preparation receipt write failed'), new Error('receipt retry failed')]
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(errors[0]).mockRejectedValueOnce(errors[1])
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors })
+    expect(h.claims.compareAndSet).toHaveBeenCalledTimes(3)
     expect(h.claims.current().state).toBe('dispatching')
     h.environment.now += 1001
     await h.another().tick()
@@ -446,6 +517,94 @@ describe('agent task scheduler failure and recovery', () => {
 })
 
 describe('agent task scheduler foreground and late results', () => {
+  it('rechecks the foreground after reporting a recovered result before the next lookup', async () => {
+    const h = harness()
+    h.claims.seed('running')
+    h.claims.seed('claimed', { id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    h.snapshots.set(occurrence.runId, { runId: occurrence.runId, status: 'succeeded' })
+    h.onReconciledBeforeDispatch.mockImplementationOnce(() => { h.environment.foreground = false })
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'background', reconciled: 1, dispatched: 0 })
+    expect(h.claims.current().state).toBe('succeeded')
+    expect(h.claims.current('tail')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.read).toHaveBeenCalledTimes(1)
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it('reports the claimed batch once and no further progress on a lost dispatch reservation', async () => {
+    const h = harness()
+    h.claims.planned.push({ ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    h.claims.compareAndSet.mockResolvedValueOnce(undefined)
+    expect(await h.scheduler.tick()).toMatchObject({ conflicts: 1, accepted: 1 })
+    expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    expect(h.onReconciledBeforeDispatch.mock.invocationCallOrder[0]).toBeLessThan(h.claims.compareAndSet.mock.invocationCallOrder[0])
+  })
+
+  it.each((['due', 'recovered'] as const).flatMap(source =>
+    (['cas', 'dedicated'] as const).map(cleanup => ({ source, cleanup })),
+  ))('publishes a $source not-started release through $cleanup before the next slow preparation', async ({ source, cleanup }) => {
+    const h = harness(), preparing = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    const tail = { ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' }
+    h.claims.planned.push(tail)
+    if (source === 'recovered') {
+      h.claims.seed('claimed')
+      h.claims.seed('claimed', tail)
+    }
+    if (cleanup === 'dedicated') Object.assign(h.claims, {
+      releaseUnstartedDispatch: async (claim: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions) =>
+        !!await h.claims.compareAndSet(claim, { state: 'claimed' }, options),
+    })
+    const published: StoredClaim[] = []
+    h.onReconciledBeforeDispatch.mockImplementation(() => { published.push({ ...h.claims.current() }) })
+    h.launch.mockResolvedValueOnce({ kind: 'not-started', runId: occurrence.runId })
+      .mockImplementationOnce(async () => { preparing.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    try {
+      await preparing.promise
+      const released = { ...h.claims.current() }
+      expect(released).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+      expect(published).toHaveLength(source === 'due' ? 2 : 1)
+      expect(published.at(-1)).toEqual(released)
+      expect(h.snapshots.size).toBe(0)
+    } finally { acknowledgement.resolve({ runId: tail.runId }); await tick }
+    expect(await tick).toMatchObject({ accepted: 1, conflicts: 0, reconciled: source === 'recovered' ? 1 : 0,
+      reconciledClaimIds: source === 'recovered' ? [tail.id] : [] })
+    expect(h.launch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['cas', 'dedicated'] as const)('does not publish a not-started release rejected by %s', async cleanup => {
+    const h = harness(), preparing = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    h.claims.planned.push({ ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    if (cleanup === 'dedicated') Object.assign(h.claims, { releaseUnstartedDispatch: async () => false })
+    else h.claims.compareAndSet.mockImplementationOnce(h.claims.compareAndSet.getMockImplementation()!).mockResolvedValueOnce(undefined)
+    h.launch.mockResolvedValueOnce({ kind: 'not-started', runId: occurrence.runId })
+      .mockImplementationOnce(async () => { preparing.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    try {
+      await preparing.promise
+      expect(h.claims.current().state).toBe('dispatching')
+      expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    } finally { acknowledgement.resolve({ runId: 'other-run' }); await tick }
+    expect(await tick).toMatchObject({ conflicts: 1, reconciledClaimIds: [] })
+  })
+
+  it('releases the newly claimed batch if the recovery notification retires its foreground owner', async () => {
+    const h = harness()
+    h.claims.seed('running')
+    h.snapshots.set(occurrence.runId, { runId: occurrence.runId, status: 'succeeded' })
+    h.claims.planned.push({ ...occurrence, id: 'next', occurrenceId: 'next', runId: 'next-run' })
+    h.onReconciledBeforeDispatch.mockImplementationOnce(() => { h.environment.foreground = false })
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'background', reconciled: 1, claimed: 1, dispatched: 0 })
+    expect(h.claims.current().state).toBe('succeeded')
+    expect(h.claims.current('next')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
+    h.environment.foreground = true
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'processed', dispatched: 1, accepted: 1 })
+    expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    expect(h.launch.mock.calls[0][0].runId).toBe('next-run')
+  })
+
   it.each((['recovery', 'claim', 'dispatch'] as const).flatMap(stage =>
     (['inactive', 'background', 'cancelled'] as const).map(kind => [stage, kind] as const),
   ))('does not start after %s loses %s admission', async (stage, kind) => {
@@ -468,6 +627,7 @@ describe('agent task scheduler foreground and late results', () => {
     }
     expect((await h.scheduler.tick({ signal: controller.signal })).kind).toBe(kind)
     expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: 0 })
   })
 
   it.each(['inactive', 'background', 'cancelled'] as const)('restores a valid unlaunched dispatch to claimed after becoming %s', async kind => {
@@ -551,8 +711,86 @@ describe('agent task scheduler foreground and late results', () => {
     acknowledgement.resolve({ runId: occurrence.runId })
     expect((await tick).kind).toBe('background')
     expect(h.claims.current().state).toBe('dispatching')
-    expect(h.claims.current('claim-two').state).toBe('claimed')
+    expect(h.claims.current('claim-two')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
     expect(h.launch).toHaveBeenCalledTimes(1)
+    h.environment.foreground = true
+    expect(await h.another().tick()).toMatchObject({ accepted: 1 })
+    expect(h.launch.mock.calls.map(([input]) => input.runId)).toEqual([occurrence.runId, 'fixed-run-two'])
+    expect(h.claims.current().state).toBe('dispatching')
+  })
+
+  it('without a dedicated observation release, an interrupted read only yields claimed leases', async () => {
+    const h = harness(), controller = new AbortController(), error = new Error('interrupted read')
+    h.claims.seed('claimed')
+    for (const state of ['accepted', 'dispatching', 'claimed'] as const) {
+      h.claims.seed(state, { id: state, planId: 'plan-' + state, runId: 'run-' + state })
+    }
+    h.read.mockImplementationOnce(async () => { controller.abort(error); throw error })
+    await expect(h.scheduler.tick({ signal: controller.signal })).rejects.toBe(error)
+    expect(h.claims.current().leaseUntil).toBe(0)
+    expect(h.claims.current('claimed').leaseUntil).toBe(0)
+    for (const state of ['accepted', 'dispatching'] as const) {
+      expect(h.claims.current(state)).toMatchObject({ state, leaseUntil: h.environment.now + 1000 })
+    }
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'write'])('reports the interrupted observation %s and cleanup failure but still yields later leases', async stage => {
+    const h = harness(), failure = new Error('observation ' + stage), cleanupError = new Error('observation cleanup')
+    h.claims.seed('accepted')
+    h.claims.seed('dispatching', { id: 'tail', planId: 'other', runId: 'other-run' })
+    const release = jest.fn(async (_claim: AgentTaskSchedulerClaim) => true).mockRejectedValueOnce(cleanupError)
+    Object.assign(h.claims, { releaseObservation: release })
+    if (stage === 'read') h.read.mockRejectedValueOnce(failure)
+    else h.claims.compareAndSet.mockRejectedValueOnce(failure)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [failure, cleanupError] })
+    expect(release.mock.calls.map(([claim]) => claim.id)).toEqual([occurrence.id, 'tail'])
+    expect(h.claims.compareAndSet).toHaveBeenCalledTimes(stage === 'read' ? 0 : 1)
+    expect(h.launch).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('yields later claims despite a failed release (read also failed: %s)', async readFailed => {
+    const h = harness(), controller = new AbortController()
+    const readError = new Error('interrupted read'), releaseError = new Error('failed lease write')
+    h.claims.seed('claimed')
+    for (const state of ['accepted', 'dispatching', 'claimed'] as const) {
+      h.claims.seed(state, { id: state, planId: 'plan-' + state, runId: 'run-' + state })
+    }
+    h.read.mockImplementationOnce(async () => {
+      controller.abort()
+      if (readFailed) throw readError
+      return null
+    })
+    h.claims.compareAndSet.mockRejectedValueOnce(releaseError)
+    const tick = h.scheduler.tick({ signal: controller.signal })
+    if (readFailed) await expect(tick).rejects.toMatchObject({ name: 'AggregateError', errors: [readError, releaseError] })
+    else await expect(tick).rejects.toBe(releaseError)
+    expect(h.claims.current('claimed').leaseUntil).toBe(0)
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: h.environment.now + 1000 })
+    for (const state of ['accepted', 'dispatching'] as const) {
+      expect(h.claims.current(state)).toMatchObject({ state, leaseUntil: h.environment.now + 1000 })
+    }
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it('leaves a reclaimed lease intact and still releases the remaining unstarted claims', async () => {
+    const h = harness(), controller = new AbortController()
+    h.claims.seed('claimed')
+    for (const id of ['taken', 'tail']) {
+      h.claims.seed('claimed', { id, planId: 'plan-' + id, runId: 'run-' + id })
+    }
+    h.read.mockImplementationOnce(async () => {
+      const taken = h.claims.current('taken')
+      h.claims.seed('claimed', { ...taken, revision: taken.revision + 1, leaseUntil: 3000 })
+      controller.abort()
+      return null
+    })
+    expect(await h.scheduler.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', conflicts: 1 })
+    expect(h.claims.current('taken')).toMatchObject({ state: 'claimed', leaseUntil: 3000, revision: 3 })
+    expect(h.claims.current('tail').leaseUntil).toBe(0)
+    expect(h.launch).not.toHaveBeenCalled()
   })
 
   it('does not undo or replay a dispatch cancelled after launch has been called', async () => {

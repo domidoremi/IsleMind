@@ -32,6 +32,7 @@ export interface ComposerSendRecovery {
 
 interface UseComposerLongDraftEditorInput {
   value: string;
+  readCurrentContent: () => string;
   onValueChange: (value: string) => void;
   markDraftChanged: (text: string) => void;
   lineHeight: number;
@@ -83,6 +84,7 @@ function editKind(
 
 export function useComposerLongDraftEditor({
   value,
+  readCurrentContent,
   onValueChange,
   markDraftChanged,
   lineHeight,
@@ -232,14 +234,16 @@ export function useComposerLongDraftEditor({
   );
 
   const changeText = useCallback(
-    (nextText: string, nextSelection?: ComposerTextSelection) => {
-      const previousText = valueRef.current;
+    (nextText: string, nextSelection?: ComposerTextSelection, append?: { previousNativeText: string; text: string; baseText: string }) => {
+      // Caret and edit kind refer to the native text. Undo starts from the complete draft.
+      const previousText = append?.previousNativeText ?? valueRef.current;
       commitSnapshot(
-        nextText,
+        append?.text ?? nextText,
         nextSelection ?? readWebInputSelection(inputRef.current, nextText) ??
           nextTypingSelection(previousText, nextText, selectionRef.current),
         editKind(previousText, nextText, selectionRef.current),
         false,
+        append?.baseText,
       );
     },
     [commitSnapshot],
@@ -247,7 +251,8 @@ export function useComposerLongDraftEditor({
 
   const applyHistory = useCallback(
     (next: ComposerEditHistory) => {
-      if (next === historyRef.current) return;
+      // External changes reset the history at commit. Do not replay it in the meantime.
+      if (next === historyRef.current || readCurrentContent() !== valueRef.current) return;
       updateHistory(next);
       valueRef.current = next.present.text;
       changeSelection(next.present.selection);
@@ -260,6 +265,7 @@ export function useComposerLongDraftEditor({
       focusAfterTool,
       markDraftChanged,
       onValueChange,
+      readCurrentContent,
       updateHistory,
     ],
   );
@@ -275,6 +281,7 @@ export function useComposerLongDraftEditor({
   }, [changeSelection, updateHistory, updateSize]);
 
   useLayoutEffect(() => {
+    // Clearing then appending identical text in one batch changes the editor ref but not the prop.
     if (valueRef.current === value) return;
     valueRef.current = value;
     const externalSelection = {
@@ -294,7 +301,7 @@ export function useComposerLongDraftEditor({
       newDraftDuringSendRef.current = true;
       updateSize(createComposerSizeState());
     }
-  }, [changeSelection, updateHistory, updateSize, value]);
+  });
 
   useLayoutEffect(() => {
     committedMeasurementFrameRef.current = measurementFrame;
@@ -332,12 +339,12 @@ export function useComposerLongDraftEditor({
       commitSnapshot(text, { start: text.length, end: text.length }, "tool", false, baseText);
     },
     applyMarkdown: (action: ComposerMarkdownAction) => {
-      const edit = applyComposerMarkdownAction(
-        valueRef.current,
-        selectionRef.current,
-        action,
-      );
-      commitSnapshot(edit.text, edit.selection, "tool", true);
+      const text = readCurrentContent();
+      const cursor = text === valueRef.current
+        ? selectionRef.current
+        : { start: text.length, end: text.length };
+      const edit = applyComposerMarkdownAction(text, cursor, action);
+      commitSnapshot(edit.text, edit.selection, "tool", true, text);
     },
     undo: () => applyHistory(undoComposerEdit(historyRef.current)),
     redo: () => applyHistory(redoComposerEdit(historyRef.current)),

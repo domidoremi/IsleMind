@@ -10,8 +10,16 @@ import { confirmConversationAction, saveConversationWorkflowSkillFromMessage } f
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
+import { workflowDefinitionPolicy } from '@/bootstrap/workflowDefinitions'
+import { createWorkflowSkillSuggestion } from '@/bootstrap/workflowSkills'
+import type { ConversationWorkflowSkillSaveReview, SaveConversationWorkflowSkillFromMessageResult } from '@/presentation/features/conversations/conversationWorkflowSkillSaveController'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
-import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'
+import {
+  confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace,
+  copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, prepareAndroidUndoDraft,
+  repairAgentEvidenceDraft, saveWorkflowSkillFromMessage,
+} from './chatMessageBubbleActions'
+import { resolveComposerInitialDraft } from './composerDraftState'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -32,12 +40,24 @@ const message: Message = {
   responseText: '## Summary\n- Final review copy.\n## Action items\n- Owner: Alex; Next: Review the final draft.',
   retrievalTrace: [{ id: 'source', type: 'retrieval', title: 'Sources', content: 'One saved source.', status: 'done', startedAt: 1 }],
 }
+const skillMessage: Message = { ...message, reasoning: [{
+  id: 'suggestion', type: 'system', title: 'Agent workflow skill', status: 'done', startedAt: 2,
+  metadata: { workflowSkillSuggestion: createWorkflowSkillSuggestion({
+    workflow: workflowDefinitionPolicy.create({ id: 'synthetic-save', name: 'Synthetic skill', enabled: false,
+      permissionCeiling: 'read-only', steps: [{ id: 'review', title: 'Review retained text' }], now: 1 }),
+    manifests: [], now: 1,
+  }) },
+}] }
+const saveReviewed = jest.fn<Promise<SaveConversationWorkflowSkillFromMessageResult>, [ConversationWorkflowSkillSaveReview]>()
 
-beforeEach(() => jest.resetAllMocks())
+beforeEach(() => {
+  jest.resetAllMocks()
+  jest.mocked(saveConversationWorkflowSkillFromMessage).mockReturnValue({ confirm: saveReviewed })
+})
 
 it('does not open skill-save confirmation from an expired lifetime', () => {
   const controller = new AbortController(), refreshSkills = jest.fn()
-  const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+  const input = { conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t, signal: controller.signal }
   dialog.confirm.mockResolvedValueOnce(false)
   controller.abort()
   saveWorkflowSkillFromMessage(input)
@@ -52,8 +72,8 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
   const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
   let accept!: (confirmed: boolean) => void, reject!: (error: Error) => void
   dialog.confirm.mockReturnValueOnce(new Promise<boolean>((resolve, fail) => { accept = resolve; reject = fail }))
-  jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: true, status: 'saved', skillName: 'Synthetic skill' })
-  const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+  saveReviewed.mockResolvedValueOnce({ ok: true, status: 'saved', skillName: 'Synthetic skill' })
+  const input = { conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t, signal: controller.signal }
   saveWorkflowSkillFromMessage(input)
   if (change === 'restore') await withConversationStoreRestore(async () => undefined)
   else controller.abort()
@@ -75,12 +95,12 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
     const pending = new Promise<void>((resolve, fail) => { finish = resolve; reject = fail })
     const result = { ok: true as const, status: 'saved' as const, skillName: 'Synthetic skill' }
     dialog.confirm.mockResolvedValueOnce(true)
-    if (phase === 'saving') jest.mocked(saveConversationWorkflowSkillFromMessage).mockImplementationOnce(async () => { await pending; return result })
+    if (phase === 'saving') saveReviewed.mockImplementationOnce(async () => { await pending; return result })
     else {
-      jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce(result)
+      saveReviewed.mockResolvedValueOnce(result)
       refreshSkills.mockReturnValueOnce(pending)
     }
-    const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+    const input = { conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t, signal: controller.signal }
     saveWorkflowSkillFromMessage(input)
     await waitFor(() => expect(phase === 'saving' ? saveConversationWorkflowSkillFromMessage : refreshSkills).toHaveBeenCalledTimes(1))
     if (change === 'restore') await withConversationStoreRestore(async () => undefined)
@@ -99,8 +119,8 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
 it.each(['saved', 'already_saved'] as const)('keeps the %s result when refreshing the skill list fails', async status => {
   const refreshSkills = jest.fn(async () => { throw new Error('Synthetic refresh failure') })
   dialog.confirm.mockResolvedValueOnce(true)
-  jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: true, status, skillName: 'Synthetic skill' })
-  await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills, t }))
+  saveReviewed.mockResolvedValueOnce({ ok: true, status, skillName: 'Synthetic skill' })
+  await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t }))
   expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(1)
   expect(refreshSkills).toHaveBeenCalledTimes(1)
   expect(dialog.toast).toHaveBeenCalledTimes(1)
@@ -115,12 +135,12 @@ it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure'] as const
   'keeps the current skill-save outcome visible: %s', async outcome => {
     const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
     dialog.confirm.mockResolvedValueOnce(outcome !== 'cancel')
-    if (outcome === 'save failure') jest.mocked(saveConversationWorkflowSkillFromMessage).mockRejectedValueOnce(new Error('Synthetic save failure'))
-    else if (outcome === 'blocked') jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: false, status: 'blocked', reason: 'Synthetic blocked reason' })
-    else jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({
+    if (outcome === 'save failure') saveReviewed.mockRejectedValueOnce(new Error('Synthetic save failure'))
+    else if (outcome === 'blocked') saveReviewed.mockResolvedValueOnce({ ok: false, status: 'blocked', reason: 'Synthetic blocked reason' })
+    else saveReviewed.mockResolvedValueOnce({
       ok: true, status: outcome === 'already_saved' ? 'already_saved' : 'saved', skillName: 'Synthetic skill',
     })
-    await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }))
+    await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t, signal: controller.signal }))
     expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
     expect(refreshSkills).toHaveBeenCalledTimes(outcome === 'saved' || outcome === 'already_saved' ? 1 : 0)
     expect(dialog.toast).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
@@ -134,6 +154,63 @@ it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure'] as const
     }
   },
 )
+
+it.each([
+  { ...skillMessage, role: 'user' as const },
+  { ...skillMessage, status: 'streaming' as const },
+  { ...skillMessage, status: 'cancelled' as const },
+  message,
+])('does not ask to save an unavailable skill suggestion ($role, $status)', unavailable => {
+  const refreshSkills = jest.fn()
+  saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message: unavailable, refreshSkills, t })
+  expect(dialog.confirm).not.toHaveBeenCalled()
+  expect(saveReviewed).not.toHaveBeenCalled()
+  expect(refreshSkills).not.toHaveBeenCalled()
+  expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.saveAgentWorkflowUnavailable', tone: 'amber' })
+})
+
+it('keeps one skill review open and allows a fresh review after cancellation', async () => {
+  const pending = Promise.withResolvers<boolean>()
+  const refreshSkills = jest.fn(async () => {})
+  const input = { conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t }
+  dialog.confirm.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+  saveReviewed.mockResolvedValueOnce({ ok: true, status: 'saved', skillName: 'Synthetic skill' })
+  saveWorkflowSkillFromMessage(input)
+  saveWorkflowSkillFromMessage(input)
+  expect(dialog.confirm).toHaveBeenCalledTimes(1)
+  expect(saveReviewed).not.toHaveBeenCalled()
+  const options = dialog.confirm.mock.calls[0][0]
+  expect(options).not.toHaveProperty('reviewed')
+  expect(JSON.stringify(options)).not.toContain('systemPrompt')
+  await act(async () => pending.resolve(false))
+  await act(async () => saveWorkflowSkillFromMessage(input))
+  expect(dialog.confirm).toHaveBeenCalledTimes(2)
+  expect(saveReviewed).toHaveBeenCalledTimes(1)
+  expect(saveReviewed).toHaveBeenCalledWith(expect.objectContaining({
+    messageId: skillMessage.id, timestamp: skillMessage.timestamp, suggestion: expect.any(String),
+  }))
+  expect(refreshSkills).toHaveBeenCalledTimes(1)
+})
+
+it('does not repeat an accepted skill save while its outcome is pending after leaving and returning', async () => {
+  const pending = Promise.withResolvers<SaveConversationWorkflowSkillFromMessageResult>()
+  const previous = new AbortController(), current = new AbortController()
+  const refreshSkills = jest.fn(async () => {})
+  const input = { conversationId: 'qa', dialog, message: skillMessage, refreshSkills, t }
+  dialog.confirm.mockResolvedValue(true)
+  saveReviewed.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ ok: true, status: 'already_saved', skillName: 'Synthetic skill' })
+  await act(async () => saveWorkflowSkillFromMessage({ ...input, signal: previous.signal }))
+  expect(saveReviewed).toHaveBeenCalledTimes(1)
+  previous.abort()
+  saveWorkflowSkillFromMessage({ ...input, signal: current.signal })
+  expect(dialog.confirm).toHaveBeenCalledTimes(1)
+  await act(async () => pending.resolve({ ok: true, status: 'saved', skillName: 'Synthetic skill' }))
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(refreshSkills).not.toHaveBeenCalled()
+  await act(async () => saveWorkflowSkillFromMessage({ ...input, signal: current.signal }))
+  expect(saveReviewed).toHaveBeenCalledTimes(2)
+  expect(dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'messageBubble.saveAgentWorkflowAlreadySaved' }))
+})
 
 it('does not open single-message deletion from an expired lifetime', () => {
   const controller = new AbortController(), removeMessage = jest.fn()
@@ -280,6 +357,27 @@ const legacyArtifactTrace: NonNullable<Message['toolCalls']>[number] = {
   },
 }
 
+it.each([
+  ['continueWorkArtifact', continueChatMessageWorkArtifact],
+  ['continueAgentWorkflow', continueChatAgentWorkflow],
+  ['prepareAndroidUndo', prepareAndroidUndoDraft],
+  ['repairAgentEvidence', repairAgentEvidenceDraft],
+] as const)('keeps %s separate from current text or files and defers its insertion receipt', (action, prepare) => {
+  const onApplyStarter = jest.fn()
+  prepare({ dialog, message: { ...message, responseText: visibleArtifact + '\n' + visibleEvidence }, onApplyStarter, t })
+  expect(onApplyStarter).toHaveBeenCalledTimes(1)
+  const [initialDraft, initialAttachments, restoreInitialDraftIfEmpty = false, insertedTitle] = onApplyStarter.mock.calls[0]
+  const restore = (currentContent: string, currentAttachmentCount: number) => resolveComposerInitialDraft({
+    initialDraft, initialAttachments, restoreInitialDraftIfEmpty, currentContent, currentAttachmentCount,
+  })
+  expect(restore('Unsent paragraph  ', 0).kind).toBe('preserve-current')
+  expect(restore('', 1).kind).toBe('preserve-current')
+  expect(restore('   ', 0)).toMatchObject({ kind: 'apply', content: initialDraft, attachments: [] })
+  expect(insertedTitle).toBe('messageBubble.' + action + 'Inserted')
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(confirmConversationAction).not.toHaveBeenCalled()
+})
+
 describe.each([
   ['work artifact', continueChatMessageWorkArtifact],
   ['workflow', continueChatAgentWorkflow],
@@ -293,7 +391,7 @@ describe.each([
     continueWork({ dialog, message: assistantReply, onApplyStarter, t })
 
     expect(onApplyStarter).toHaveBeenCalledTimes(1)
-    expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+    expect(onApplyStarter.mock.calls[0][0]).toContain('Review the final draft')
     expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
   })
 
@@ -304,7 +402,7 @@ describe.each([
     continueWork({ dialog, message: assistantReply, onApplyStarter, t })
 
     expect(onApplyStarter).toHaveBeenCalledTimes(1)
-    expect(onApplyStarter).toHaveBeenCalledWith('messageBubble.continueWorkArtifactPrompt')
+    expect(onApplyStarter.mock.calls[0][0]).toBe('messageBubble.continueWorkArtifactPrompt')
   })
 })
 
@@ -326,7 +424,7 @@ it('keeps the recorded recovery step for a failed workflow', () => {
 
   continueChatAgentWorkflow({ dialog, message: assistantReply, onApplyStarter, t })
 
-  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Retry verifying the review notes.'))
+  expect(onApplyStarter.mock.calls[0][0]).toContain('Retry verifying the review notes.')
   expect(onApplyStarter.mock.calls[0]?.[0]).toContain('Step: 2/3')
 })
 
@@ -344,7 +442,7 @@ it('copies and continues a complete artifact with only its displayed next step',
   expect(handoff).toContain('Review the final draft.')
   expect(handoff).toContain('The review notes are saved.')
   expect(handoff).not.toContain('INTERNAL ARTIFACT FIXTURE')
-  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+  expect(onApplyStarter.mock.calls[0][0]).toContain('Review the final draft')
   expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
 })
 

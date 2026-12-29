@@ -32,6 +32,7 @@ import { PortableImportRecoveryPendingError, type PortableBackupCategory, type P
 import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   parseUsagePortableSnapshot,
+  sameUsagePortableSnapshot,
   USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   UsageRecordRepositoryDataError,
   UsageSnapshotConflictError,
@@ -68,6 +69,7 @@ import { documentLibrary } from './documentLibrary'
 import { createSqliteAssistantRunPersistence, parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
 import { agentDefinitionRepository } from './agentDefinitionRepository'
 import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
+import { readSqliteAgentTaskRevisionPins } from '@/modules/tasks'
 import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { listActiveStreamConversationIds } from '@/services/chatStreamLifecycle'
 import {
@@ -125,7 +127,7 @@ export interface PortableApplicationImportPlan {
   readonly preserveSecureState: boolean
   readonly conversations: readonly Conversation[]
   readonly conversationMergeBase?: readonly Conversation[]
-  readonly settings: Settings | null
+  readonly settings: Settings | null | undefined
   readonly languagePreferenceSource?: LanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly providerMergeBase?: readonly AIProvider[] | null
@@ -137,6 +139,7 @@ export interface PortableApplicationImportPlan {
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
+  readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
@@ -809,10 +812,12 @@ function createApplicationRecordParticipant(
     id,
     async prepare(plan, envelope, signal) {
       throwIfCancelled(signal)
+      // Agent definitions share this category, but can be restored without a preferences snapshot.
+      const restorePreferences = isPortableCategorySelected(plan, 'settings') && plan.settings !== undefined
       const requestedTargets = new Map<string, { selected: boolean; value: string | null; mergeBase?: string }>([
         [APPLICATION_RECORD_KEYS.settings, {
-          selected: isPortableCategorySelected(plan, 'settings'),
-          value: JSON.stringify(plan.settings),
+          selected: restorePreferences,
+          value: JSON.stringify(plan.settings ?? null),
         }],
         [APPLICATION_RECORD_KEYS.providers, {
           selected: isPortableCategorySelected(plan, 'providers') || isPortableCategorySelected(plan, 'models'),
@@ -830,7 +835,7 @@ function createApplicationRecordParticipant(
           mergeBase: JSON.stringify(plan.mcpServerMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.languageSource, {
-          selected: isPortableCategorySelected(plan, 'settings'),
+          selected: restorePreferences && (plan.selection.mode === 'full' || plan.languagePreferenceSource !== undefined),
           value: plan.languagePreferenceSource ?? null,
         }],
       ])
@@ -984,6 +989,9 @@ function createUsageParticipant(
         }
         throw error
       }
+      if (plan.reviewedUsage && !sameUsagePortableSnapshot(source, plan.reviewedUsage)) {
+        throw new PortableImportPreviewChangedError('Usage changed while preparing the import.')
+      }
       const requested = parseUsagePortableSnapshot(plan.usage)
       // New journals keep the exact marker precondition even for a V1 backup.
       const target = requested.schema === LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA && source.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA
@@ -1076,9 +1084,11 @@ function createAgentDefinitionParticipant(store: PortableImportRecoveryStore): P
       if (isPortableCategorySelected(plan, 'settings') && plan.agentDefinitions !== undefined) {
         const source = await agentDefinitionRepository.loadSnapshot()
         const sourceById = new Map(source.map((definition) => [definition.id, definition]))
-        const imported = parseAgentDefinitions(plan.agentDefinitions).map((definition) => ({ ...definition,
-          // Replacing configuration invalidates editors opened before import.
-          revision: (sourceById.get(definition.id)?.revision ?? 0) + 1,
+        const incoming = parseAgentDefinitions(plan.agentDefinitions)
+        const pins = incoming.length ? await readSqliteAgentTaskRevisionPins(recoveryDatabase, signal) : undefined
+        const imported = incoming.map((definition) => ({ ...definition,
+          // Invalidate existing editors and avoid reusing a deleted Agent's scheduled revision.
+          revision: Math.max(sourceById.get(definition.id)?.revision ?? 0, pins?.get(definition.id) ?? 0) + 1,
           modelBinding: { ...definition.modelBinding, capabilityRevision: 'unverified' },
         }))
         const merged = new Map((plan.selection.mode === 'selective' ? source : []).map((definition) => [definition.id, definition]))

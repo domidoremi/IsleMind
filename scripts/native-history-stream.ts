@@ -9,7 +9,7 @@ export const HistoryHomeActive = createContext(false)
 type Visibility = { displayedMessages: number; visibleIndex: number }
 type Attempt = StreamSurface & {
   messageId: string
-  count: number
+  verifiedRows: readonly Message[]
   render(text: string): void
   inspect?: () => Visibility
 }
@@ -40,7 +40,10 @@ export function useHistoryStreamList(conversationId: string, base: Message[], li
   const messages = useMemo(() => {
     const tail = base.at(-1)
     if (!attempt || !active || !tail || tail.id !== attempt.messageId || tail.role !== 'assistant'
-      || tail.status !== 'done' || base.length !== attempt.count) return base
+      || tail.status !== 'done' || base.length !== attempt.verifiedRows.length) return base
+    // This fixture has no answer branches: projectConversationDisplay makes a
+    // shallow copy. Check every row once here, not on each timed text layout.
+    if (attempt.verifiedRows.some((row, index) => row !== base[index])) return base
     const projected = base.slice()
     projected[base.length - 1] = { ...tail, status: 'streaming', content: '', responseText: '' }
     return projected
@@ -65,21 +68,31 @@ export function useHistoryStreamList(conversationId: string, base: Message[], li
   return { messages, tailKey: attempt?.commandId, onCommitLayoutEffect: attempt && onCommitLayoutEffect }
 }
 
-export function mountHistoryStream(surface: StreamSurface, history: { conversationId: string; activeMessages: number }, messageId: string) {
+export function mountHistoryStream(surface: StreamSurface, history: { conversationId: string; activeMessages: number },
+  messageId: string, verifiedRows: readonly Message[]) {
   const [target] = targets
-  if (targets.size !== 1 || !target || target.current || target.conversationId !== history.conversationId) {
+  if (targets.size !== 1 || !target || target.current || target.conversationId !== history.conversationId
+    || verifiedRows.length !== history.activeMessages) {
     throw new Error('Stream requires the active Home history list')
   }
   const key = history.conversationId + ':' + messageId
+  // A provider can reserve the row before replacing its text. Matching text
+  // alone is not permission to write another batch or remove the overlay.
+  function hasLiveOwner(state: ReturnType<typeof useChatStreamingStore.getState>) {
+    return state.activeStreams.has(key) || state.streamingTraces.has(key) || state.persistTimers.has(key)
+  }
   const state = useChatStreamingStore.getState()
-  if (state.activeStreams.has(key) || state.streamingText.has(key) || state.streamingTraces.has(key) || state.persistTimers.has(key)) {
+  if (hasLiveOwner(state) || state.streamingText.has(key)) {
     throw new Error('History tail already has live streaming state')
   }
   // Never use the provider append/flush APIs here: those also persist checkpoints.
   let current = ''
-  const attempt: Attempt = { ...surface, messageId, count: history.activeMessages,
+  function ownsOverlay(state = useChatStreamingStore.getState()) {
+    return !hasLiveOwner(state) && state.streamingText.get(key) === current
+  }
+  const attempt: Attempt = { ...surface, messageId, verifiedRows,
     render(text) {
-      if (target.current !== attempt || useChatStreamingStore.getState().streamingText.get(key) !== current) {
+      if (target.current !== attempt || !ownsOverlay()) {
         throw new Error('Stream lost its history tail')
       }
       current = text
@@ -91,7 +104,7 @@ export function mountHistoryStream(surface: StreamSurface, history: { conversati
     target.current = undefined
     target.show(undefined)
     useChatStreamingStore.setState(s => {
-      if (s.streamingText.get(key) !== current) return s
+      if (!ownsOverlay(s)) return s
       const streamingText = new Map(s.streamingText)
       streamingText.delete(key)
       return { streamingText }
@@ -103,8 +116,9 @@ export function mountHistoryStream(surface: StreamSurface, history: { conversati
     target.show(attempt)
   } catch (error) { dispose(); throw error }
   return { dispose, inspect() {
-    if (!targets.has(target) || target.current !== attempt || !attempt.inspect
-      || useChatStreamingStore.getState().streamingText.get(key) !== current) throw new Error('Stream lost its history list')
+    if (!targets.has(target) || target.current !== attempt || !attempt.inspect || !ownsOverlay()) {
+      throw new Error('Stream lost its history list')
+    }
     return attempt.inspect()
   } }
 }

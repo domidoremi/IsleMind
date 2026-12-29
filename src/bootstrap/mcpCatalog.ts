@@ -29,6 +29,7 @@ import {
   type ExternalToolDescriptor,
   type McpCatalogMutationOptions,
   type McpCatalogOperationOptions,
+  type McpCatalogUpsertOptions,
   isAllowedMcpServerUrl,
   normalizeMcpServerUrl,
 } from '@/modules/integrations'
@@ -140,7 +141,7 @@ export const saveMcpServers = (servers: McpServerConfig[], options?: McpCatalogO
   mcpCatalog.saveServers(servers, options)
 export const clearMcpServerRecords = (): Promise<void> =>
   mcpCatalog.clearServers(() => deleteApplicationDataRecord('MCP_SERVERS'))
-export const upsertMcpServer = (server: McpServerConfig, options?: McpCatalogMutationOptions) =>
+export const upsertMcpServer = (server: McpServerConfig, options?: McpCatalogUpsertOptions) =>
   mcpCatalog.upsertServer(server, options)
 export const removeMcpServer = (serverId: string, options?: McpCatalogMutationOptions) =>
   mcpCatalog.removeServer(serverId, options)

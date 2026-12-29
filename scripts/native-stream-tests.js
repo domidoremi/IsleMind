@@ -97,6 +97,10 @@ function host(mode = 'bench') {
     async mount() { screen.ready(text => texts.push(text)); await flush() },
     change(value) { appState.currentState = value; listener(value) },
     layout(text) { context.__stage9StreamTextLayout(layout(text)) },
+    frame() {
+      // Advance both producer and bubble once. Their newly queued work belongs to the next frame.
+      for (const [id, timer] of [...timers]) if (timer.ms === 16 && timers.delete(id)) timer.work()
+    },
     drain() { for (let i = 1; i < 25; i++) tick(16) },
     clean() {
       assert.equal(screen, undefined)
@@ -122,6 +126,7 @@ function host(mode = 'bench') {
 
 const homeScript = compile('../src/components/main/HomeScreenContent.tsx', instrumentQualificationHistoryHome)
 const listScript = compile('../src/components/chat/ChatActiveMessageVirtualList.tsx', instrumentQualificationHistoryStreamList)
+const speechScript = compile('../src/components/chat/useChatMessageSpeech.ts')
 const streamScript = compile('native-history-stream.ts'), historyScript = compile('native-history-fixture.ts')
 const usageScript = compile('native-usage-fixture.ts')
 const React = require('react')
@@ -144,7 +149,7 @@ test('history instrumentation rejects changed anchors or a second application', 
 
 // Run the staged Home/list, React hooks, command and 25 real buffer batches.
 // Only the native viewport, presentation events and storage are supplied here.
-async function historyHost(t) {
+async function historyHost(t, { lateBodies = false } = {}) {
   const h = host('app'), stream = {}, usageFixture = {}, historyFixture = {}
   const historyContext = vm.createContext({ exports: historyFixture, require(name) {
     assert.equal(name, '../src/modules/conversations')
@@ -178,6 +183,7 @@ async function historyHost(t) {
     '@/store/chatStore': { useChatStore: select => select(chat) },
     '@/store/settingsStore': { useSettingsStore: select => select({ settings: {} }) },
     '@/hooks/useAppScrollIndicatorStyle': { useAppScrollIndicatorStyle: () => 'default' },
+    './useChatMessageSpeech': {},
     './ChatActiveMessageItem': { ChatActiveMessageItem: 'Item' },
     './ChatReplyFallbackNotice': { ChatReplyFallbackNotice: 'Fallback' },
     './ChatActiveMessageEmptyState': { ChatActiveMessageEmptyState: 'Empty' },
@@ -186,7 +192,7 @@ async function historyHost(t) {
     '@/components/chat/ChatWorkspace': { ChatWorkspace: props => React.createElement(list.ChatActiveMessageVirtualList,
       { ...props, display, listRef, messageListLayout: {}, feedState: { messageListAccessibility: {}, rewindingMessageIds: new Set() } }) },
   }
-  for (const [script, exports] of [[streamScript, stream], [listScript, list], [homeScript, home]]) {
+  for (const [script, exports] of [[streamScript, stream], [speechScript, mocks['./useChatMessageSpeech']], [listScript, list], [homeScript, home]]) {
     script.runInNewContext({ exports, require: name => mocks[name] ?? {} })
   }
   Object.assign(h.imports, {
@@ -200,9 +206,12 @@ async function historyHost(t) {
   const writes = []
   h.imports['expo-file-system'].File.prototype.write = value => writes.push(JSON.parse(value))
   h.native.presented = () => ({ clock, pid: 42, startupInterrupted: false, uptimeMs: 95, activityElapsedMs: 15, processElapsedMs: 45 })
-  h.context.__stage9BootstrapReady({ initialErrors: 0 }, chat)
-  const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+  const stage9Bootstrap = { initialErrors: 0 }
+  if (lateBodies) chat.conversations = [{ ...conversation, messages: conversation.messages.map(m => ({ ...m, content: '' })) }]
+  h.context.__stage9BootstrapReady(stage9Bootstrap, chat)
+  const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true, stage9Bootstrap })
   await flush()
+  if (lateBodies) chat.conversations = [conversation]
   const root = createRoot()
   const render = active => root.render(React.createElement(home.HomeScreenContent, { active }))
   t.after(async () => { await act(async () => root.unmount()) })
@@ -237,12 +246,14 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
   const summary = await collectStreamHistoryBatch({ status: h.status, startup: h.startup, pid: 42,
     history: { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }, usage: h.usage,
     record: event => events.push(event),
-    shell: name => name === 'pidof com.islemind.stage9' ? '42' : 'mResumedActivity: com.islemind.stage9/.MainActivity',
+    shell: name => name === 'pidof com.islemind.stage9' ? '42' : 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}',
     async command(name, args) {
       if (name !== 'stream-history-observe') return JSON.parse(JSON.stringify(await h.context.command(name, args)))
       await h.begin(undefined, args)
+      h.context.performance.memory = { usedJSHeapSize: 1024, totalJSHeapSize: 4096 }
       await h.commit()
       await h.play()
+      h.context.performance.memory.usedJSHeapSize += h.starts.length
       const receipt = await h.finish()
       h.restored()
       return receipt
@@ -250,9 +261,23 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
   })
   assert.equal(summary.latency.count, 30)
   assert.equal(summary.visibleIndex, 999)
+  assert.equal(summary.hermesHeapEndpoints.validPairs, 30)
+  assert.deepEqual(summary.hermesHeapEndpoints.maxDelta, { sampleId: events.at(-3).receipt.sampleId,
+    beforeUsedBytes: 1024, afterUsedBytes: 1054, deltaBytes: 30 })
   assert.equal(summary.nativeQualified, false)
   assert.equal(h.reads.length, 62)
   assert.equal(events.length, 35)
+})
+
+test('a complete history loaded after presentation cannot stand in for empty startup message bodies', async t => {
+  const h = await historyHost(t, { lateBodies: true })
+  assert.equal(h.startup.value.startupPhase, 'root-navigation-presented')
+  const input = { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }
+  await assert.rejects(h.context.command('history-fixture-inspect', input), /lost its active history/)
+  await h.begin(/lost its active history/)
+  await h.result
+  assert.equal(h.starts.length, 0)
+  h.restored()
 })
 
 test('the app streams into one visible row without rewriting history or rerendering the list per batch', async t => {
@@ -280,13 +305,122 @@ test('the app streams into one visible row without rewriting history or rerender
   assert.equal(reply.scope, 'isolated-streaming-history-tail')
   assert.equal(reply.nativeQualified, false)
   assert.equal(reply.visibleIndex, 999)
+  assert.equal(reply.firstIntermediateVisibleIndex, 999)
   assert.equal(reply.displayedMessages, 1000)
   assert.equal(reply.startupReference.uptimeMs, 95)
   assert.deepEqual(reply.usage, h.usage)
   assert.deepEqual(reply.androidObservation.workload, { streamEvents: 1000, usageRecords: 1000, historyMessages: 1000 })
+  assert.doesNotMatch(JSON.stringify(reply), /Offline sample/)
   assert.equal(JSON.stringify(h.conversation), original)
   h.restored()
 })
+
+test('the history receipt waits for the throttled bubble and staged Text to catch up after the last batch', async t => {
+  const h = await historyHost(t), layouts = []
+  const mocks = {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': { View: 'View' },
+    'react-i18next': { useTranslation: () => ({}) },
+    '@/hooks/useAppTheme': { useAppTheme: () => ({ colors: { ui: { message: {}, code: {}, semantic: { chrome: {} } } } }) },
+    './theme-surfaces/ChatThemeSurfaces': { MessageContentThemeSurface: 'Surface' },
+    '@/components/ui/isle/ThemeExpressionSurface': { ThemeExpressionSurface: 'Theme' },
+    '@/components/ui/AppText': { Text({ children, onTextLayout }) {
+      React.useLayoutEffect(() => {
+        layouts.push(children)
+        onTextLayout(layout(children))
+      }, [children, onTextLayout])
+      return null
+    } },
+  }
+  const imports = name => mocks[name] ?? {}
+  const bubble = vm.createContext({ exports: {}, require: imports,
+    setTimeout: h.context.setTimeout, clearTimeout: h.context.clearTimeout })
+  compile('../src/components/chat/MessageBubble.tsx').runInContext(bubble)
+  const content = {}
+  await h.begin()
+  compile('../src/components/chat/MessageContent.tsx', instrumentQualificationStreamText).runInNewContext({
+    exports: content, require: imports, __stage9StreamTextLayout: h.context.__stage9StreamTextLayout,
+  })
+  // Use the projected row's live store key. Only report text committed by React,
+  // never the producer's (potentially much longer) latest buffer directly.
+  function Tail({ conversationId, message }) {
+    const text = React.useSyncExternalStore(h.store.subscribe,
+      () => h.store.getState().streamingText.get(conversationId + ':' + message.id) ?? '')
+    const frame = bubble.useThrottledStreamingText(text, message.status === 'streaming')
+    return frame ? React.createElement(content.MessageContent, { content: frame, isStreaming: true }) : null
+  }
+  const root = createRoot(), list = h.commits.at(-1)
+  t.after(async () => { await act(async () => root.unmount()) })
+  const row = list.renderItem({ item: list.data.at(-1), index: list.data.length - 1 }).props.children
+  await act(async () => root.render(React.createElement(Tail, row.props)))
+  await act(async () => h.commit())
+  for (let i = 1; i < 25; i++) await act(async () => h.frame())
+  assert.equal(h.texts.at(-1).length, 1000)
+  assert.ok(layouts.length > 0 && layouts.at(-1).length < 1000)
+  assert.equal(h.frames.length, 0)
+  for (let i = 0; i < 10 && !h.frames.length; i++) await act(async () => h.frame())
+  assert.equal(layouts.at(-1), h.texts.at(-1))
+  assert.equal(h.frames.length, 1)
+  const reply = await h.finish()
+  assert.ok(reply.firstIntermediateLayoutBatch < reply.batches)
+  assert.equal(reply.renderedCodeUnits, 1000)
+  assert.equal(reply.nativeQualified, false)
+  h.restored()
+})
+
+test('a matching history count and tail cannot qualify stale or reordered list rows', async t => {
+  const h = await historyHost(t)
+  await h.begin()
+  await h.commit()
+  await h.play()
+  await h.finish()
+  h.restored()
+
+  const rows = h.conversation.messages
+  const stale = rows.slice(), reordered = rows.slice()
+  stale[990] = { ...stale[990], content: '' }
+  reordered[0] = rows[2]
+  reordered[2] = rows[0]
+  for (const messages of [stale, reordered]) {
+    h.display.messages = messages
+    await h.begin(/visible streaming tail/)
+    await act(async () => {
+      await h.commit()
+      assert.equal(h.starts.length, 1)
+      await h.result
+    })
+    h.restored()
+  }
+
+  h.display.messages = rows.slice()
+  await h.begin()
+  await h.commit()
+  await h.play()
+  assert.equal((await h.finish()).displayedMessages, 1000)
+  h.restored()
+})
+
+for (const phase of ['first', 'later', 'final']) {
+  test('reject an offscreen ' + phase + ' growing layout even when the tail returns before presentation', async t => {
+    const h = await historyHost(t)
+    await h.begin(/visible streaming tail/)
+    await h.commit()
+    await act(async () => {
+      if (phase !== 'first') h.layout(h.texts.at(-1).slice(0, 20))
+      if (phase === 'final') h.drain()
+      // The cached row can lay out without a FlashList commit while scrolled away.
+      h.range.endIndex--
+      h.layout(h.texts.at(-1))
+      h.range.endIndex++
+      if (phase !== 'final') { h.drain(); h.layout(h.texts.at(-1)) }
+      await flush()
+      const frame = h.frames.shift()
+      frame?.()
+      await h.result
+      assert.equal(frame, undefined)
+    })
+    h.restored()
+  })
+}
 
 for (const fault of ['hidden', 'unmount', 'background', 'timeout', 'offscreen', 'history', 'usage']) {
   test('discard the history attempt and remove only its overlay: ' + fault, async t => {
@@ -349,6 +483,71 @@ test('a hidden Home, stale Usage or occupied tail cannot start native sampling',
   h.restored()
 })
 
+test('a stream taking over the same tail between batches stops synthetic writes immediately', async t => {
+  const h = await historyHost(t)
+  await h.begin(/Stream lost its history tail/)
+  await h.commit()
+  const first = h.texts.at(-1)
+  assert.equal(first.length, 40)
+  // setStreaming reserves the key before the next owner produces any text.
+  h.store.setState({ activeStreams: new Map([[h.key, true]]) })
+  await act(async () => {
+    h.tick(16)
+    assert.equal(h.store.getState().streamingText.get(h.key), first)
+    await h.result
+  })
+  h.clean()
+  assert.equal(h.store.getState().activeStreams.get(h.key), true)
+  assert.equal(h.store.getState().streamingText.get(h.key), first)
+  assert.equal(h.commits.at(-1).data, h.display.messages)
+})
+
+for (const phase of ['presentation', 'final inspection']) {
+  test('reject a tail takeover during ' + phase + ' without removing matching replacement text', async t => {
+    const h = await historyHost(t)
+    await h.begin(/Stream lost its history list/)
+    await h.commit()
+    await h.play()
+    const text = h.texts.at(-1)
+    const takeOver = () => h.store.setState(state => ({
+      activeStreams: new Map([[h.key, true]]), streamingText: new Map(state.streamingText).set(h.key, text),
+    }))
+    if (phase === 'presentation') takeOver()
+    else h.repository.load = async () => { takeOver(); return h.snapshot }
+    await h.finish()
+    h.clean()
+    assert.equal(h.store.getState().streamingText.get(h.key), text)
+    assert.equal(h.store.getState().streamingText.get('other'), 'preserve')
+    assert.equal(h.store.getState().activeStreams.get(h.key), true)
+    assert.equal(h.commits.at(-1).data, h.display.messages)
+  })
+}
+
+test('wrong history text during the final fixture read invalidates the presented sample', async t => {
+  const h = await historyHost(t)
+  await h.begin(/Unexpected streaming text layout/)
+  await h.commit()
+  await h.play()
+  h.repository.load = () => { h.layout('wrong'); return h.snapshot }
+  await h.finish()
+  h.restored()
+})
+
+for (const phase of ['presentation', 'final inspection']) {
+  test('reject a shortened final history layout during ' + phase, async t => {
+    const h = await historyHost(t)
+    await h.begin(/Unexpected streaming text layout/)
+    await h.commit()
+    await h.play()
+    const full = h.texts.at(-1)
+    assert.equal(full.length, 1000)
+    if (phase === 'presentation') h.layout(full.slice(0, 40))
+    else h.repository.load = () => { h.layout(full.slice(0, -1)); return h.snapshot }
+    await h.finish()
+    h.restored()
+  })
+}
+
 test('background during a pending preflight aborts the read and never mounts an overlay', async t => {
   const h = await historyHost(t)
   let signal, reply
@@ -380,6 +579,7 @@ test('a drained 1000-event buffer is not a presentation until the full text layo
   h.layout(h.texts.at(-1))
   await flush()
   assert.equal(h.stops.length, 0)
+  h.layout(h.texts.at(-1)) // A repeated final layout while awaiting presentation is valid.
   h.frames.shift()()
   const reply = await result
   assert.equal(reply.intermediateLayouts, 2)
@@ -387,6 +587,20 @@ test('a drained 1000-event buffer is not a presentation until the full text layo
   assert.equal(reply.androidObservation.workload.streamEvents, 1000)
   assert.deepEqual(Object.keys(reply.androidObservation.workload), ['streamEvents'])
   assert.equal(reply.nativeQualified, false)
+  h.clean()
+})
+
+test('wrong text after the full layout invalidates a pending native presentation', async () => {
+  const h = host(), rejected = assert.rejects(h.start(), /Unexpected streaming text layout/)
+  await h.mount()
+  h.layout(h.texts[0])
+  h.drain()
+  h.layout(h.texts.at(-1))
+  await flush()
+  assert.equal(h.frames.length, 1)
+  h.layout('wrong')
+  h.frames.shift()()
+  await rejected
   h.clean()
 })
 
@@ -472,6 +686,8 @@ test('30 serial host samples retain raw receipts and summarize the single-bubble
   assert.equal(result.nativeQualified, false)
   assert.equal(result.latency.count, 30)
   assert.equal(result.latency.p95Ms, 600)
+  assert.equal(result.hermesHeapEndpoints.missingPairs, 30)
+  assert.equal(result.hermesHeapEndpoints.maxDelta, null)
   assert.equal(result.maxObservedMemoryBytes, 2048)
   assert.equal(result.maxUnobservedGapMs, 500)
 })

@@ -1,5 +1,14 @@
 import type { DocumentSummary } from '@/modules/documents'
-import { buildDocumentCatalogRows, createDocumentSummarySelector } from './documentLibraryPresentation'
+import { buildDocumentCatalogRows, createDocumentSummarySelector, documentMarkdownFilename } from './documentLibraryPresentation'
+
+it.each([
+  [' 旅行/計画: café.MD ', '旅行-計画-café.md'],
+  ['  ', 'document.md'], ['.../\\...', 'document.md'], ['.md', 'document.md'],
+  ['NUL.txt', '_NUL.txt.md'], ['com1.md', '_com1.md'],
+  ['a'.repeat(79) + '𠀀尾', 'a'.repeat(79) + '.md'],
+])('suggests a portable Markdown filename for %p', (title, filename) => {
+  expect(documentMarkdownFilename(title)).toBe(filename)
+})
 
 const documents: DocumentSummary[] = [
   { id: 'b', title: 'Beta', updatedAt: 10, createdAt: 1 },

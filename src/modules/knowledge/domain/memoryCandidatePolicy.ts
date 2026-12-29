@@ -1,3 +1,5 @@
+export const MEMORY_CANDIDATE_BATCH_SIZE = 5
+
 export type MemoryCandidateRejectionReason =
   | 'empty'
   | 'length'
@@ -32,6 +34,13 @@ export function extractDeterministicMemoryCandidates(
 export function extractDeterministicStructuredMemoryCandidates(
   messages: readonly MemoryCandidateMessage[],
 ): StructuredMemoryCandidate[] {
+  return collectDeterministicStructuredMemoryCandidates(messages).slice(0, MEMORY_CANDIDATE_BATCH_SIZE)
+}
+
+/** Persistence must check the destination scope before applying the batch limit. */
+export function collectDeterministicStructuredMemoryCandidates(
+  messages: readonly MemoryCandidateMessage[],
+): StructuredMemoryCandidate[] {
   const items: StructuredMemoryCandidate[] = []
   const recentUserMessages = messages
     .filter((message) => message.role === 'user' && message.status === 'done' && message.content.trim())
@@ -52,7 +61,7 @@ export function extractDeterministicStructuredMemoryCandidates(
     }
   }
 
-  return dedupeStructuredMemoryCandidates(items).slice(0, 5)
+  return dedupeStructuredMemoryCandidates(items)
 }
 
 export function parseMemoryCandidateFact(

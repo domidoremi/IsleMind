@@ -14,7 +14,7 @@ import { useAgentReceiptPage } from './useAgentReceiptPage'
 const emptyPage: OperationActivityPage = { entries: [] }
 
 /** Bounded, receipt-owned list; execution never depends on whether this view is mounted. */
-export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskPort; run: AssistantRun }) {
+export function AgentOperationActivities({ runtime, run, executionUnconfirmed }: { runtime: AgentTaskPort; run: AssistantRun; executionUnconfirmed: boolean }) {
   const { t } = useTranslation(); const { colors } = useAppTheme()
   const runId = run.id
   const [before, setBefore] = useState<number>()
@@ -32,7 +32,7 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
   // succeeded. Empty capability panels and normal receipt bodies stay absent.
   if (!failed && !page.entries.length && !page.before && !before) return null
   const visibleEntries = expanded ? page.entries : page.entries.filter(({ trace }) =>
-    trace.status === 'error' || trace.status === 'cancelled' || ['waiting', 'incomplete', 'uncertain'].includes(agentActivityState(trace, run)))
+    trace.status === 'error' || trace.status === 'cancelled' || ['waiting', 'incomplete', 'uncertain'].includes(agentActivityState(trace, run, executionUnconfirmed)))
   return <View style={{ gap: 10 }}>
     <IslePressable testID="agent-activities-toggle" accessibilityRole="button" accessibilityLabel={t('agentTasks.activities')}
       accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
@@ -46,7 +46,7 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
       <IsleButton label={t('agentTasks.refreshActivities')} onPress={retry} />
     </> : null}
     {visibleEntries.map(({ trace }) => {
-      const state = agentActivityState(trace, run)
+      const state = agentActivityState(trace, run, executionUnconfirmed)
       const code = trace.status !== 'done' ? agentReceiptCode(trace.metadata?.code || trace.metadata?.errorCode) : undefined
       return <IslePanel key={trace.id} contentStyle={{ padding: 14, gap: 8 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>

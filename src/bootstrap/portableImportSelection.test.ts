@@ -5,7 +5,7 @@ import { TextInput } from 'react-native'
 import { COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS, useComposerDraftPersistence } from '@/components/chat/useComposerDraftPersistence'
 import { importPortableApplicationDataWithRecovery, recoverInterruptedPortableImport, withSettledPortableImport, type PortableApplicationImportPlan } from './portableImportRecovery'
 import { asAssistantRunId, asContextSnapshotId, type PortableImportRecoveryEnvelopeV1, type ProcessTrace } from '@/core'
-import { createAssistantConversationWorkspaceWritebackRecoveryRuntime, createSqliteAssistantRunPersistence } from '@/modules/assistant-runtime'
+import { createAgentDefinition, createAssistantConversationWorkspaceWritebackRecoveryRuntime, createSqliteAgentDefinitionRepository, createSqliteAssistantRunPersistence } from '@/modules/assistant-runtime'
 import { ConversationRepositoryDataError, createConversationComposerDraftPersistence, createSqliteConversationRepository, type ConversationStorePersistencePort } from '@/modules/conversations'
 import { createPortableBackupEnvelope, createPortableDataApplication, createPortableDataPayloadRuntime, type PortableDataExportPayload } from '@/modules/data-management'
 import {
@@ -13,6 +13,7 @@ import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
 } from '@/modules/diagnostics'
 import { createSqliteDocumentRepository, DocumentConflictError, SAVED_DOCUMENT_SCHEMA, type DocumentRepository, type SavedDocument } from '@/modules/documents'
+import { createSqliteAgentTaskExecutionPlanRepository } from '@/modules/tasks'
 import { createPortableKnowledgeSnapshotService, createSqliteKnowledgeHybridIndex, createSqliteKnowledgeRepository, KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KnowledgeSnapshotConflictError, type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeMemoryWrite } from '@/modules/knowledge'
 import {
   createProviderCompactStateRepository, createProviderCompactUsageStore, createProviderHealthRepository,
@@ -60,6 +61,7 @@ let mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', up
 let mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
 let mockDocuments: SavedDocument[] = []
 let mockSqlite: SqliteDatabase | undefined
+let mockSqliteAgents: ReturnType<typeof createSqliteAgentDefinitionRepository> | undefined
 let mockSqliteConversations: ReturnType<typeof createSqliteConversationRepository> | undefined
 let mockSqliteKnowledge: ReturnType<typeof createSqliteKnowledgeRepository> | undefined
 let mockPortableKnowledge: ReturnType<typeof createPortableKnowledgeSnapshotService> | undefined
@@ -164,7 +166,7 @@ jest.mock('./documentLibrary', () => ({ documentLibrary: {
   loadSnapshot: async () => structuredClone(mockDocuments),
   replaceSnapshot: (...args: Parameters<DocumentRepository['replaceSnapshot']>) => mockDocumentWrite(...args),
 } }))
-jest.mock('./agentDefinitionRepository', () => ({ agentDefinitionRepository: {} }))
+jest.mock('./agentDefinitionRepository', () => ({ get agentDefinitionRepository() { return mockSqliteAgents } }))
 jest.mock('./providerModelAvailabilityRuntime', () => ({ providerModelAvailabilityRuntime: { withAllMutation: (work: () => unknown) => work() } }))
 
 const document: SavedDocument = { schema: SAVED_DOCUMENT_SCHEMA, id: 'selected-document', revision: 'initial', title: 'Before', body: 'Saved text', createdAt: 10, updatedAt: 10 }
@@ -266,6 +268,63 @@ it.each([
     expect(mockRawWrites).not.toHaveBeenCalledWith(key)
   }
   expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+})
+
+it.each(['review', 'waiting for recovery lock'] as const)('preserves model edits made during %s and permits a fresh restore review', async changeAt => {
+  const providersKey = '@islemind/providers'
+  const provider: AIProvider = { id: 'model-owner', name: 'Current connection', type: 'openai-compatible', apiKey: '',
+    baseUrl: 'https://local.example.test/v1', enabled: true, models: [], manualModels: ['before-review'] }
+  mockRecords.set(providersKey, JSON.stringify([provider]))
+  const editedRaw = JSON.stringify([{ ...provider, manualModels: ['saved-during-review'] }])
+  const unused = async () => { throw new Error('Unexpected port call in model-only restore') }
+  const payload = createPortableDataPayloadRuntime({
+    records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
+      loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+    knowledge: { exportSnapshot: unused, importMemoriesForReview: unused, loadRestoreRevision: unused },
+    workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+    usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+    recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+    now: () => 3, reportFailure: jest.fn(),
+  })
+  const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 3,
+    conversations: [], settings: null, providers: [{ ...provider, manualModels: ['from-backup'] }],
+  }, { mode: 'selective', categories: ['models'] }, 3)
+  const json = JSON.stringify(backup)
+  let releaseLock = () => {}
+  let holdingLock = Promise.resolve()
+  if (changeAt === 'waiting for recovery lock') {
+    let enteredLock!: () => void
+    const started = new Promise<void>(resolve => { enteredLock = resolve })
+    const gate = new Promise<void>(resolve => { releaseLock = resolve })
+    holdingLock = withSettledPortableImport(async () => { enteredLock(); await gate })
+    await started
+  }
+  let reviewed!: () => void
+  const confirmed = new Promise<void>(resolve => { reviewed = resolve })
+  const pending = payload.importJson(json, { confirmRestore() {
+    if (changeAt === 'review') mockRecords.set(providersKey, editedRaw)
+    reviewed()
+    return true
+  } })
+  try {
+    await confirmed
+    if (changeAt === 'waiting for recovery lock') mockRecords.set(providersKey, editedRaw)
+  } finally {
+    releaseLock()
+    await holdingLock
+  }
+
+  expect(await pending).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+  expect(mockRecords.get(providersKey)).toBe(editedRaw)
+  expect(mockRawWrites).not.toHaveBeenCalledWith(providersKey)
+  expect(mockRawWrites).not.toHaveBeenCalledWith(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+
+  expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+  expect(JSON.parse(mockRecords.get(providersKey)!)).toEqual([expect.objectContaining({ manualModels: ['from-backup'] })])
+  expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+  expect(mockSecureRecords.size).toBe(0)
 })
 
 describe('persisted provider backoff during portable restore', () => {
@@ -475,6 +534,127 @@ describe('persisted provider backoff during portable restore', () => {
     expect(changedRemaining()).toEqual([0, 0])
     expect(unchangedRemaining()).toEqual([119_000, 179_000])
   })
+})
+
+function settingsBackupRuntime(agents: ReturnType<typeof createAgentDefinition>[] = []) {
+  const unused = async () => { throw new Error('Unexpected port call in settings-only restore') }
+  return createPortableDataPayloadRuntime({
+    records: {
+      loadSettings: async () => JSON.parse(mockRecords.get('@islemind/settings') ?? 'null'),
+      // Also the fallback returned by a non-strict language read on failure.
+      loadLanguagePreferenceSource: async () => 'system',
+      loadAgentDefinitions: async () => agents,
+      loadProviders: unused, loadSkills: unused, loadMcpServers: unused,
+    },
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+    knowledge: { exportSnapshot: unused, importMemoriesForReview: unused, loadRestoreRevision: unused },
+    workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+    usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+    recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+    now: () => 3, reportFailure: jest.fn(),
+  })
+}
+
+it('does not let restored Agent instructions inherit an earlier schedule, including a disabled later revision', async () => {
+  const fixture = openSqliteImportFixture()
+  mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
+  const plans = createSqliteAgentTaskExecutionPlanRepository(fixture.provider)
+  try {
+    const agent = await mockSqliteAgents.save(createAgentDefinition({ id: 'research', name: 'Research',
+      providerId: 'provider', modelId: 'model' }))
+    const once = await plans.createOnce({ id: 'one', conversationId: 'chat', agentId: agent.id, agentRevision: agent.revision,
+      text: 'Synthetic request', repeat: 'once', timeZone: 'UTC', firstDueAt: 9000, enabled: true, analysisOnly: true }, { now: 1 })
+    const updated = await mockSqliteAgents.save({ ...agent, instructions: 'Second local instruction' }, agent)
+    const weekly = await plans.createOnce({ id: 'two', conversationId: 'chat', agentId: agent.id, agentRevision: updated.revision,
+      text: 'Synthetic request', repeat: 'weekly', timeZone: 'UTC', firstDueAt: 9000, enabled: false, analysisOnly: true }, { now: 2 })
+    await mockSqliteAgents.remove(updated)
+    const replacement = { ...agent, instructions: 'Different instructions from backup' }
+    const other = { ...agent, id: 'other' }
+    const payload = settingsBackupRuntime([replacement, other])
+    mockRecords.delete('@islemind/settings')
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+    expect(await mockSqliteAgents.get(agent.id)).toEqual({ ...replacement, revision: updated.revision + 1 })
+    expect(await mockSqliteAgents.get(other.id)).toEqual(other)
+    expect(await plans.listAll({})).toEqual([once, weekly])
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
+
+it.each([1, Number.MAX_SAFE_INTEGER])('preserves a newer local revision or refuses an exhausted schedule pin (%s)', async pin => {
+  const fixture = openSqliteImportFixture()
+  mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
+  const plans = createSqliteAgentTaskExecutionPlanRepository(fixture.provider)
+  try {
+    const original = await mockSqliteAgents.save(createAgentDefinition({ id: 'research', name: 'Research',
+      providerId: 'provider', modelId: 'model' }))
+    const local = await mockSqliteAgents.save({ ...original, instructions: 'Local edit' }, original)
+    const daily = await plans.createOnce({ id: 'daily', conversationId: 'chat', agentId: local.id, agentRevision: pin,
+      text: 'Synthetic request', repeat: 'daily', timeZone: 'UTC', firstDueAt: 9000, enabled: true, analysisOnly: true }, { now: 1 })
+    const payload = settingsBackupRuntime([original])
+    mockRecords.delete('@islemind/settings')
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    const result = await payload.importJson(json, { confirmRestore: () => true })
+    if (pin === Number.MAX_SAFE_INTEGER) {
+      expect(result).toMatchObject({ ok: false, reason: 'persistence_failed' })
+      expect(await mockSqliteAgents.get(local.id)).toEqual(local)
+    } else {
+      expect(result).toMatchObject({ ok: true })
+      expect(await mockSqliteAgents.get(local.id)).toEqual({ ...original, revision: local.revision + 1 })
+    }
+    expect(await plans.listAll({})).toEqual([daily])
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
+
+it.each([false, true])('keeps local preferences when the selected backup has no settings snapshot (Agent: %s)', async withAgent => {
+  const settingsKey = '@islemind/settings'
+  const languageKey = '@islemind/language-source'
+  const local = '{ "theme": "dark", "language": "ja", "fontSize": 21 }'
+  const agent = createAgentDefinition({ id: 'research', name: 'Research', providerId: 'provider', modelId: 'model' })
+  const fixture = openSqliteImportFixture()
+  mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
+  const payload = settingsBackupRuntime(withAgent ? [agent] : [])
+  try {
+    mockRecords.delete(settingsKey)
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    mockRecords.set(settingsKey, local)
+    mockRecords.set(languageKey, 'user')
+    const confirmRestore = jest.fn(() => true)
+    expect(await payload.importJson(json, { confirmRestore })).toMatchObject({ ok: true })
+    expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({
+      actions: withAgent ? [{ category: 'settings', id: agent.id, action: 'replace' }] : [],
+    }))
+    expect(await mockSqliteAgents.loadSnapshot()).toEqual(withAgent ? [agent] : [])
+    expect(mockRecords.get(settingsKey)).toBe(local)
+    expect(mockRecords.get(languageKey)).toBe('user')
+    expect(mockRawWrites).not.toHaveBeenCalledWith(settingsKey)
+    expect(mockRawWrites).not.toHaveBeenCalledWith(languageKey)
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
+
+it.each([undefined, 'system'] as const)('applies only explicit language sources in selective settings imports: %s', async source => {
+  const languageKey = '@islemind/language-source'
+  mockRecords.set(languageKey, 'user')
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 2, conversations: [], providers: [], exportedAt: 1,
+    settings: { theme: 'dark', language: 'ja', defaultProvider: null, fontSize: 20, hapticsEnabled: true },
+    languagePreferenceSource: source,
+  }, { mode: 'selective', categories: ['settings'] }, 1)
+  expect(await settingsBackupRuntime().importJson(JSON.stringify(backup))).toMatchObject({ ok: true })
+  expect(JSON.parse(mockRecords.get('@islemind/settings')!)).toMatchObject({ theme: 'dark', fontSize: 20 })
+  expect(mockRecords.get(languageKey)).toBe(source ?? 'user')
+  if (!source) expect(mockRawWrites).not.toHaveBeenCalledWith(languageKey)
 })
 
 it('preserves a settings save after preparation without leaving a pending recovery', async () => {
@@ -962,6 +1142,62 @@ it.each(['before preparation', 'during apply', 'before interrupted cleanup'] as 
     fixture.close()
   }
 })
+
+it.each(['during review', 'after approval', 'migration marker'] as const)(
+  'requires a fresh usage review when the local ledger changes: %s', async timing => {
+    const fixture = openSqliteImportFixture()
+    const usage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+    const records = createSqliteUsageRecordRepository(fixture.provider)
+    mockUsage = usage
+    const unused = async () => { throw new Error('Unexpected port in a usage-only restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused, loadRestoreRevision: unused },
+      workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+      usage, documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => 30, reportFailure: jest.fn(),
+    })
+    try {
+      const original = createUsageRestoreTestRecord('original', 7)
+      const incoming = createUsageRestoreTestRecord('backup', 11)
+      const concurrent = createUsageRestoreTestRecord('concurrent', 23)
+      await records.append(original)
+      const json = JSON.stringify(createPortableBackupEnvelope({
+        app: 'islemind', version: 2, exportedAt: 30, conversations: [], settings: null, providers: [], skills: [], mcpServers: [],
+        usage: { ...await usage.load(), records: [incoming] },
+      }, { mode: 'selective', categories: ['usage'] }, 30))
+      const change = async () => {
+        if (timing === 'migration marker') await records.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, [])
+        else await records.append(concurrent)
+      }
+      const confirmRestore = jest.fn(async () => {
+        if (timing === 'after approval') mockBeforeEnvelopeWrite.mockImplementationOnce(change)
+        else await change()
+        return true
+      })
+
+      const result = await payload.importJson(json, { confirmRestore })
+      expect(confirmRestore).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+      expect(mockBeforeUsageReplacement).not.toHaveBeenCalled()
+      expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+      expect([...mockRecords.keys()].some(key => key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX))).toBe(false)
+      expect(await usage.load()).toMatchObject({
+        records: timing === 'migration marker' ? [original] : [original, concurrent],
+        legacyConversationUsageImported: timing === 'migration marker',
+      })
+
+      await expect(payload.importJson(json, { confirmRestore: () => true })).resolves.toMatchObject({ ok: true })
+      expect(mockBeforeUsageReplacement).toHaveBeenCalledTimes(1)
+      expect((await usage.load()).records).toEqual([incoming])
+    } finally {
+      mockUsage = undefined
+      fixture.close()
+    }
+  },
+)
 
 it.each(['unchanged source', 'usage during apply', 'price during apply', 'usage during rollback'] as const)(
   'protects the SQLite usage ledger when restoring with %s', async timing => {

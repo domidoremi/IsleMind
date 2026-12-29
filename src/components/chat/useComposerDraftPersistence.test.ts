@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { AppState, Platform, type AppStateStatus } from 'react-native'
 
 import type { ConversationComposerDraftPersistence, ConversationStorePersistencePort } from '@/modules/conversations'
-import { CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH, ConversationComposerDraftWriteGuard, createConversationComposerDraftPersistence } from '@/modules/conversations'
+import { composerDraftKeyForConversation, CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH, ConversationComposerDraftWriteGuard, createConversationComposerDraftPersistence } from '@/modules/conversations'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import {
   bindConversationComposerDraftPersistence,
@@ -156,6 +156,22 @@ describe('useComposerDraftPersistence', () => {
     expect(next.result.current.draft.captureOwner()()).toBe(true)
     await next.unmount()
     expect(nextSignal.aborted).toBe(true)
+  })
+
+  it('keeps the new-chat editor active when its imported namesake is deleted', async () => {
+    const conversations = { deleteRecord: async () => undefined } as unknown as ConversationStorePersistencePort
+    bindConversationStorePersistence(conversations)
+    try {
+      const setup = await renderHook(() => useHarness('__setup__'))
+      const signal = setup.result.current.draft.captureOwnerSignal()
+      const imported = await renderHook(() => useHarness(composerDraftKeyForConversation('__setup__')))
+      const previous = imported.result.current.draft.captureOwnerSignal()
+      await act(async () => { await deleteConversationRecord('__setup__') })
+      expect(signal.aborted).toBe(false)
+      expect(previous.aborted).toBe(true)
+    } finally {
+      releaseConversationStorePersistence(conversations)
+    }
   })
 
   it('cancels a matching invalidated editor while preserving another editor and a remounted owner', async () => {

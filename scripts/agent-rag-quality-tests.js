@@ -8,14 +8,19 @@ const { runArchitectureContractSmoke } = require('./architecture-contract-smoke'
 const root = path.resolve(__dirname, '..')
 const originalResolve = Module._resolveFilename
 const originalLoad = Module._load
+const modelOperationPorts = new Map()
 
 registerTypeScriptSupport()
 
 const {
+  KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST,
   RAG_RETRIEVAL_BENCHMARK_CASES,
   RAG_RETRIEVAL_EVAL_SCHEMA,
   RAG_RETRIEVAL_MODES,
   createConversationRagRuntime,
+  createKnowledgeRagReplaySnapshotFromContextPack,
+  createRagQueryPlan,
+  packRagContext,
   runRagRetrievalBenchmark,
 } = require('../src/modules/knowledge/index.ts')
 
@@ -51,6 +56,7 @@ function registerTypeScriptSupport() {
   }
 
   Module._load = function loadWithMocks(request, parent, isMain) {
+    if (modelOperationPorts.has(request)) return modelOperationPorts.get(request)
     if (request === '@/services/localDataStore') {
       return {
         localDataStore: {
@@ -181,6 +187,12 @@ async function runConversationRagRuntimeAdapterChecks() {
   }, 'conversation RAG adapter does not mutate the request')
   assert.deepEqual(memorySources, [memorySource], 'conversation RAG adapter does not mutate memory sources')
 
+  const empty = await runtime.buildContextPack({ ...request, maxContextItems: 0 })
+  assert.equal(empty.contextPrompt, '')
+  assert.equal(empty.citations.length, 0)
+  assert.equal(empty.quality.sourceCount, 0)
+  assert.equal(empty.quality.missingEvidence, true)
+
   const aborted = new AbortController()
   aborted.abort('cancel-rag-adapter')
   let cancelledRetrievalCalls = 0
@@ -197,22 +209,218 @@ async function runConversationRagRuntimeAdapterChecks() {
     'pre-aborted conversation RAG work fails with the established cancellation error',
   )
   assert.equal(cancelledRetrievalCalls, 0, 'pre-aborted conversation RAG work performs no retrieval')
+
+  const during = new AbortController()
+  const started = []
+  let advancedCalls = 0
+  const interrupted = createConversationRagRuntime({
+    settings,
+    retrieveKnowledge: async (_query, _limit, options) => {
+      started.push({ signal: options.signal, afterAbort: during.signal.aborted })
+      during.abort()
+      await Promise.resolve()
+      return [{ id: 'late', type: 'knowledge', title: 'Late', content: 'Discard this result.' }]
+    },
+    retrieveAgentic: async () => { advancedCalls += 1; return [] },
+  })
+  await assert.rejects(() => interrupted.buildContextPack(request, { signal: during.signal }), { name: 'AbortError' })
+  assert.ok(started.length > 0 && started.every(call => call.signal === during.signal && !call.afterAbort))
+  assert.equal(advancedCalls, 0, 'a late result after cancellation cannot launch advanced retrieval')
+}
+
+function runWorkflowRagArgumentCheck() {
+  const { createWorkflowDefinitionPolicy } = require('../src/modules/tasks/application/workflowDefinitionPolicy.ts')
+  const { resolveUniqueToolManifest } = require('../src/modules/integrations/toolIdentity.ts')
+  const { redactSensitiveText } = require('../src/core/index.ts')
+  const policy = createWorkflowDefinitionPolicy({
+    clock: { now: makeClock() }, generateIdSuffix: () => 'rag', redactSensitiveText, resolveUniqueManifest: resolveUniqueToolManifest,
+  })
+  const { id: toolId, name, source } = KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST
+  function savedRequest(identity, tokenBudget) {
+    const toolRequest = { ...identity, arguments: { query: 'ferry', tokenBudget, token: 'sample', nested: { tokenBudget: 128 } } }
+    const workflow = policy.create({ name: 'Notes', steps: [{ title: 'Read notes', toolRequest }] })
+    return JSON.parse(policy.serialize(workflow))
+  }
+  for (const identity of [{ toolId, name, source }, { toolId }, { source, name }, { name }]) {
+    for (const limit of [0, 128]) {
+      const validated = policy.validate(savedRequest(identity, limit), [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST])
+      assert.equal(validated.ok, true)
+      assert.deepEqual(validated.definition.steps[0].toolRequest.arguments, {
+        query: 'ferry', tokenBudget: limit, token: '[redacted]', nested: { tokenBudget: '[redacted]' },
+      })
+    }
+  }
+  for (const identity of [{ toolId: 'other', name }, { toolId, name: 'other' }, { name, source: 'mcp' }, { name, serverId: 'other' }]) {
+    assert.equal(savedRequest(identity, 128).steps[0].toolRequest.arguments.tokenBudget, '[redacted]')
+  }
+  for (const value of ['128', -1, { value: 128 }]) {
+    assert.equal(savedRequest({ toolId }, value).steps[0].toolRequest.arguments.tokenBudget, '[redacted]')
+  }
+}
+
+async function runWorkflowRagBindingCheck() {
+  const { estimateTextTokens, TOKEN_ESTIMATOR_VERSION } = require('../src/core/tokenEstimation.ts')
+  const { createConversationChatWorkflowRuntimePolicy } = require('../src/modules/tasks/application/conversationChatWorkflowRuntimePolicy.ts')
+  const controller = new AbortController()
+  let runtime
+  const policy = createConversationChatWorkflowRuntimePolicy({
+    clock: { now: makeClock() },
+    chatEntry: { decideConversationChatWorkflowEntry(input) {
+      runtime = input.ragRuntime
+      return { shouldHandle: true, classification: {}, traces: [] }
+    } },
+    workflows: { skillPolicy: {} },
+    search: { isBuiltinSearchToolRequest: () => false },
+    tools: {}, trace: {},
+    rag: { createRagQueryPlan: () => assert.fail('cancelled retrieval must not produce a context pack') },
+  })
+  policy.decideConversationChatWorkflowAssistantMessage({
+    conversation: { id: 'chat', title: 'Notes', messages: [] }, settings: { knowledgeEnabled: true },
+    retrieveContext: async (_conversation, draft, signal, configuration) => {
+      assert.equal(draft.content, 'island notes')
+      assert.equal(signal, controller.signal)
+      assert.equal(configuration.provider, null)
+      controller.abort()
+      return { sources: [], prompt: 'Late context' }
+    },
+  })
+  await assert.rejects(() => runtime.buildContextPack({ query: 'island notes' }, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(controller.signal.aborted, true, 'the workflow reached the context retrieval callback')
+
+  const settings = { knowledgeEnabled: true, ragProfile: 'fast', language: 'en' }
+  const query = 'island notes'
+  const plan = createRagQueryPlan({ query, settings })
+  const full = packRagContext(plan, ['Ferry schedule', 'Airport schedule'].map((content, i) => ({
+    id: `note-${i}`, type: 'knowledge', origin: 'knowledge', title: 'Notes', content,
+  })))
+  let received
+  policy.decideConversationChatWorkflowAssistantMessage({
+    conversation: { id: 'chat', title: 'Notes', messages: [] }, settings,
+    retrieveContext: async (_conversation, _draft, _signal, configuration) => {
+      received = configuration
+      // A pre-packed result can predate the request's tighter limit.
+      return { ...full, prompt: full.contextPrompt }
+    },
+  })
+  for (const maxContextItems of [undefined, 1, 0]) {
+    const count = maxContextItems ?? 2
+    const pack = await runtime.buildContextPack({ query, maxContextItems })
+    const snapshot = createKnowledgeRagReplaySnapshotFromContextPack(pack, 1, { outputCharLimit: 8000 })
+    assert.ok(snapshot)
+    assert.deepEqual(pack.sources.map(source => source.id), ['note-0', 'note-1'].slice(0, count))
+    assert.equal(snapshot.citationCount, count)
+    assert.equal(snapshot.contextPrompt.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.contextPrompt.includes('Ferry schedule'), count > 0)
+    assert.equal(snapshot.visibleOutput.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.missingEvidence, count === 0)
+    assert.equal(pack.quality.sourceCount, count)
+    assert.equal(pack.quality.candidateCount, 2)
+    assert.equal(pack.trace.findLast(step => step.stage === 'pack').metadata.sourceCount, count)
+    assert.equal(pack.trace.some(step => step.stage === 'verify' && step.metadata.sourceCount !== count), false)
+    if (!count) assert.equal(snapshot.contextPrompt, '')
+    if (maxContextItems !== undefined) {
+      assert.equal(received.maxContextItems, count)
+      assert.equal(pack.plan.contextItemBudget, count)
+    } else assert.equal(pack.contextPrompt, full.contextPrompt)
+  }
+  const one = estimateTextTokens('[1] Notes\nFerry schedule')
+  const both = estimateTextTokens(full.contextPrompt)
+  for (const [tokenBudget, count] of [[0, 0], [one, 1], [both, 2], [plan.tokenBudget + 1, 2]]) {
+    const request = { query, tokenBudget, profile: 'fast', profileReason: 'local schedule' }
+    const pending = runtime.buildContextPack(request)
+    request.tokenBudget = 9999
+    request.profile = 'deep'
+    request.profileReason = 'changed'
+    const pack = await pending
+    const snapshot = createKnowledgeRagReplaySnapshotFromContextPack(pack, 1, { outputCharLimit: 8000 })
+    assert.equal(received.tokenBudget, tokenBudget)
+    assert.equal(received.profile, 'fast')
+    assert.equal(received.profileReason, 'local schedule')
+    assert.equal(pack.plan.tokenBudget, Math.min(tokenBudget, plan.tokenBudget))
+    assert.equal(pack.quality.tokenBudget, pack.plan.tokenBudget)
+    assert.equal(pack.quality.estimatedContextTokens, estimateTextTokens(snapshot.contextPrompt))
+    assert.equal(pack.quality.tokenEstimatorVersion, TOKEN_ESTIMATOR_VERSION)
+    assert.ok(pack.quality.estimatedContextTokens <= pack.plan.tokenBudget)
+    assert.equal(snapshot.citationCount, count)
+    assert.equal(snapshot.visibleOutput.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.visibleOutput.includes('Ferry schedule'), count > 0)
+    assert.equal(snapshot.missingEvidence, count === 0)
+    assert.equal(pack.trace.some(step => step.stage === 'verify' && step.metadata.tokenBudget !== pack.plan.tokenBudget), false)
+    if (count === 2) assert.equal(pack.contextPrompt, full.contextPrompt)
+  }
+}
+
+async function runModelOperationRagChecks() {
+  const { createConversationModelOperationSession } = require('../src/bootstrap/conversationModelOperationRuntime.ts')
+  const { CHAT_REQUEST_SCHEMA } = require('../src/core/index.ts')
+  const discovery = new AbortController()
+  const task = new AbortController()
+  const retrieval = new AbortController()
+  const scopeReads = [], searches = [], hitChecks = [], indexedCalls = []
+  const hit = { id: 'chunk', documentId: 'doc', title: 'Island notes', content: 'Island notes archive', ordinal: 0, score: -4, retrievalRevision: 'old' }
+  const newer = { ...hit, content: 'Island notes revised', retrievalRevision: 'new' }
+  const indexed = kind => async () => { indexedCalls.push(kind); return [] }
+  let pack
+  modelOperationPorts.set('@/bootstrap/conversationToolCatalog', {
+    listConversationToolManifests: async () => [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST],
+  })
+  modelOperationPorts.set('@/bootstrap/taskBoundToolRuntime', {
+    async executeTaskBoundTool({ request, options }) {
+      pack = await options.ragRuntime.buildContextPack(request.arguments, { signal: retrieval.signal })
+      return { ok: true, output: pack.contextPrompt, metadata: { taskStatus: 'succeeded' } }
+    },
+  })
+  modelOperationPorts.set('./knowledgeRepository', {
+    knowledgeRepository: {
+      async listDocuments({ signal }) { scopeReads.push(signal); return [{ id: 'doc', title: hit.title }] },
+      async searchFts(input) { searches.push(input); return [searches.length === 1 ? hit : newer] },
+      async markFtsHits(_hits, { signal }) { hitChecks.push(signal) },
+      async filterCurrentFtsHits(hits, { signal }) {
+        hitChecks.push(signal)
+        return hits.length === 1 ? hits : hits.filter(row => row.retrievalRevision === newer.retrievalRevision).map(row => ({ ...row }))
+      },
+    },
+    knowledgeHybridIndex: { searchHybrid: indexed('hybrid') },
+    knowledgeAgenticIndex: { search: indexed('agentic') },
+    knowledgeColbertIndex: { search: indexed('colbert') },
+  })
+  modelOperationPorts.set('./providerRuntime', { embedProviderText: indexed('provider embedding') })
+  try {
+    const identity = { providerId: 'provider', model: 'gpt-4o' }
+    const session = await createConversationModelOperationSession({
+      conversation: { ...identity, id: 'chat', messages: [], knowledgeSources: ['doc'],
+        resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' } },
+      provider: { id: 'provider', type: 'openai', models: ['gpt-4o'], enabled: true, apiKey: 'fixture-only',
+        capabilities: { nativeTools: true, embeddings: true } },
+      settings: { language: 'en', agentWorkflowAllowReadOnlyTools: true, knowledgeEnabled: true, embeddingMode: 'provider',
+        ragMode: 'agentic', ragProfile: 'deep', ragRaptorEnabled: true, ragGraphEnabled: true, ragColbertEnabled: true },
+      signal: discovery.signal,
+    })
+    discovery.abort()
+    const request = session.prepareRequest({ ...identity, schema: CHAT_REQUEST_SCHEMA, conversationId: 'chat', messages: [], generationParameterSources: {} })
+    await session.evaluateTurn({
+      run: { ...identity, id: 'run' }, request, outputText: '', reasoningReplay: [], stepIndex: 0, signal: task.signal,
+      calls: [{ callId: 'read', name: request.toolDefinitions[0].name, arguments: { query: 'island notes' } }],
+    })
+    assert.equal(scopeReads.length, 1)
+    assert.equal(scopeReads[0], task.signal, 'the selected-document read belongs to the active operation, not catalog discovery')
+    assert.deepEqual(indexedCalls, [], 'model operations must not issue extra indexed or provider embedding requests')
+    assert.ok(searches.length > 1 && searches.every(input => input.signal === retrieval.signal))
+    for (const search of searches) assert.deepEqual(search.knowledgeScope, { ids: new Set(['doc']), terms: [] })
+    assert.equal(hitChecks.length, searches.length * 2 + 1, 'one combined check after the per-query attribution and validation')
+    assert.ok(hitChecks.every(signal => signal === retrieval.signal))
+    assert.deepEqual(pack.sources.map(source => source.id), ['chunk'])
+    assert.ok(pack.contextPrompt.includes(newer.content))
+    assert.ok(!JSON.stringify(pack).includes(hit.content))
+  } finally {
+    modelOperationPorts.clear()
+  }
 }
 
 async function run() {
-  const conversationChatWorkflowRuntimeSource = fs.readFileSync(path.join(root, 'src/modules/tasks/application/conversationChatWorkflowRuntimePolicy.ts'), 'utf8')
-  const modelOperationRuntimeSource = fs.readFileSync(path.join(root, 'src/bootstrap/conversationModelOperationRuntime.ts'), 'utf8')
-  assert.ok(
-    conversationChatWorkflowRuntimeSource.includes('retrieveContext(contextConversation, draftMessage, options?.signal)'),
-    'Agent context retrieval propagates the exact task cancellation signal to the underlying knowledge operation'
-  )
-  assert.ok(
-    modelOperationRuntimeSource.includes('createKnowledgeConversationRagRuntime({') &&
-      modelOperationRuntimeSource.includes('searchKnowledgeWithFallback({') &&
-      modelOperationRuntimeSource.includes('searchAgenticKnowledgeWithScope({') &&
-      modelOperationRuntimeSource.includes('signal: options?.signal,'),
-    'provider-native model-operation RAG propagates the exact signal through both Knowledge retrieval paths'
-  )
+  runWorkflowRagArgumentCheck()
+  await runWorkflowRagBindingCheck()
+  await runModelOperationRagChecks()
   assert.ok(requiredRagCases.includes('rag:context_pack'), 'agent RAG contract covers context pack traces')
   assert.ok(requiredRagCases.includes('evidence_insufficient'), 'agent RAG contract covers evidence repair gating')
   assert.ok(requiredRagCases.includes('fallbackReasons'), 'agent RAG contract covers fallback reason evidence')

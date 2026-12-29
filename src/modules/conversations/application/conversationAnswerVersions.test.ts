@@ -56,6 +56,16 @@ it('keeps immutable message/source/request identities and selects a single compl
   expect(parseConversationSnapshot(chosen)?.messages.map(message => message.id)).toEqual(['question', 'a'])
 })
 
+it.each(['text', 'document'] as const)('rechecks missing temporary %s files before appending a new answer attempt', type => {
+  const conversation = selectConversationAnswerVersion(fixture(), 'a')
+  conversation.messages[0].attachments = [{ id: 'file', type, name: 'Notes', mimeType: 'text/plain', uri: '', size: 4, base64: '' }]
+  const before = JSON.stringify(conversation)
+  const attempt = message('c', 'streaming')
+  expect(() => appendConversationAnswerAttempt(conversation, attempt, 'a')).toThrow('conversation_attachment_unavailable')
+  expect(JSON.stringify(conversation)).toBe(before)
+  expect(appendConversationAnswerAttempt(conversation, attempt).messages.at(-1)).toBe(attempt)
+})
+
 it('keeps the previous complete answer during generation, cancellation and restart recovery', () => {
   const conversation = fixture()
   const old = JSON.stringify(conversation.messages)

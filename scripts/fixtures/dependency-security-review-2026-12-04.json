@@ -116,6 +116,27 @@
       "previousSha256": "1b84f0bd197b71205d46f32ccf8691502ca79dcf91bb1cc59808d758076ea792",
       "sha256": "f3b76fa4d42d5610c3c3aac84168c687346af60cb965f0278ebd441e7f6345f0",
       "scope": "Source version 1.1.44 to 1.1.45 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "package.json",
+      "previousSha256": "77c0bbd5d75d7c1bd9618cbffe25e5364cc984efd3102ecd8d885b6f2a910729",
+      "sha256": "0d1de6b0570f8962de0a551d1c2b253035b5a64337e222584d5d6e20d8b26305",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "bun.lock",
+      "previousSha256": "105f4e82ee6a89a791dad65e234bcef8e932b54f6fffaae71f9dc5227401776e",
+      "sha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "scripts/fixtures/provider-maintenance-ledger.json",
+      "previousSha256": "0c8e05cfff4bd53940186b7c5cf848db8caac86cfb7a2f412679b64bde955ac4",
+      "sha256": "8d6780108e0ccd36505616da667ef327f1dd6970db233aa9c63c9d8a149228ed",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
     }
   ],
   "registryScan": {
@@ -1592,6 +1613,118 @@
         "result": "Both versions pass {0..98}. Both return all seven files for {0..99} and {0..999} through all four entrypoints and both walkers, including in-range files that should be excluded. Neither candidate is adopted."
       },
       "limitations": "Root manifest, bun.lock, actual node_modules and existing backport assertions are unchanged. No complete candidate graph, broad security suite, application build/export/install or native/visual acceptance. Original review dates, four exceptions and deadlines remain unchanged."
+    },
+    {
+      "checkedAt": "2026-12-29T14:29:51.920Z",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release.",
+      "decision": "needs-review",
+      "compatibleUpgrades": [
+        {
+          "package": "node-forge",
+          "previousVersions": [
+            "1.4.4"
+          ],
+          "currentVersions": [
+            "1.5.0"
+          ],
+          "lockedConsumers": [
+            "@expo/cli@57.0.27",
+            "@expo/code-signing-certificates@0.0.6"
+          ],
+          "registryAdvisoriesNoLongerMatched": [
+            "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+            "https://github.com/advisories/GHSA-4f24-j528-49r3",
+            "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+            "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+            "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+            "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+            "https://github.com/advisories/GHSA-cr65-7wx4-q5vw"
+          ]
+        },
+        {
+          "package": "semver",
+          "previousVersions": [
+            "6.3.1",
+            "7.8.5"
+          ],
+          "currentVersions": [
+            "6.3.2",
+            "7.8.6"
+          ],
+          "lockedConsumers": [
+            "@babel/core@7.29.7",
+            "@babel/eslint-parser@7.29.9",
+            "@babel/helper-compilation-targets@7.29.7",
+            "@babel/helper-create-class-features-plugin@7.29.7",
+            "@babel/helper-create-regexp-features-plugin@7.29.7",
+            "@babel/plugin-transform-runtime@7.29.7",
+            "@expo/cli@57.0.27",
+            "@expo/config-plugins@57.0.9",
+            "@expo/config@57.0.9",
+            "@expo/fingerprint@0.20.13",
+            "@expo/image-utils@0.11.5",
+            "@expo/prebuild-config@57.0.16",
+            "@react-native/community-cli-plugin@0.86.3",
+            "@typescript-eslint/typescript-estree@8.70.0",
+            "babel-plugin-polyfill-corejs2@0.4.17",
+            "eslint-plugin-react@7.37.5",
+            "istanbul-lib-instrument@5.2.1",
+            "istanbul-lib-instrument@6.0.3",
+            "jest-snapshot@29.7.0",
+            "make-dir@4.0.0",
+            "node-exports-info@1.6.2",
+            "npm-package-arg@11.0.3",
+            "react-native-reanimated@4.5.1",
+            "react-native-worklets@0.10.1",
+            "react-native@0.86.3"
+          ],
+          "registryAdvisoriesNoLongerMatched": [
+            "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+            "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+          ]
+        }
+      ],
+      "officialSources": [
+        "https://registry.npmjs.org/node-forge/1.5.0",
+        "https://registry.npmjs.org/semver/6.3.2",
+        "https://registry.npmjs.org/semver/7.8.6",
+        "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+        "https://github.com/advisories/GHSA-4f24-j528-49r3",
+        "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+        "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+        "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+        "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+        "https://github.com/advisories/GHSA-cr65-7wx4-q5vw",
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+      ],
+      "registryScan": {
+        "checkedAt": "2026-12-29T14:29:51.920Z",
+        "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
+        "lockSha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+        "lockedPackages": 985,
+        "lockedVersions": 1085,
+        "decision": "needs-review",
+        "registryMatchedAdvisories": 14,
+        "registryMatchedVersions": 14,
+        "issues": [
+          "Expired, overdue, or invalid review dates: GHSA-mrhx-c7xc-m3w5:zod",
+          "Expired, overdue, or invalid review dates: GHSA-g3hv-75wg-m249:minimatch",
+          "Expired, overdue, or invalid review dates: GHSA-qxr8-q827-836c:glob",
+          "Expired, overdue, or invalid review dates: GHSA-c859-jr93-m5j4:minimatch",
+          "Unreviewed advisory/version/severity: GHSA-4x64-245j-54h4:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-2xp8-p559-r942:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-9j36-46c5-8qff:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-42h4-gpjh-8xhf:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-qx47-vpjg-465w:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-f3vc-4w2g-4762:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-5pwf-qwq7-cwxj:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-pvqx-4ghw-x6gp:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-67qx-9g9r-35qr:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-wp8c-jm64-5g84:parse5@7.3.0"
+        ]
+      },
+      "limitations": "This scan still fails closed. Existing exception and provider/API deadlines are not renewed; ordinary consumer regressions do not close the remaining advisory or parent-migration reviews."
     }
   ]
 }

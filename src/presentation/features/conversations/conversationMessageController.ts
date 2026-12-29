@@ -99,6 +99,9 @@ export function createConversationMessageController(
       assertConversationUnlocked(input.conversation.id)
       const current = dependencies.store.getConversation(input.conversation.id)
       if (!current?.messages.includes(userMessage)) throw new Error('conversation_user_projection_missing')
+      if (current.messages.findLast(message => message.role === 'user') !== userMessage) {
+        throw new Error('conversation_answer_target_changed')
+      }
 
       await dependencies.dispatchLegacyMessage({
         conversation: current,

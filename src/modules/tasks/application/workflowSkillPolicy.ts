@@ -491,7 +491,7 @@ async function saveApprovedWorkflowSkillSuggestion(
   const existingSkill = await findExistingWorkflowSkill(approvedSkill.id)
   assertWorkflowSkillOperationActive(signal)
   if (existingSkill) {
-    if (isSameWorkflowSkill(existingSkill, normalized.workflow.id)) {
+    if (isSameWorkflowSkill(existingSkill, normalized.workflow.id) && isSameApprovedWorkflowSkill(existingSkill, approvedSkill)) {
       return {
         ok: true,
         status: 'already_saved',
@@ -720,6 +720,21 @@ async function findExistingWorkflowSkill(skillId: string): Promise<SkillDefiniti
 
 function isSameWorkflowSkill(skill: SkillDefinition, workflowId: string): boolean {
   return isWorkflowSkill(skill) && extractWorkflowIdFromSkill(skill) === workflowId
+}
+
+function isSameApprovedWorkflowSkill(existing: SkillDefinition, reviewed: SkillDefinition): boolean {
+  // Re-approval metadata may change; the saved definition, state and configuration may not.
+  const definitionTags = (skill: SkillDefinition) => skill.tags
+    .filter(tag => !tag.startsWith('approved-by:') && !tag.startsWith('approved-at:'))
+    .sort()
+  return !isWorkflowSkillReviewRequired(existing)
+    && existing.schema === reviewed.schema
+    && existing.version === reviewed.version
+    && sameStringList(definitionTags(existing), definitionTags(reviewed))
+    && !hasWorkflowSkillDefinitionEdit(
+      { ...existing, description: stripWorkflowApprovalDescription(existing.description ?? '') },
+      { ...reviewed, description: stripWorkflowApprovalDescription(reviewed.description ?? '') },
+    )
 }
 
 function validateWorkflowSkillEnableRequest(

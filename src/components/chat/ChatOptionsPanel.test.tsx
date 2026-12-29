@@ -615,6 +615,7 @@ it('keeps an existing conversation panel mounted through consecutive validated r
       colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential" onClose={() => setOpen(false)}
       onSwitchModel={(nextProvider, nextModel, routingPlan, intent) => confirmConversationModelSwitch({ activeConversation: chat,
         nextProvider, nextModel, routingPlan, intent, modelAccessSettings: {}, setShowOptions: setOpen,
+        updateRoutingPlan: plan => { setChat({ ...chat, routingPlan: plan }); return true },
         switchConversationModel: (_id, providerId, model, options) => { setChat({ ...chat, providerId, model, routingPlan: options?.routingPlan }); return true },
       })} /> : null
   }
@@ -1102,6 +1103,87 @@ it('reports a full favorite collection without silently evicting another model',
   expect(saveSettings).not.toHaveBeenCalled()
 })
 
+it('recovers capacity from unlisted favorites without switching models or looking up their status', async () => {
+  const full = Array.from({ length: SETTINGS_MODEL_FAVORITE_LIMIT }, (_, index) => ({ providerId: a.id, modelId: `old-${index}` }))
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelFavorites: full } }))
+  const { view, onSwitchModel } = await panel()
+  expect(view.queryByTestId(favoriteId(a.id, 'old-0'))).toBeNull()
+  await fireEvent.press(view.getByTestId(favoriteId(b.id)))
+  expect(view.getByText('chat.modelFavoriteLimit')).toBeTruthy()
+  mockListModels.mockClear()
+  await fireEvent.press(view.getByTestId('chat-model-scope-favorites'))
+  expect(view.queryByText('chat.noFavoriteModels')).toBeNull()
+  expect(view.getByText('modelStatus.notAdvertised')).toBeTruthy()
+  expect(view.getAllByLabelText('chat.removeModelFavorite')).toHaveLength(24)
+  expect(view.getByTestId(favoriteId(a.id, 'old-0'))).toBeSelected()
+  expect(view.queryByTestId(optionId(a.id, 'old-0'))).toBeNull()
+  expect(view.queryByTestId('chat-model-details-toggle')).toBeNull()
+  await fireEvent.press(view.getByLabelText('providerSettings.nextModelPage'))
+  expect(view.getByTestId(favoriteId(a.id, 'old-24'))).toBeTruthy()
+  const last = full[full.length - 1]
+  await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), `GATEWAY connection-a ${last.modelId}`)
+  expect(view.getAllByLabelText('chat.removeModelFavorite')).toHaveLength(1)
+  expect(view.queryByLabelText('providerSettings.nextModelPage')).toBeNull()
+  expect(saveSettings).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId(favoriteId(a.id, last.modelId)))
+  await flushPersistedSettings()
+  expect(saveSettings.mock.calls[0][0].modelFavorites).toEqual(full.slice(0, -1))
+  expect(mockListModels).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByLabelText('chat.clearModelSearch'))
+  await fireEvent.press(view.getByTestId('chat-model-scope-all'))
+  await fireEvent.press(view.getByTestId(favoriteId(b.id)))
+  await flushPersistedSettings()
+  expect(saveSettings.mock.calls[1][0].modelFavorites).toEqual([...full.slice(0, -1), { providerId: b.id, modelId: 'routing-alias' }])
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  expect(mockRefresh).not.toHaveBeenCalled()
+  expect(mockRetest).not.toHaveBeenCalled()
+})
+
+it('shares a page between listed and unlisted favorites and removes only the missing connection match', async () => {
+  const listed = { providerId: a.id, modelId: 'routing-alias' }
+  const missing = { providerId: 'absent', modelId: listed.modelId }
+  const others = Array.from({ length: 23 }, (_, i) => ({ providerId: b.id, modelId: `former-${i}` }))
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelFavorites: [...others, missing, listed],
+    modelDisplayAliases: [{ ...missing, displayName: 'My archived model' }] } }))
+  const { view, onSwitchModel } = await panel()
+  await fireEvent.press(view.getByTestId('chat-model-scope-favorites'))
+  expect(view.getByTestId(optionId(a.id))).toBeEnabled()
+  expect(view.getAllByLabelText('chat.removeModelFavorite')).toHaveLength(24)
+  expect(view.queryByTestId(favoriteId(missing.providerId))).toBeNull()
+  await fireEvent.press(view.getByLabelText('providerSettings.nextModelPage'))
+  expect(view.getByText(/My archived model/)).toBeTruthy()
+  expect(view.queryByTestId(optionId(missing.providerId))).toBeNull()
+  await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'archived ROUTING')
+  expect(view.queryByTestId(favoriteId(a.id))).toBeNull()
+  await fireEvent.press(view.getByTestId(favoriteId(missing.providerId)))
+  await flushPersistedSettings()
+  expect(saveSettings.mock.calls[0][0].modelFavorites).toEqual([...others, listed])
+  await fireEvent.press(view.getByLabelText('chat.clearModelSearch'))
+  expect(view.queryByLabelText('providerSettings.nextModelPage')).toBeNull()
+  expect(view.getByTestId(favoriteId(a.id))).toBeSelected()
+  expect(onSwitchModel).not.toHaveBeenCalled()
+})
+
+it('retries removing unlisted favorites after restore without any configured connections', async () => {
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelFavorites: [{ providerId: 'absent', modelId: 'portable' }] } }))
+  saveSettings.mockRejectedValueOnce(new Error('fixture save failed'))
+  const { view, onSwitchModel } = await panel({ providers: [] })
+  await fireEvent.press(view.getByTestId('chat-model-scope-favorites'))
+  expect(view.getByText('portable')).toBeTruthy()
+  expect(view.queryByText('chat.noProviderConnected')).toBeNull()
+  await fireEvent.press(view.getByTestId(favoriteId('absent', 'portable')))
+  await waitFor(() => expect(view.getByText('chat.modelFavoriteSaveFailed')).toBeTruthy())
+  expect(view.queryByText('chat.modelFavoriteConnectionRemoved')).toBeNull()
+  await fireEvent.press(view.getByLabelText('chat.retryModelFavoriteSave'))
+  await waitFor(() => expect(view.queryByTestId('chat-model-favorite-save-error')).toBeNull())
+  expect(saveSettings.mock.calls[1][0].modelFavorites).toEqual([])
+  expect(view.getByText('chat.noFavoriteModels')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('chat-model-scope-all'))
+  expect(view.getByText('chat.noProviderConnected')).toBeTruthy()
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  expect(mockListModels).not.toHaveBeenCalled()
+})
+
 it('does not recreate a deleted connection favorite through a delayed save retry', async () => {
   saveSettings.mockRejectedValueOnce(new Error('fixture save failed'))
   const { view } = await panel()
@@ -1177,7 +1259,7 @@ describe('model display name persistence', () => {
     expect(saveSettings).not.toHaveBeenCalled()
   })
 
-  it('saves the retained draft after display name capacity is freed', async () => {
+  it('saves the retained draft after freeing display name capacity from a removed connection', async () => {
     const full = Array.from({ length: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT }, (_, index) => ({
       providerId: 'saved', modelId: `model-${index}`, displayName: `Name ${index}`,
     }))
@@ -1188,14 +1270,91 @@ describe('model display name persistence', () => {
     await fireEvent(view.getByLabelText('chat.modelDisplayName'), 'blur')
     await waitFor(() => expect(view.getByText('chat.modelDisplayNameLimit')).toBeTruthy())
     expect(saveSettings).not.toHaveBeenCalled()
-    await act(() => { useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: full.slice(1) } })) })
-    await fireEvent(view.getByLabelText('chat.modelDisplayName'), 'blur')
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    expect(view.queryByText('Name 127')).toBeNull()
+    await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'SAVED name model-0')
+    expect(view.getByText('Name 0')).toBeTruthy()
+    expect(view.queryByText('Name 1')).toBeNull()
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Name 0/))
+    expect(saveSettings).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
     await waitFor(() => expect(view.queryByText('chat.modelDisplayNameLimit')).toBeNull())
     expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe('Retained name')
     expect(saveSettings).toHaveBeenCalledTimes(1)
-    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual([
+    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual(full.slice(1))
+    await fireEvent.press(view.getByLabelText('chat.saveModelDisplayName'))
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2))
+    expect(saveSettings.mock.calls[1][0].modelDisplayAliases).toEqual([
       ...full.slice(1), { providerId: a.id, modelId: 'routing-alias', displayName: 'Retained name' },
     ])
+    expect(view.queryByLabelText('chat.saveModelDisplayName')).toBeNull()
+  })
+
+  it('excludes the current editor and cancels a saved display name reset before confirming another connection', async () => {
+    const aliases = [a, b].map(({ id }) => ({ providerId: id, modelId: 'routing-alias', displayName: 'Shared' }))
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: aliases } }))
+    const { view, onSwitchModel } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    const reset = /chat.resetModelDisplayName.*Shared.*connection-b.example.invalid.*routing-alias/
+    expect(view.getAllByLabelText(/chat.resetModelDisplayName.*Shared/)).toHaveLength(1)
+    await fireEvent.press(view.getByLabelText(reset))
+    await fireEvent.press(view.getByLabelText('common.cancel'))
+    expect(saveSettings).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByLabelText(reset))
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1))
+    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual([aliases[0]])
+    expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe('Shared')
+    expect(view.queryByLabelText('chat.manageModelDisplayNames')).toBeNull()
+    expect(onSwitchModel).not.toHaveBeenCalled()
+    expect(mockUpdateConversation).not.toHaveBeenCalled()
+  })
+
+  it('dismisses a reset confirmation when the same conversation switches to that model', async () => {
+    const alias = { providerId: a.id, modelId: 'upstream-shared', displayName: 'Other model' }
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: [alias] } }))
+    const { view, chat, onSwitchModel } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Other model/))
+    expect(view.getByLabelText('chat.confirmModelDisplayNameReset')).toBeTruthy()
+    await view.rerender(<ChatOptionsPanel conversation={{ ...chat, model: alias.modelId }}
+      provider={a} switchableProviders={[a, b]} colors={getColors('light', mockThemeId)} maxHeight={780}
+      placement="sheet" scope="full" onSwitchModel={onSwitchModel} onClose={jest.fn()} />)
+    expect(view.queryByLabelText('chat.confirmModelDisplayNameReset')).toBeNull()
+    expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe(alias.displayName)
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  it.each(['retry', 'replace'] as const)('keeps the failed last saved display name reset actionable: %s', async action => {
+    const alias = { providerId: 'removed', modelId: 'lost', displayName: 'Former name' }
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: [alias] } }))
+    saveSettings.mockRejectedValueOnce(new Error('fixture write failed'))
+    const { view } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Former name/))
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
+    await waitFor(() => expect(view.getByText('chat.modelDisplayNameSaveFailed')).toBeTruthy())
+    expect(useSettingsStore.getState().settings.modelDisplayAliases).toBeUndefined()
+    expect(view.queryByLabelText('common.cancel')).toBeNull()
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    expect(view.queryByLabelText('common.retry')).toBeNull()
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    const replacement = [{ ...alias, displayName: 'Replaced' }]
+    if (action === 'replace') await act(async () => { await useSettingsStore.getState().updateSettings({ modelDisplayAliases: replacement }) })
+    await fireEvent.press(view.getByLabelText('common.retry'))
+    await waitFor(() => expect(view.queryByText('chat.modelDisplayNameSaveFailed')).toBeNull())
+    expect(saveSettings).toHaveBeenCalledTimes(2)
+    if (action === 'replace') {
+      expect(view.getByText('chat.modelDisplayNameResetConflict')).toBeTruthy()
+      expect(view.getByText('Replaced')).toBeTruthy()
+      expect(useSettingsStore.getState().settings.modelDisplayAliases).toEqual(replacement)
+    } else {
+      expect(saveSettings.mock.calls[1][0].modelDisplayAliases).toBeUndefined()
+      expect(view.queryByLabelText('chat.manageModelDisplayNames')).toBeNull()
+    }
   })
 
   it('persists a submitted draft once when submit and blur overlap', async () => {

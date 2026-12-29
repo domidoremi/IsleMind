@@ -61,17 +61,20 @@ export type AssistantConversationProviderAdmissionPortOutcome<
       TModelConfig
     >
 
+export interface AssistantConversationProviderAdmissionTarget {
+  readonly conversationId: string
+  readonly assistantMessageId: string
+  readonly signal: AbortSignal
+}
+
 export interface AssistantConversationProviderAdmissionInput<
   TConversation,
   TProviders,
   TSettings,
-> {
-  readonly conversationId: string
-  readonly assistantMessageId: string
+> extends AssistantConversationProviderAdmissionTarget {
   readonly conversation: TConversation
   readonly providers: TProviders
   readonly settings: TSettings
-  readonly signal: AbortSignal
 }
 
 export interface AssistantConversationProviderAdmissionRuntimeDependencies<
@@ -89,12 +92,13 @@ export interface AssistantConversationProviderAdmissionRuntimeDependencies<
     readonly providers: TProviders
     readonly settings: TSettings
     readonly signal: AbortSignal
-  }): Promise<AssistantConversationProviderAdmissionPortOutcome<
+  }, target: AssistantConversationProviderAdmissionTarget): Promise<AssistantConversationProviderAdmissionPortOutcome<
     TReadyConversation,
     TProvider,
     TModelConfig,
     TErrorCode
   >>
+  prepareProjection?(target: AssistantConversationProviderAdmissionTarget): boolean
   buildSetupGuide(): string
   translate(
     key: string,
@@ -187,8 +191,14 @@ export function createAssistantConversationProviderAdmissionRuntime<
       providers: input.providers,
       settings: input.settings,
       signal: input.signal,
-    })
+    }, input)
     if (admission.kind === 'cancelled') return admission
+    // Stop can settle between the lookup and this continuation. Preserve a
+    // normalized ready result for persistence, but never project a stale trace
+    // or replace a newer reply with the old lookup's failure.
+    if (dependencies.prepareProjection?.(input) === false) {
+      return admission.kind === 'ready' ? admission : { kind: 'cancelled' }
+    }
 
     if (admission.kind === 'setup_required') {
       dependencies.projectTerminalFailure({

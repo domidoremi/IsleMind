@@ -99,8 +99,10 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   return {
     context, native, presentations, routes, reads, writes, timers, starts, stops,
     async ready(initialErrors = 0, overrides = {}) {
-      context.__stage9BootstrapReady({ initialErrors }, chat)
-      const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+      const stage9Bootstrap = { initialErrors }
+      context.__stage9BootstrapReady(stage9Bootstrap, chat)
+      this.commitRoot = () => context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true, stage9Bootstrap })
+      const dispose = this.commitRoot()
       presentations.shift().resolve({ clock: 'android-uptime', pid: 42, startupInterrupted: false,
         uptimeMs: 80, activityElapsedMs: 5, processElapsedMs: 10, ...overrides })
       await flush()
@@ -243,7 +245,7 @@ async function batchFixture({ chat, historyStore, store = usageStore() } = {}) {
       const observation = f.start(args)
       await Promise.race([observation, flush()])
       const index = f.starts.length, uptimeMs = 81 + offset + 5 + index
-      f.commit()
+      f.commit({ queryKey: JSON.stringify([{ ...overviewFilter, endAt: store.current.records[0].completedAt }, 0]) })
       f.presentations.shift().resolve({ uptimeMs, processElapsedMs: uptimeMs - 70, activityElapsedMs: uptimeMs - 75,
         memorySamples: [{ clock: 'android-uptime', atMs: 85 + offset, bytes: 1024 * index }] })
       offset += 100
@@ -269,7 +271,7 @@ async function historyBatch(store) {
   batch.options.history = history
   batch.options.shell = command => {
     if (command === 'pidof com.islemind.stage9') return '42'
-    if (command === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+    if (command === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'topResumedActivity=ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
     throw new Error('Unexpected command: ' + command)
   }
   return { ...batch, chat, rows }
@@ -318,13 +320,46 @@ test('a chat change while the native Usage presentation is pending invalidates t
   await f.change('remove', workload)
 })
 
-for (const change of ['active history', 'stored history', 'sample history', 'unmeasured events']) {
+test('Usage rejects 1000 empty bodies at presentation even with the original IDs, count and storage', async () => {
+  const { f, options, chat, rows } = await historyBatch()
+  const history = { conversationId: chat.currentId, activeMessages: options.history.expectedMessages, historyRows: 1 }
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'sample-history', ...workload, history })
+  await flush()
+  f.commit()
+  for (const message of chat.conversations[0].messages) message.content = ''
+  f.presentations.shift().resolve(rendered)
+  await assert.rejects(pending, /history fixture changed/)
+  assert.equal(rows[0].messages.filter(m => m.content).length, 1000)
+  assert.deepEqual(f.stops, f.starts)
+  await f.change('remove', workload)
+})
+
+test('Usage takes the final heap reading before rechecking live message content', async () => {
+  const { f, options, chat } = await historyBatch()
+  const history = { conversationId: chat.currentId, activeMessages: options.history.expectedMessages, historyRows: 1 }
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'sample-history', ...workload, history })
+  await flush()
+  f.commit()
+  const message = chat.conversations[0].messages[0], { content } = message
+  Object.defineProperty(message, 'content', { get() { f.context.performance.memory.usedJSHeapSize = 1800; return content } })
+  f.context.performance.memory.usedJSHeapSize = 1200
+  f.presentations.shift().resolve(rendered)
+  const receipt = await pending
+  assert.equal(receipt.memoryAfter.usedJSHeapSize, 1200)
+  assert.equal(f.context.performance.memory.usedJSHeapSize, 1800)
+  await f.change('remove', workload)
+})
+
+for (const change of ['active history', 'message body', 'stored history', 'sample history', 'unmeasured events']) {
   test('Usage rejects changed ' + change + ' but restores only its own seed', async () => {
     const { options, commands, store, original, chat, rows, f } = await historyBatch()
     await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
       const receipt = await options.command(name, args)
       if (name === 'usage-ui-observe' && f.starts.length === 1) {
         if (change === 'active history') chat.conversations[0].messages.pop()
+        if (change === 'message body') chat.conversations[0].messages[500].content = ''
         if (change === 'stored history') rows[0].messages[0].content = 'Changed fixture'
         if (change === 'sample history') receipt.history = { ...receipt.history, conversationId: 'old' }
         if (change === 'unmeasured events') receipt.androidObservation.workload.streamEvents = 17
@@ -345,6 +380,21 @@ async function retainedBatch() {
   return batch
 }
 
+test('retained Usage rejects a changed request start before sampling even with all original row IDs and counts', async () => {
+  const { options, store, commands, f } = await retainedBatch()
+  const rows = store.current.records
+  // The portable snapshot still sorts by occurrence, but this request now
+  // falls off the first 100 requests and into a different statistics bucket.
+  rows[0].execution.requestStartedAt = rows.at(-1).occurredAt - 86_400_000
+  const changed = structuredClone(store.current)
+  await assert.rejects(collectUsageBatch(options), /Usage fixture identity changed/)
+  assert.deepEqual(commands.map(c => c.name), ['history-fixture-inspect', 'usage-fixture-inspect'])
+  assert.equal(f.starts.length, 0)
+  assert.equal(f.routes.length, 0)
+  assert.equal(store.writes, 1)
+  assert.deepEqual(structuredClone(store.current), changed)
+})
+
 test('one retained Usage observation can be checked offline against the preceding stream end', async () => {
   const { options, chat } = await retainedBatch()
   const history = { conversationId: chat.currentId, activeMessages: 1000, historyRows: 1 }
@@ -354,7 +404,8 @@ test('one retained Usage observation can be checked offline against the precedin
     activityStart: 75, previousEnd: 81, sequence: 0 }
   const original = structuredClone({ receipt, context })
   assert.deepEqual(validateUsageObservation(receipt, context), {
-    sample: { ...receipt.androidObservation, runId: options.status.runId, sampleId },
+    sample: { ...receipt.androidObservation, runId: options.status.runId, sampleId,
+      hermesHeapEndpoints: { beforeUsedBytes: 1024, afterUsedBytes: 1024 } },
     metrics: { latencyMs: 6, maxObservedMemoryBytes: 1024, maxUnobservedGapMs: 4 }, attempt: 1,
   })
   assert.deepEqual({ receipt, context }, original)
@@ -419,6 +470,9 @@ test('Usage batch drives the isolated entry 30 times, retains raw samples and re
   assert.equal(result.scenario, 'usage-load')
   assert.deepEqual(result.latency, { count: 30, minMs: 6, maxMs: 35, p50Ms: 20, p95Ms: 34, percentileMethod: 'nearest-rank' })
   assert.equal(result.maxObservedMemoryBytes, 30720)
+  assert.equal(result.memoryObservation.singleReadingWindows, 30)
+  assert.deepEqual(result.memoryObservation.windowMaxima, { p50Bytes: 15 * 1024, p95Bytes: 29 * 1024,
+    percentileMethod: 'nearest-rank', maxSampleId: events.at(-2).receipt.sampleId })
   assert.equal(result.maxUnobservedGapMs, 31)
   assert.equal(events.length, 33)
   assert.deepEqual(events[0].fixture, commands[0].args)
@@ -429,6 +483,21 @@ test('Usage batch drives the isolated entry 30 times, retains raw samples and re
   assert.deepEqual(commands.at(-1).args, commands[0].args)
   assert.deepEqual(f.stops, f.starts)
   assert.deepEqual(structuredClone(store.current), original)
+})
+
+test('Usage reports a signed endpoint change and never turns unavailable heap data into zero', async () => {
+  const { options, events } = await batchFixture()
+  let count = 0
+  const result = await collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'usage-ui-observe') {
+      count++
+      receipt.memoryAfter.usedJSHeapSize = count === 2 ? 900 : count === 3 ? null : 800
+    }
+    return receipt
+  } })
+  assert.deepEqual(result.hermesHeapEndpoints, { scope: events[2].receipt.memoryScope, validPairs: 29, missingPairs: 1,
+    maxDelta: { sampleId: events[3].receipt.sampleId, beforeUsedBytes: 1024, afterUsedBytes: 900, deltaBytes: -124 } })
 })
 
 test('Usage batch rejects a stale launch, non-offline package or invalid workload before sending any command', async () => {
@@ -458,6 +527,11 @@ for (const [reason, mutate] of [
   ['wrong sample', result => { result.sampleId = 'other' }],
   ['wrong process', result => { result.startupReference.pid++ }],
   ['missing font proof', result => { delete result.startupReference.fontsLoaded }],
+  ['missing foreground proof', result => { delete result.lifecycleScope }],
+  ['interrupted foreground', result => { result.lifecycleScope = 'interrupted' }],
+  ['unfinished pricing', result => { result.pricingState = 'loading' }],
+  ['another overview page', result => { result.queryKey = JSON.stringify([{ ...overviewFilter, endAt: result.seededAt }, 100]) }],
+  ['excluded newest request', result => { result.queryKey = JSON.stringify([{ ...overviewFilter, endAt: result.seededAt - 10 }, 0]) }],
   ['another sample presentation', result => { result.presented.commandId = 'old-2' }],
   ['restarted attempt counter', result => { result.presented.commandId = result.sampleId + '-1' }],
   ['different presentation clock', result => { result.presented.clock = 'hermes-performance-now' }],
@@ -469,7 +543,12 @@ for (const [reason, mutate] of [
     result.androidObservation.end.atMs = end
   }],
   ['overlapping intervals', result => { result.androidObservation.start.atMs = 81 }],
+  ['zero-duration presentation', result => {
+    const { start, end, memorySamples } = result.androidObservation
+    start.atMs = memorySamples[0].atMs = end.atMs
+  }],
   ['missing memory', result => { result.androidObservation.memorySamples = [] }],
+  ['invalid Hermes heap', result => { result.memoryAfter.usedJSHeapSize = '1024' }],
   ['changed sampler', result => { result.androidObservation.memorySampleIntervalMs++ }],
 ]) {
   test('Usage batch retains prior observations, rejects ' + reason + ' and cleans up without replacement samples', async () => {
@@ -663,7 +742,7 @@ for (const reason of ['timeout', 'background', 'unmount']) {
     assert.deepEqual(f.stops, f.starts)
     assert.equal(f.timers.size, 0)
     assert.equal(f.routes.length, 0)
-    if (reason === 'unmount') f.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+    if (reason === 'unmount') f.commitRoot()
     f.transition('active')
     const next = f.start()
     gate.resolve()
@@ -708,6 +787,7 @@ test('a new launch or process cannot take ownership of a pending Usage presentat
 test('Usage rejects cross-process, stale, mixed clock, out-of-interval and missing native observations', async () => {
   const point = { clock: 'android-uptime', atMs: 87, bytes: 1024 }
   for (const patch of [{ commandId: 'older' }, { pid: 50 }, { clock: 'hermes-performance-now' }, { uptimeMs: 80 },
+    { uptimeMs: 81, processElapsedMs: 11, activityElapsedMs: 6, memorySamples: [{ ...point, atMs: 81 }] },
     { processElapsedMs: 29 }, { activityElapsedMs: 31 }, { processElapsedMs: 30.1 },
     { memorySamples: [] }, { memorySamples: undefined }, { memorySamples: [point, { ...point, atMs: 83 }] },
     ...[{ clock: 'wall' }, { atMs: 80 }, { atMs: 101 }, { bytes: 0 }, { bytes: 1.5 }]

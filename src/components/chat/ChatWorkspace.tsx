@@ -80,7 +80,6 @@ interface ChatWorkspaceProps {
 
 export function ChatWorkspace(props: ChatWorkspaceProps) {
   const route = useRoute()
-  const draftSession = useChatWorkspaceDraftSession(props.conversation?.id ?? '__setup__')
   const foregroundConversationKey = useNavigationState(state => {
     const current = state.routes[state.index]
     return current?.name === 'index' || current?.name === 'chat/[id]' ? current.key : undefined
@@ -93,13 +92,20 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   // Execution observers stay in their existing workspace while it is covered.
   return <ChatComposerRetentionContext.Provider value={retainComposer}>
     <PageFeedbackBoundary scopeKey={props.conversation?.id}>
-    <ChatContextDraftProvider scopeKey={props.conversation?.id ?? '__setup__'}>
-      <ChatWorkspaceDraftContext.Provider value={draftSession}>
-        <ChatWorkspaceBody {...props} />
-      </ChatWorkspaceDraftContext.Provider>
-    </ChatContextDraftProvider>
+      <ChatContextDraftProvider scopeKey={props.conversation?.id}>
+        <ChatWorkspaceDraftOwner {...props} />
+      </ChatContextDraftProvider>
     </PageFeedbackBoundary>
   </ChatComposerRetentionContext.Provider>
+}
+
+function ChatWorkspaceDraftOwner(props: ChatWorkspaceProps) {
+  const dialog = useIsleDialog()
+  const onInserted = useCallback((title: string) => dialog.toast({ title, tone: 'mint' }), [dialog])
+  const draftSession = useChatWorkspaceDraftSession(props.conversation?.id ?? null, props.active === false ? undefined : onInserted)
+  return <ChatWorkspaceDraftContext.Provider value={draftSession}>
+    <ChatWorkspaceBody {...props} />
+  </ChatWorkspaceDraftContext.Provider>
 }
 
 function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDismissMessageFocus, showBack = false, embedded = false, initialDraft, initialDraftKey, restoreInitialDraftIfEmpty, initialRequestedOutputMode = 'auto', shellNavigation = false, topChromeInset = 0, showSetupEmptyState = true, runtimeRepairIntent, settingsTransitionActive = false, onHistory, onSettings }: ChatWorkspaceProps) {
@@ -197,9 +203,9 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
     keepChromeExpanded,
     showOptions,
   })
-  const applyQuickStartDraft = useCallback((draft: string, attachments: Attachment[] = [], restoreIfEmpty = false) => {
+  const applyQuickStartDraft = useCallback((draft: string, attachments: Attachment[] = [], restoreIfEmpty = false, insertedTitle?: string) => {
     if (!draft.trim() && attachments.length === 0) return
-    retainQuickStartDraft(draft, attachments, restoreIfEmpty)
+    retainQuickStartDraft(draft, attachments, restoreIfEmpty, insertedTitle)
     setShowOptions(false)
     setComposerPanel(null)
     markChromeActive()

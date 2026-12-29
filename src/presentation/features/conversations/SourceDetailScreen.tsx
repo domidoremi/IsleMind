@@ -35,7 +35,7 @@ import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
-import { WebSourceSnapshot } from './WebSourceSnapshot'
+import { CapturedSourceSnapshot, WebSourceSnapshot } from './WebSourceSnapshot'
 import { SourceExcerptAction } from './SourceExcerptAction'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useSourceReadingSession, useSourceReaderPosition, type SourceReadingSession } from './useSourceReadingSession'
@@ -48,61 +48,62 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   const { t } = useTranslation()
   const dialog = useIsleDialog()
   const params = useLocalSearchParams<{ conversationId?: string; messageId?: string; citationId?: string; kind?: string; url?: string; qaErrorBoundary?: string; qaCapture?: string; excerptScope?: string; documentId?: string; chunkId?: string; capturedAt?: string }>()
-  const conversationId = firstParam(params.conversationId)
+  const { excerptScope } = params
+  const excerptLink = excerptScope !== undefined
+  // A direct /source route can arrive without the Markdown or native link parser.
+  const validAddress = !excerptLink || ((excerptScope === 'captured' || excerptScope === 'saved')
+    && [params.conversationId, params.messageId, params.citationId].every(value => typeof value === 'string' && value.trim()))
+  const conversationId = validAddress ? firstParam(params.conversationId) : undefined
   const conversation = useChatStore((state) => state.conversations.find((item) => item.id === conversationId))
   const ensureConversationLoaded = useChatStore((state) => state.ensureLoaded)
   const [conversationRead, setConversationRead] = useState<{ id?: string; status: 'loading' | 'missing' | 'failed' }>({ status: 'loading' })
   const [readRetry, setReadRetry] = useState(0)
   const titleRef = useRef<View>(null)
-  const messageId = firstParam(params.messageId)
-  const citationId = firstParam(params.citationId)
+  const messageId = validAddress ? firstParam(params.messageId) : undefined
+  const citationId = validAddress ? firstParam(params.citationId) : undefined
   const message = conversation?.messages.find((item) => item.id === messageId)
   const citations = message?.citations ?? []
   const traces = useMemo(() => normalizeTraceStatuses(message ? collectVisibleProcessTraces(message) : [], message?.status ?? 'done'), [message])
   // Preserve the legacy default only when its identity resolves uniquely.
-  const selectedCitationId = citationId ?? citations[0]?.id
+  const selectedCitationId = citationId ?? (excerptLink ? undefined : citations[0]?.id)
   const citation = resolveCapturedCitation(citations, selectedCitationId)
   // A fragment can choose a section only inside the original citation's saved document.
-  const requestedSectionId = firstParam(params.excerptScope) === 'saved' && citation?.type === 'knowledge'
-    && firstParam(params.documentId) === citation.documentId ? firstParam(params.chunkId) : undefined
-  const capturedAt = firstParam(params.capturedAt)
-  const excerptUpdatedAt = requestedSectionId && capturedAt && Number.isFinite(Number(capturedAt)) && Number(capturedAt) >= 0 ? Number(capturedAt) : undefined
+  const requestedSectionId = excerptScope === 'saved' && citation?.type === 'knowledge' && citation.documentId
+    && params.documentId === citation.documentId && typeof params.chunkId === 'string' ? params.chunkId : undefined
+  const { capturedAt } = params
+  const excerptUpdatedAt = excerptScope === 'saved' && (requestedSectionId || citation?.type === 'memory')
+    && typeof capturedAt === 'string' && /^[0-9]+$/.test(capturedAt) && Number.isSafeInteger(Number(capturedAt)) ? Number(capturedAt) : undefined
   const explicitUrl = firstParam(params.url)
   const isLocalCitation = citation?.type === 'knowledge' || citation?.type === 'memory'
-  const rawWebUrl = (selectedCitationId !== undefined && !citation) || isLocalCitation ? undefined : firstSafeParam(explicitUrl, citation?.url)
+  const rawWebUrl = excerptLink || (selectedCitationId !== undefined && !citation) || isLocalCitation ? undefined : firstSafeParam(explicitUrl, citation?.url)
   const [webKey, setWebKey] = useState(0)
   const [readerBackgroundState, setReaderBackgroundState] = useState<IsleBackgroundState>('idle')
 
-  const mode = firstParam(params.kind) === 'process' ? 'process' : 'source'
+  const mode = !excerptLink && firstParam(params.kind) === 'process' ? 'process' : 'source'
   const webPreviewSupported = Platform.OS !== 'web'
   const webUrl = mode === 'source' ? safeHttpUrl(rawWebUrl) : undefined
+  const externalUrl = webUrl ?? (mode === 'source' && citation ? safeHttpUrl(citation.url) ?? safeHttpUrl(citation.sourceUri) : undefined)
   const waitingForConversation = Boolean(conversationId && !conversation && (conversationRead.id !== conversationId || conversationRead.status !== 'missing'))
   const copyText = useMemo(() => {
     if (waitingForConversation) return ''
     if (mode === 'process') return buildSourceProcessTraceCopyText(traces)
-    return [citation?.title, citation?.url, citation?.excerpt].filter(text => text?.trim()).join('\n\n') || webUrl || ''
-  }, [citation, mode, traces, waitingForConversation, webUrl])
+    return [citation?.title, excerptLink ? externalUrl : citation?.url, citation?.excerpt].filter(text => text?.trim()).join('\n\n') || webUrl || ''
+  }, [citation, excerptLink, externalUrl, mode, traces, waitingForConversation, webUrl])
   const focused = useIsFocused()
-  const copyIdentity = useMemo(() => [conversationId, messageId, selectedCitationId, mode, copyText, focused], [conversationId, messageId, selectedCitationId, mode, copyText, focused])
-  const copyFeedback = useActionFeedback(copyIdentity)
-  const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
-  const committedCopyIdentity = useRef<typeof copyIdentity | undefined>(undefined)
-  useLayoutEffect(() => {
-    committedCopyIdentity.current = focused ? copyIdentity : undefined
-    return () => { committedCopyIdentity.current = undefined }
-  }, [copyIdentity, focused])
   // A new target or Refresh needs fresh state and callback ownership, not just a new WebView URI.
   const webReaderKey = JSON.stringify([conversationId, messageId, citation?.id, webUrl, webKey])
-  const readingIdentity = JSON.stringify([conversationId, messageId, selectedCitationId, requestedSectionId, mode, webUrl, webKey])
+  const readingIdentity = JSON.stringify([conversationId, messageId, selectedCitationId, citation?.type, citation?.documentId, citation?.chunkId,
+    excerptScope, requestedSectionId, excerptUpdatedAt, mode, webUrl, webKey])
   const { chrome: readingChrome, session: reading } = useSourceReadingSession(readingIdentity)
-  const externalUrl = webUrl ?? (mode === 'source' && citation ? safeHttpUrl(citation.url) ?? safeHttpUrl(citation.sourceUri) : undefined)
-  // Returning to the same address starts a new visit; old checks must stay canceled.
-  const externalTarget = useMemo(() => focused && externalUrl ? { url: externalUrl } : undefined, [conversationId, externalUrl, focused, messageId, selectedCitationId])
-  const committedExternalTarget = useRef<typeof externalTarget>(undefined)
+  // A return visit can restore its scroll offset, never its old actions or pending open checks.
+  const visit = useMemo(() => ({ readingIdentity, copyText, externalUrl, focused }), [readingIdentity, copyText, externalUrl, focused])
+  const copyFeedback = useActionFeedback(visit)
+  const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const committedVisit = useRef<typeof visit | undefined>(undefined)
   useLayoutEffect(() => {
-    committedExternalTarget.current = externalTarget
-    return () => { committedExternalTarget.current = undefined }
-  }, [externalTarget])
+    committedVisit.current = focused ? visit : undefined
+    return () => { committedVisit.current = undefined }
+  }, [focused, visit])
   const processBackgroundState: IsleBackgroundState = traces.some((trace) => trace.status === 'error')
     ? 'error'
     : traces.some((trace) => trace.status === 'pending' || trace.status === 'running')
@@ -173,30 +174,39 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   }
 
   async function copyCurrent() {
-    if (committedCopyIdentity.current !== copyIdentity || isWebClipboardWritePending()) return
+    if (committedVisit.current !== visit || isWebClipboardWritePending()) return
     if (copyText) await copyFeedback.run(() => writeClipboardText(copyText))
   }
 
   async function openExternal() {
-    if (!externalTarget || committedExternalTarget.current !== externalTarget) return
+    if (!externalUrl || committedVisit.current !== visit) return
     try {
-      const canOpen = await Linking.canOpenURL(externalTarget.url)
-      if (committedExternalTarget.current !== externalTarget) return
+      const canOpen = await Linking.canOpenURL(externalUrl)
+      if (committedVisit.current !== visit) return
       if (canOpen) {
-        await Linking.openURL(externalTarget.url)
+        await Linking.openURL(externalUrl)
         return
       }
     } catch {
       // Capability checks and launch attempts can both reject.
     }
-    if (committedExternalTarget.current === externalTarget) {
+    if (committedVisit.current === visit) {
       dialog.toast({ title: t('source.cannotOpen'), message: t('source.cannotOpenMessage'), tone: 'danger' })
     }
   }
 
-  const providerPassages = mode === 'source' && citation?.type === 'web'
-    ? <ProviderCitationPassages key={citation.id} value={citation.providerSupport} message={message} />
-    : null
+  function selectSource(id: string) {
+    if (committedVisit.current !== visit) return
+    router.setParams({ citationId: encodeURIComponent(id), kind: undefined, url: undefined, excerptScope: undefined,
+      documentId: undefined, chunkId: undefined, capturedAt: undefined })
+  }
+
+  const capturedActions = mode === 'source' && citation ? <>
+    {conversationId && messageId && citation.excerpt ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
+      title: citation.title, availableText: citation.excerpt, scope: 'captured',
+      ...(isLocalCitation ? { documentId: citation.documentId, chunkId: citation.chunkId } : {}) }} /> : null}
+    {citation.type === 'web' ? <ProviderCitationPassages key={citation.id} value={citation.providerSupport} message={message} /> : null}
+  </> : null
 
   return (
     <ThemeDetailFrame
@@ -236,8 +246,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
           minHeight: 0, paddingHorizontal: 12, paddingTop: 12, paddingBottom: layout.wide ? 16 : 0,
         }}>
           <WorkspaceSurface role="support" style={{ flex: layout.wide ? 1 : undefined, minHeight: 0, padding: 8 }}>
-          <SourceCitationNavigation citations={citations} selectedId={selectedCitationId} wide={layout.wide}
-            onSelect={id => router.setParams({ citationId: encodeURIComponent(id), url: undefined, excerptScope: undefined, documentId: undefined, chunkId: undefined, capturedAt: undefined })} />
+          <SourceCitationNavigation citations={citations} selectedId={selectedCitationId} wide={layout.wide} onSelect={selectSource} />
           </WorkspaceSurface>
         </View> : null}
         <View testID="source-reading-column" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -249,13 +258,18 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
             </View>
           ) : mode === 'process' ? (
             <ProcessReader key={readingIdentity} traces={traces} reading={reading} />
+          ) : citation && excerptLink && (excerptScope === 'captured' || citation.type === 'web') ? (
+            <CapturedSourceSnapshot key={readingIdentity} url={externalUrl} citation={citation} reading={reading}>
+              {capturedActions}
+              {citation.type === 'memory' || (citation.type === 'knowledge' && citation.documentId) ? (
+                <IsleButton label={t('source.currentSavedSource')} onPress={() => selectSource(citation.id)} />
+              ) : null}
+            </CapturedSourceSnapshot>
           ) : webUrl ? (
-            <WebReader key={webReaderKey} reading={reading} url={webUrl} citation={citation} context={<>
-              {conversationId && messageId && citation?.excerpt ? <SourceExcerptAction source={{ conversationId, messageId,
-                citationId: citation.id, title: citation.title, availableText: citation.excerpt, scope: 'captured' }} /> : null}{providerPassages}
-            </>} previewSupported={webPreviewSupported} onOpenExternal={openExternal} onBackgroundStateChange={setReaderBackgroundState} />
+            <WebReader key={webReaderKey} reading={reading} url={webUrl} citation={citation} context={capturedActions}
+              previewSupported={webPreviewSupported} onOpenExternal={openExternal} onBackgroundStateChange={setReaderBackgroundState} />
           ) : (
-            <LocalSourceReader reading={reading} citation={citation} context={providerPassages} conversationId={conversationId} messageId={messageId} messageTimestamp={message?.timestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} />
+            <LocalSourceReader reading={reading} citation={citation} context={capturedActions} conversationId={conversationId} messageId={messageId} messageTimestamp={message?.timestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} />
           )}
         </RenderGuard>
         </View>
@@ -385,10 +399,7 @@ function LocalSourceReader({ citation, conversationId, messageId, messageTimesta
   const [metadataKey, setMetadataKey] = useState<string>()
   const key = JSON.stringify([conversationId, messageId, citation?.type, citation?.id, citation?.documentId, citation?.chunkId])
   const metadataOpen = metadataKey === key
-  if (citation?.type === 'web') return <WebSourceSnapshot citation={citation} nativeFailure={false} context={<>
-    {conversationId && messageId && citation.excerpt ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
-      title: citation.title, availableText: citation.excerpt, scope: 'captured' }} /> : null}{context}
-  </>} reading={reading} />
+  if (citation?.type === 'web') return <WebSourceSnapshot citation={citation} nativeFailure={false} context={context} reading={reading} />
   if (!citation || !conversationId || !messageId || messageTimestamp === undefined) {
     return (
       <IsleEmptyState title={t('source.noSource')} description={t('source.noSourceMessage')} icon="source" />
@@ -405,8 +416,7 @@ function LocalSourceReader({ citation, conversationId, messageId, messageTimesta
         </IslePressable>
       </View>
       {citation.excerpt ? <Text selectable style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{citation.excerpt}</Text> : null}
-      {citation.excerpt ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id, title: citation.title,
-        documentId: citation.documentId, chunkId: citation.chunkId, availableText: citation.excerpt, scope: 'captured' }} /> : null}
+      {context}
       {metadataOpen ? <View style={{ gap: 12 }}>
         <Text style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{formatCitationMeta(citation, t)}</Text>
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
@@ -425,7 +435,6 @@ function LocalSourceReader({ citation, conversationId, messageId, messageTimesta
           {citation.chunkId ? <SourceMetaChip label={`chunk ${citation.chunkId.slice(0, 8)}`} /> : null}
         </View>
       </View> : null}
-      {context}
     </WorkspaceSurface>
   } />
 }

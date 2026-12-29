@@ -61,7 +61,7 @@ describe('Harness run ID admission', () => {
 
     expect(await fx.runtime.steer(id, 'Too late')).toMatchObject({ ok: false, error: { code: 'run_not_active' } })
     expect((await fx.persistence.list(id)).map(entry => entry.type)).not.toContain('run.steered')
-    expect(await fx.runtime.cancel(id)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+    expect(await fx.runtime.cancel(id)).toMatchObject({ ok: true, value: { status: 'cancelled', cancellationRequestedAt: 0 } })
   })
 
   it('finishes a paused cancellation during recovery even when its saved timestamp is zero', async () => {

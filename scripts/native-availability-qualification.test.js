@@ -195,62 +195,84 @@ test.each([
   expect(() => assertC4Preservation(before, after)).toThrow()
 })
 
+const sqliteTargets = require('../package.json').scripts['test:sqlite'].split(' ').filter(arg => arg.startsWith('./src/'))
+const sqliteCheck = 'real SQLite partition ran without failures/skips'
+const jestCheck = 'no skipped/failed Jest tests'
+
+function sqliteTestLog(files = sqliteTargets) {
+  return [
+    'bun test v1.4.2', ...files.map(name => `${name.slice(2)}:`),
+    ' 60 pass', ' 0 fail', ' 100 expect() calls', `Ran 60 tests across ${files.length} files. [1.20s]`,
+    'PASS scripts/native-availability-qualification.test.js', 'Tests: 1 passed, 1 total',
+  ].join('\n')
+}
+
 function c4EvidenceFixture(elapsedMs = 1) {
   const samples = count => Array(count).fill(elapsedMs)
-  const heap = () => ({ usedJSHeapSize: 1024, totalJSHeapSize: 2048 })
+  const heap = (usedJSHeapSize = 1024) => ({ usedJSHeapSize, totalJSHeapSize: usedJSHeapSize + 1024 })
   const storage = () => ({ history: { count: 500 }, current: { count: 201 }, dbBytes: 4096, walBytes: 4096,
     journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 }, foreignKeys: { foreign_keys: 1 },
     autoCheckpoint: { wal_autocheckpoint: 1000 } })
   const observation = (name, value) => ({ name, value })
+  const device = { model: 'M2007J3SC', serial: 'synthetic-device', fingerprint: 'synthetic-firmware',
+    android: '12', sdk: '31', abi: 'arm64-v8a,armeabi-v7a' }
   const receipt = observations => ({ completedAt: '2026-12-24T00:00:00Z', apkSha256: 'd'.repeat(64),
-    environmentBefore: { model: 'M2007J3SC' }, observations })
+    environmentBefore: { ...device, battery: '80%' }, environmentAfter: { ...device, battery: '75%' }, observations })
   const refresh = name => observation(name, { elapsedMs, commits: samples(1), cleanups: samples(1),
     frameIntervalsMs: samples(10), after: storage(), memoryBefore: heap(), memoryAfter: heap(), heapSamples: [heap()] })
   const final = receipt([
     observation('queries', { first: samples(30), detail: samples(30), filtered: samples(30), aggregates: samples(30),
       memoryBefore: heap(), memoryAfter: heap() }),
     observation('ui', { samples: Array.from({ length: 10 }, () => ({ elapsedMs })) }),
-    ...Array.from({ length: 10 }, (_, index) => refresh(`refresh-${index}`)),
     refresh('refresh-while-scrolling'),
+    ...Array.from({ length: 10 }, (_, index) => refresh(`refresh-${index}`)),
     ...Array.from({ length: 5 }, (_, index) => observation(`cleanup-${index}`, { elapsedMs, samples: samples(1),
       total: 1, after: storage(), integrity: { foreignKeyViolations: [] } })),
     ...['scroll-frames', 'refresh-scroll-frames'].map(name => observation(name, { native: { droppedReports: 0,
       frames: Array.from({ length: 100 }, () => ({ firstDraw: false, totalMs: elapsedMs, intendedVsyncNs: 1e9 })) } })),
     observation('payload-boundary', { atomic: true }),
     observation('maximum-payload-seed', { spec: { payload: 'maximum' }, maxNormalizedBytes: 4096, storage: storage() }),
-    observation('maximum-payload-queries', { detail: samples(30) }),
+    observation('maximum-payload-queries', { detail: samples(30), memoryBefore: heap(3072), memoryAfter: heap(3072) }),
   ])
   final.protocol = { acceptance: { ...C4_ACCEPTANCE }, uiScope: 'isolated-model-evidence-inspector' }
-  const startup = receipt([0, 500].flatMap(count => Array.from({ length: 10 }, (_, index) =>
-    observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: elapsedMs,
-      clock: 'android-uptime', pid: 42, startupInterrupted: false,
+  const startup = receipt([0, 500, 500, 0].flatMap((rows, block) => Array.from({ length: 5 }, (_, index) => {
+    const trial = block * 5 + index
+    return observation(`startup-${rows}-${block}-${index}`, { runId: `launch-${trial}`,
+      activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: (elapsedMs + 1) * (trial + 1),
+      clock: 'android-uptime', pid: 42 + trial, startupInterrupted: false,
       jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true, fontsLoaded: true,
       hermes: true, dev: false, availabilityHistoryReads: [], initialErrors: 0,
-      fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
+      fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } })
+  })))
   const runId = 'recovery-background'
   const lifecycle = [null, 'active', 'background', 'active'].map((state, at) => ({ state, at, runId, processStartUptimeMs: 70 }))
   const recovery = receipt([
-    ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { completed: true, orderAdvanced: true,
+    ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { interruption: kind, completed: true, orderAdvanced: true,
+      after: { database: `stage9-${kind}.db`, current: { count: 201 }, history: { count: 212 } },
       trustedEvidencePreserved: true, falseSuccessPrevented: true })),
     observation('pause-background', { state: 'paused', kind: 'background', runId, lifecycle: lifecycle.slice(0, 2) }),
     observation('actual-background', lifecycle.slice(0, 3)),
     observation('actual-foreground', { events: lifecycle }),
     observation('background-result', { lifecycle, storage: { current: { count: 201 }, history: { count: 204 } } }),
     ...Array.from({ length: 5 }, (_, index) => observation(`restart-${index}`, {
-      storage: { current: { count: 201 }, history: { count: 204 } },
+      storage: { database: 'stage9-transaction.db', current: { count: 201 }, history: { count: 212 } },
       integrity: { integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [] },
+      lifecycle: [{ state: 'active', at: index, runId: `restart-fixture-${index}`, processStartUptimeMs: 71 + index }],
     })),
   ])
   return {
     'final/measurements.json': final,
     'startup-qualified/measurements.json': startup,
     'recovery/measurements.json': recovery,
+    'qualified-install/device-environment.json': { ...device },
     'qualified-install/installation.json': { uid: '10002',
       identity: { sha256: 'd'.repeat(64), internet: false, backup: false, sharedUid: false } },
     // These are synthetic receipt fields, not claims that host/device gates were run.
     'gates/gates.json': Array.from({ length: 24 }, (_, index) => ({ name: `synthetic-gate-${index}`, exitCode: 0 })),
-    'gates/jest.json': { numFailedTests: 0, numPendingTests: 0, numPassedTests: 1, numPassedTestSuites: 1 },
-    'gates/test.log': '30 pass\n0 fail\nRan 30 tests across 6 files\n',
+    'gates/jest.json': { success: true, wasInterrupted: false, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+      numPassedTests: 1, numTotalTests: 1, numPassedTestSuites: 1, numTotalTestSuites: 1,
+      numFailedTestSuites: 0, numRuntimeErrorTestSuites: 0, numPendingTestSuites: 0 },
+    'gates/test.log': sqliteTestLog(),
     'install/preservation-before.json': preservationSnapshot(),
     'preservation/preservation-final.json': preservationSnapshot(),
     'retention/measurements.json': receipt([observation('age-only-cleanup', {
@@ -305,9 +327,193 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
     expect(verdict.schema).toBe('islemind.native-availability-verdict.v1')
     expect(verdict.passed).toBe(true)
     expect(verdict.checks.every(check => check.passed)).toBe(true)
+    expect(verdict.checks.find(check => check.name === sqliteCheck).evidence).toMatchObject({ suites: sqliteTargets.length, passed: 60 })
     for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
       expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
     }
+  })
+})
+
+function replaceDeviceFields(inputs, fields) {
+  Object.assign(inputs['qualified-install/device-environment.json'], fields)
+  for (const [name, receipt] of Object.entries(inputs)) {
+    if (!name.endsWith('/measurements.json')) continue
+    Object.assign(receipt.environmentBefore, fields)
+    Object.assign(receipt.environmentAfter, fields)
+  }
+}
+
+test.each([
+  ['recovery on a second phone of the same model', inputs => {
+    const recovery = inputs['recovery/measurements.json']
+    recovery.environmentBefore.serial = recovery.environmentAfter.serial = 'other-phone'
+  }],
+  ['device switched during launch trials', inputs => { inputs['startup-qualified/measurements.json'].environmentAfter.serial = 'other-phone' }],
+  ['different installed device', inputs => { inputs['qualified-install/device-environment.json'].serial = 'other-phone' }],
+  ['missing final environment', inputs => { delete inputs['final/measurements.json'].environmentAfter }],
+  ['different retention firmware', inputs => { inputs['retention/measurements.json'].environmentBefore.fingerprint = 'other-firmware' }],
+  ['different ABI', inputs => { inputs['recovery/measurements.json'].environmentAfter.abi = 'armeabi-v7a' }],
+  ['blank identifiers throughout', inputs => replaceDeviceFields(inputs, { serial: ' ' })],
+  ['different Android version throughout', inputs => replaceDeviceFields(inputs, { android: '13', sdk: '33' })],
+  ['missing ARM64 support throughout', inputs => replaceDeviceFields(inputs, { abi: 'armeabi-v7a' })],
+  ['missing APK identity throughout', inputs => {
+    delete inputs['qualified-install/installation.json'].identity.sha256
+    for (const [name, receipt] of Object.entries(inputs)) {
+      if (name.endsWith('/measurements.json')) delete receipt.apkSha256
+    }
+  }],
+  ['incomplete retention run', inputs => { delete inputs['retention/measurements.json'].completedAt }],
+])('C4 CLI rejects inconsistent device evidence: %s', (_, mutate) => {
+  const inputs = c4EvidenceFixture()
+  mutate(inputs)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual(['final APK identity and authorized hardware'])
+    expect(result.stdout).not.toContain('other-phone')
+  })
+})
+
+const startupCheck = 'startup impact and no eager history reads'
+const restartCheck = 'five restart/recovery integrity checks'
+test.each([
+  ['startup-qualified', 'startup-0-3-4', 'startup-0-0-4', startupCheck],
+  ['startup-qualified', 'startup-500-1-0', 'startup-500-0-0', startupCheck],
+  ['final', 'refresh-while-scrolling', 'refresh-0', 'refresh writes and bounded retention'],
+  ['final', 'refresh-9', 'refresh-10', 'refresh writes and bounded retention'],
+  ['final', 'cleanup-4', 'cleanup-0', 'bounded age/count cleanup'],
+  ['recovery', 'restart-4', 'restart-5', restartCheck],
+])('C4 CLI rejects %s replacing %s with %s despite unchanged totals', (suite, name, replacement, checkName) => {
+  const inputs = c4EvidenceFixture()
+  inputs[`${suite}/measurements.json`].observations.find(item => item.name === name).name = replacement
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([checkName])
+  })
+})
+
+test.each([
+  ['repeated startup ID', startupCheck, starts => { starts[19].runId = starts[0].runId }],
+  ['overlapping startup', startupCheck, starts => { starts[1].uptimeMs-- }],
+  ['repeated restart ID', restartCheck, (_, runs) => { runs[4].lifecycle[0].runId = runs[0].lifecycle[0].runId }],
+  ['same process as background', restartCheck, (_, runs) => { runs[0].lifecycle[0].processStartUptimeMs = 70 }],
+  ['out-of-order process', restartCheck, (_, runs) => { runs[3].lifecycle[0].processStartUptimeMs = 80 }],
+  ['wrong database', restartCheck, (_, runs) => { runs[1].storage.database = 'stage9-background.db' }],
+  ['consistent loss since recovery', restartCheck, (_, runs) => { for (const run of runs) run.storage.history.count-- }],
+  ['missing counts', restartCheck, (_, runs) => { for (const run of runs) delete run.storage.history.count }],
+  ['wrong interruption', 'interrupted refresh: transaction', (_, runs, recovery) => {
+    recovery.find(o => o.name === 'recovery-transaction').value.interruption = 'between'
+  }],
+])('C4 CLI rejects nominally complete samples with %s', (_, checkName, mutate) => {
+  const inputs = c4EvidenceFixture()
+  const recovery = inputs['recovery/measurements.json'].observations
+  mutate(inputs['startup-qualified/measurements.json'].observations.map(o => o.value),
+    recovery.filter(o => o.name.startsWith('restart-')).map(o => o.value), recovery)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([checkName])
+  })
+})
+
+test('C4 CLI reads the exact SQLite partition from a colored Windows log in a different file order', () => {
+  const inputs = c4EvidenceFixture()
+  inputs['gates/test.log'] = sqliteTestLog([...sqliteTargets].reverse()).replaceAll('/', '\\')
+    .replace('60 pass', '\x1b[32m60 pass\x1b[0m').replaceAll('\n', '\r\n')
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(0)
+    expect(verdict.checks.find(check => check.name === sqliteCheck)).toMatchObject({ passed: true,
+      evidence: { suites: sqliteTargets.length, passed: 60 } })
+  })
+})
+
+test.each([
+  ['historical subset', '30 pass\n0 fail\nRan 30 tests across 6 files\n'],
+  ['failure ending in zero', '30 pass\n10 fail\nRan 30 tests across 6 files\n'],
+  ['omitted file', sqliteTestLog(sqliteTargets.slice(1))],
+  ['duplicate file', sqliteTestLog([sqliteTargets[1], ...sqliteTargets.slice(1)])],
+  ['different file', sqliteTestLog(['./src/unrelated.test.ts', ...sqliteTargets.slice(1)])],
+  ['mismatched file count', sqliteTestLog().replace(/across \d+ files/, 'across 6 files')],
+  ['mismatched test count', sqliteTestLog().replace('60 pass', '59 pass')],
+  ['incomplete run', sqliteTestLog().replaceAll('60 ', '2 ')],
+  ['nonzero failures', sqliteTestLog().replace('0 fail', '10 fail')],
+  ['missing failures count', sqliteTestLog().replace('0 fail', '')],
+  ['conflicting pass counts', sqliteTestLog().replace('60 pass', '61 pass\n60 pass')],
+  ['unfinished tests', sqliteTestLog().replace('0 fail', '1 todo\n0 fail')],
+  ['skipped tests', sqliteTestLog().replace('0 fail', '2 skip\n0 fail')],
+  ['additional summary', sqliteTestLog() + '\n30 pass\n0 fail\nRan 30 tests across 6 files\n'],
+])('C4 CLI rejects an invalid SQLite partition: %s', (_, log) => {
+  const inputs = c4EvidenceFixture()
+  inputs['gates/test.log'] = log
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([sqliteCheck])
+  })
+})
+
+test.each([
+  { success: false }, { wasInterrupted: true }, { numFailedTestSuites: 1, numRuntimeErrorTestSuites: 1 },
+  { numPendingTestSuites: 1 }, { numTodoTests: 1 }, { numTotalTests: 2 }, { numTotalTestSuites: 2 },
+])('C4 CLI rejects incomplete Jest results despite a passing test: %j', fields => {
+  const inputs = c4EvidenceFixture()
+  Object.assign(inputs['gates/jest.json'], fields)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([jestCheck])
+  })
+})
+
+test.each([
+  ['queries', 'memoryBefore', value => { value.memoryBefore.usedJSHeapSize = null }],
+  ['queries', 'memoryAfter', value => { delete value.memoryAfter.totalJSHeapSize }],
+  ['maximum-payload-queries', 'memoryBefore', value => { delete value.memoryBefore }],
+  ['maximum-payload-queries', 'memoryAfter', value => { value.memoryAfter.usedJSHeapSize = null }],
+  ['refresh-0', 'memoryBefore', value => { value.memoryBefore.totalJSHeapSize = 0 }],
+  ['refresh-1', 'memoryAfter', value => { value.memoryAfter.usedJSHeapSize = '1024' }],
+  ['refresh-2', 'heapSamples[0]', value => { value.heapSamples[0].usedJSHeapSize = -1 }],
+  ['refresh-3', 'heapSamples[0]', value => { value.heapSamples[0].totalJSHeapSize = null }],
+  ['refresh-while-scrolling', 'heapSamples[0]', value => {
+    value.heapSamples.unshift({ usedJSHeapSize: null, totalJSHeapSize: null })
+  }],
+])('C4 CLI rejects an invalid Hermes sample in %s %s', (name, field, mutate) => {
+  const inputs = c4EvidenceFixture()
+  mutate(finalObservation(inputs, name))
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(`Invalid Hermes heap sample: ${name}.${field}`)
+    expect(verdict).toBeUndefined()
+  })
+})
+
+test.each([
+  ['queries', 0, true],
+  ['maximum-payload-queries', 0, true],
+  ['maximum-payload-queries', 1, false],
+  ['refresh-while-scrolling', 1, false],
+])('C4 CLI checks the Hermes budget for %s at limit + %i bytes', (name, excess, passed) => {
+  const inputs = c4EvidenceFixture()
+  const operation = finalObservation(inputs, name)
+  const increase = C4_ACCEPTANCE.additionalUsedJsHeapBytes + excess
+  const peak = operation.memoryBefore.usedJSHeapSize + increase
+  const refreshing = name.startsWith('refresh-')
+  const sample = refreshing ? operation.heapSamples[0] : operation.memoryAfter
+  sample.usedJSHeapSize = peak
+  sample.totalJSHeapSize = peak + 1024
+  finalObservation(inputs, 'refresh-0').memoryBefore.totalJSHeapSize = peak + 2048
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(passed ? 0 : 1)
+    expect(verdict.passed).toBe(passed)
+    expect(verdict.metrics.memory).toEqual({ operationPeakIncreaseBytes: increase,
+      absoluteRefreshPeakUsedBytes: refreshing ? peak : 1024,
+      heapCapacityPeakBytes: peak + 2048, sampleCount: 11 })
+  })
+})
+
+test('C4 CLI still requires more than ten intermediate Hermes samples', () => {
+  const inputs = c4EvidenceFixture()
+  finalObservation(inputs, 'refresh-0').heapSamples = []
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual(['Hermes JS memory (not PSS)'])
+    expect(verdict.metrics.memory.sampleCount).toBe(10)
   })
 })
 
@@ -387,6 +593,14 @@ test.each(['scroll-frames', 'refresh-scroll-frames'].flatMap(name => [[name, 1, 
 )
 
 test.each([
+  ['duplicate frame capture', inputs => {
+    const rows = inputs['final/measurements.json'].observations
+    rows.push(rows.find(item => item.name === 'scroll-frames'))
+  }, 'duplicate required measurement: scroll-frames'],
+  ['mixed restart processes', inputs => {
+    const events = inputs['recovery/measurements.json'].observations.find(item => item.name === 'restart-1').value.lifecycle
+    events.push({ ...events[0], processStartUptimeMs: 200 })
+  }, 'AppState launch or process changed'],
   ['bootstrap-only startup', inputs => {
     delete inputs['startup-qualified/measurements.json'].observations[0].value.startupPhase
   }, 'Startup needs a committed fonts-ready navigation root'],

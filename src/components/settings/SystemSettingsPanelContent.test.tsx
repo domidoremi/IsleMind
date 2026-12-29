@@ -862,7 +862,9 @@ it('cancels a waiting Web picker and keeps file-selection cancellation out of re
   }
 })
 
-it.each([true, false])('returns Web import focus after the result closes when focus is lost: %s', async focusLost => {
+it.each([
+  ['current', true], ['current', false], ['away', true], ['returned', true],
+] as const)('returns Web import focus only to the same visit (%s, focus lost: %s)', async (visit, focusLost) => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const body = {}, outside = {}
   const ownerDocument = { body, activeElement: body }
@@ -877,7 +879,8 @@ it.each([true, false])('returns Web import focus after the result closes when fo
   })
   mockImportData.mockReturnValueOnce(result.promise)
   try {
-    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    const element = (focused: boolean) => <mockFocusContext.Provider value={focused}><SystemSettingsPanelContent panel="data" /></mockFocusContext.Provider>
+    const screen = await render(element(true))
     const importButton = () => screen.getByRole('button', { name: 'settings.importJson' })
     ownerDocument.activeElement = target
     await fireEvent(importButton(), 'press', { target, currentTarget: ownerDocument })
@@ -885,13 +888,16 @@ it.each([true, false])('returns Web import focus after the result closes when fo
     await act(() => result.resolve({ ok: false, kind: 'invalid', reason: 'operation_cancelled' }))
     expect(importButton()).toBeEnabled()
     expect(target.focus).not.toHaveBeenCalled()
+    if (visit !== 'current') await screen.rerender(element(false))
+    if (visit === 'returned') await screen.rerender(element(true))
     pending.mockReturnValue(false)
     await act(async () => {
       closeResult()
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     })
-    expect(ownerDocument.activeElement).toBe(focusLost ? target : outside)
-    expect(target.focus).toHaveBeenCalledTimes(focusLost ? 1 : 0)
+    const restore = visit === 'current' && focusLost
+    expect(ownerDocument.activeElement).toBe(restore ? target : focusLost ? body : outside)
+    expect(target.focus).toHaveBeenCalledTimes(restore ? 1 : 0)
     await screen.unmount()
     expect(unsubscribe).toHaveBeenCalledTimes(1)
   } finally {
@@ -997,10 +1003,11 @@ describe('restore confirmation focus lifetime', () => {
   beforeEach(() => { mockImportData.mockReset() })
   afterEach(() => { mockImportData.mockReset() })
 
-  async function restoreScreen() {
+  async function restoreScreen(loadingPreview?: Promise<void>) {
     const apply = jest.fn(async (_signal: AbortSignal) => imported)
     mockImportData.mockImplementation(async options => {
       options.onFileSelectionSettled?.()
+      if (loadingPreview) await loadingPreview
       let confirmed: boolean
       try { confirmed = await options.confirmRestore(preview) }
       catch { return failed }
@@ -1024,6 +1031,35 @@ describe('restore confirmation focus lifetime', () => {
     expect(mockDialog.notice).not.toHaveBeenCalled()
     expect(mockDialog.toast).not.toHaveBeenCalled()
   }
+
+  it.each([
+    ['web', false], ['web', true], ['android', false], ['android', true],
+  ] as const)('drops a %s restore preview loaded after blur (refocused: %s) without applying it', async (os, refocused) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const loading = deferred<void>()
+    const { screen, apply, button, press, focus } = await restoreScreen(loading.promise)
+    try {
+      await press()
+      expect(mockDialog.confirm).not.toHaveBeenCalled()
+      await focus(false)
+      if (refocused) await focus(true)
+      expect(button()).toBeDisabled()
+      await act(async () => { loading.resolve(); await loading.promise })
+      expect(mockDialog.confirm).not.toHaveBeenCalled()
+      expect(apply).not.toHaveBeenCalled()
+      expectNoRestoreFeedback(screen)
+      if (!refocused) await focus(true)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importDone' }))
+    } finally {
+      await act(async () => { loading.resolve(); await loading.promise })
+      await screen.unmount()
+      platform.restore()
+    }
+  })
 
   it.each(['web', 'android'] as const)('retires a pending %s review on blur, keeps its lock and ignores late approval after refocus', async os => {
     const platform = jest.replaceProperty(Platform, 'OS', os)
@@ -1185,6 +1221,34 @@ describe('imported memory review focus lifetime', () => {
     expect(mockDialog.notice).not.toHaveBeenCalled()
     expect(mockDialog.toast).not.toHaveBeenCalled()
   }
+
+  it('does not open a late memory review or navigate when the import finishes after refocus', async () => {
+    const saving = deferred<typeof imported>()
+    mockImportData.mockImplementationOnce(async options => {
+      options.onFileSelectionSettled?.()
+      return saving.promise
+    })
+    const { screen, button, press, focus } = await importedMemoryScreen()
+    try {
+      await press()
+      const signal = mockImportData.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      await focus(true)
+      expect(signal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      await act(async () => { saving.resolve(imported); await saving.promise })
+      expect(mockDialog.confirm).not.toHaveBeenCalled()
+      expect(router.push).not.toHaveBeenCalled()
+      expectNoMemoryReviewFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => { saving.resolve(imported); await saving.promise })
+      await screen.unmount()
+    }
+  })
 
   it('retires a pending review on blur and keeps the data command lock until its promise settles', async () => {
     const review = deferred<boolean>()
@@ -1385,8 +1449,30 @@ it('reports a browser backup as generated without presenting an expiring blob UR
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
 })
 
+it('asks to verify a shared backup and reports completion only after a retry saves to Downloads', async () => {
+  const uri = 'file:///app-private/backup.json'
+  mockExportData.mockResolvedValueOnce({ uri })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+  await fireEvent.press(exportButton)
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportReady', message: 'settings.exportShareReadyMessage', tone: 'amber',
+  })
+  expect(exportButton).toBeEnabled()
+  expect(mockExportData).toHaveBeenCalledTimes(1)
+
+  mockExportData.mockResolvedValueOnce({ uri, publicUri: 'content://media/downloads/42' })
+  await fireEvent.press(exportButton)
+  expect(mockExportData).toHaveBeenCalledTimes(2)
+  expect(mockDialog.notice).toHaveBeenLastCalledWith({
+    title: 'settings.exportDone', message: 'settings.exportDoneMessage', tone: 'mint',
+  })
+  expect(exportButton).toBeEnabled()
+})
+
 it.each([
   [{ uri: 'blob:http://localhost/oversized' }, 'settings.exportBrowserReadyMessage'],
+  [{ uri: 'file:///app-private/backup.json' }, 'settings.exportShareReadyMessage'],
   [{ uri: 'file:///app/backups.json', publicUri: 'content://media/downloads/42', sharingFailed: true }, 'settings.exportDownloadsWithoutSharing'],
 ] as const)('warns before reporting delivery and privacy details for an oversized backup: %j', async (file, message) => {
   mockExportData.mockResolvedValueOnce({ ...file, importLimitExceeded: true,
@@ -1804,7 +1890,7 @@ it('does not export private workspace contents after a late confirmation', async
 })
 
 describe('private export confirmation focus lifetime', () => {
-  const exported = { uri: 'file:///synthetic-private-backup.json' }
+  const exported = { uri: 'file:///synthetic-private-backup.json', publicUri: 'content://media/downloads/43' }
 
   beforeEach(() => { mockExportData.mockReset().mockResolvedValue(exported) })
   afterEach(() => { mockExportData.mockReset() })

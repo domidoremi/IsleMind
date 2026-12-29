@@ -22,6 +22,10 @@ function registerTypeScriptSupport() {
       return previousTsHook(module, filename)
     }
     const source = fs.readFileSync(filename, 'utf8')
+    const requireSource = module.require.bind(module)
+    module.require = request => requireSource(request.startsWith('@/')
+      ? path.join(root, 'src', request.slice(2))
+      : request)
     module._compile(transformTypeScriptModule(source, filename), filename)
   }
   hook.isProviderCompatibilityLiveSmokePlanHook = true

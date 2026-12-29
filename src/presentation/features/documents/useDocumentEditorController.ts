@@ -15,7 +15,11 @@ import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
+import type { DocumentTextMatch } from './documentTextSearch'
+import { revealDocumentTextMatch } from './revealDocumentTextMatch'
 import { resolveDocumentDraftState } from './documentDraftState'
+import { documentDateLabel } from './documentDatePresentation'
+import { documentMarkdownFilename } from './documentLibraryPresentation'
 import { captureDocumentCatalogSave, removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
 
 type WebEditorInput = TextInput & Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setSelectionRange' | 'scrollTop'>
@@ -28,17 +32,22 @@ type RecoveryError = 'recoveryLoadFailed' | 'recoverySaveFailed' | 'recoveryConf
 class RecoveryWriteError extends Error {}
 type EditorContent = {
   draft: DocumentDraft | null
+  /** Validated recovery text whose saved baseline could not be read. Never an editable draft. */
+  recoveryPreview?: DocumentDraft
+  /** The original is readable, but the recovery cursor is unknown. Never eligible for save or copy-as-new. */
+  savedPreview?: Pick<SavedDocument, 'title' | 'body'>
   /** One in-memory undo point; recovery stores only the current draft. */
   beforeRevision?: DocumentDraft
   saved: SavedDocument | null
   initialDraft: DocumentDraft | null
   loading: boolean
-  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'reloadFailed' | 'conflict' | null
+  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'createBlankFailed' | 'reloadFailed' | 'conflict' | null
   recoveryError: RecoveryError | null
   recoveryRetrying?: boolean
   clearingRecovery?: boolean
   operation: EditorOperation | null
   promotedId?: string
+  createdBlankId?: string
 }
 type EditorState = EditorContent & { scope: EditorScope }
 type RecoverySession = {
@@ -94,7 +103,7 @@ function parseEditorRouteParams({ id, conversationId, messageId }: EditorSearchP
 }
 
 export function useDocumentEditorController(repository: DocumentRepository) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
   const navigation = useNavigation<NavigationProp<ParamListBase & { 'documents/edit': EditorRouteParams }, 'documents/edit'>>()
   const params = parseEditorRouteParams(useLocalSearchParams<EditorSearchParams>())
@@ -108,7 +117,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   // Native events can queue edits and a command before React renders either one.
   const publishState = useCallback((next: EditorState) => {
     const previous = latestState.current
-    if (previous.scope !== next.scope || previous.draft?.body !== next.draft?.body) resetCopyFeedback()
+    if (previous.scope !== next.scope || previous.draft?.body !== next.draft?.body
+      || previous.recoveryPreview?.body !== next.recoveryPreview?.body || previous.savedPreview !== next.savedPreview) resetCopyFeedback()
     latestState.current = next
     setState(next)
   }, [resetCopyFeedback])
@@ -123,12 +133,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
+  const activeView = useRef(view)
+  useLayoutEffect(() => { activeView.current = view }, [view])
   const preview = view.mode === 'preview'
   const [writingFocused, setWritingFocused] = useState(false)
   const bodyInput = useRef<TextInput>(null)
   const bodySelection = useRef<BodySelection>({ start: 0, end: 0 })
   const bodyScroll = useRef(0)
-  const resumeWriting = useRef<{ focus: boolean } | null>(null)
+  const resumeWriting = useRef<{ focus: boolean; reveal?: boolean } | null>(null)
   const { dirty, canSave, status: saveStatus } = resolveDocumentDraftState({ draft, saved, initialDraft })
   const guardLeave = dirty || busy || !!clearingRecovery
   useAppUpdateBlocker(loading || guardLeave || view.panel !== null, 'document-edit')
@@ -274,12 +286,17 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (scope.invalidLink) { update(session, { error: 'invalidLink', loading: false }); return }
     const controller = new AbortController()
     const current = () => !controller.signal.aborted && isCurrent(session)
+    const recoveryPreview = () => {
+      const draft = session.recovery?.content?.draft
+      // An empty title is a valid intermediate edit, but cannot be saved to the library.
+      return draft && !draft.title.trim() ? { ...draft, title: t('documents.untitled') } : draft
+    }
     void (async () => {
       if (repository.draftRecovery) {
         let restored
         try { restored = await repository.draftRecovery.load(documentRecoveryKey(scope)) }
         catch {
-          if (current()) update(session, { recoveryError: 'recoveryLoadFailed' })
+          if (current()) update(session, { recoveryError: 'recoveryLoadFailed', recoveryPreview: recoveryPreview() })
           return
         }
         if (!current()) return
@@ -318,7 +335,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         update(session, { initialDraft: blank, draft: blank })
       }
     })().catch(() => {
-      if (current()) update(session, { error: 'loadFailed' })
+      if (current()) update(session, { error: 'loadFailed', recoveryPreview: recoveryPreview() })
     }).finally(() => { if (current()) update(session, { loading: false }) })
     return () => controller.abort()
     // Read only on entry or explicit retry; changing language must not discard an edit.
@@ -363,6 +380,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   useEffect(() => {
     if (promotedId && sessionRef.current?.scope === scope) navigation.setParams({ id: promotedId })
   }, [navigation, promotedId, scope])
+
+  // A separate document needs its own recovery read, not promotion of the unreadable cursor.
+  const createdBlankId = state.scope === scope ? state.createdBlankId : undefined
+  useFocusEffect(useCallback(() => {
+    if (createdBlankId && sessionRef.current?.scope === scope) navigation.setParams({ id: createdBlankId })
+  }, [createdBlankId, navigation, scope]))
 
   function matchesSnapshot(session: EditorSession, reviewedDraft: DocumentDraft | null, reviewedSaved: SavedDocument | null) {
     const current = latestState.current
@@ -502,6 +525,43 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }
 
   const restoreBlocked = Platform.OS === 'android' && busy
+  function applyBodySelection(input: TextInput, focus: boolean, reveal = false) {
+    const length = latestState.current.draft?.body.length ?? 0
+    const start = Math.min(bodySelection.current.start, length)
+    const end = Math.min(bodySelection.current.end, length)
+    if (Platform.OS === 'web') {
+      const element = input as WebEditorInput
+      if (reveal) {
+        if (focus) input.focus()
+        element.setSelectionRange?.(start, end, bodySelection.current.direction)
+        revealDocumentTextMatch(input as unknown as HTMLTextAreaElement, { start, end })
+      } else {
+        if (focus) input.focus()
+        element.setSelectionRange?.(start, end, bodySelection.current.direction)
+        element.scrollTop = bodyScroll.current
+      }
+    } else {
+      if (focus) input.focus()
+      input.setSelection?.(start, end)
+    }
+  }
+
+  function selectBodyText(match: DocumentTextMatch) {
+    const session = currentSession()
+    if (!session || !draft || !navigation.isFocused() || session.confirmation || latestState.current.operation
+      || !matchesSnapshot(session, draft, saved)) return false
+    bodySelection.current = { ...match, direction: 'forward' }
+    if (activeView.current.mode === 'preview') {
+      resumeWriting.current = { focus: true, reveal: true }
+      dispatchView({ type: 'mode', mode: 'write' })
+    } else {
+      resumeWriting.current = null
+      if (!bodyInput.current) return false
+      applyBodySelection(bodyInput.current, true, true)
+    }
+    return true
+  }
+
   useEffect(() => {
     const resume = resumeWriting.current
     // Android ignores focus requests while the input is disabled by a write.
@@ -512,15 +572,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       resumeWriting.current = null
       const input = bodyInput.current
       if (!input || !session || !isCurrent(session) || !navigation.isFocused()) return
-      if (resume.focus) input.focus()
-      const length = latestState.current.draft?.body.length ?? 0
-      const start = Math.min(bodySelection.current.start, length)
-      const end = Math.min(bodySelection.current.end, length)
-      if (Platform.OS === 'web') {
-        const element = input as WebEditorInput
-        element.setSelectionRange?.(start, end, bodySelection.current.direction)
-        element.scrollTop = bodyScroll.current
-      } else input.setSelection?.(start, end)
+      applyBodySelection(input, resume.focus, resume.reveal)
     })
     return () => cancelAnimationFrame(frame)
   }, [preview, restoreBlocked, scope, navigation])
@@ -542,6 +594,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       if (session.recovery) session.recovery.conflicted = true
       update(session, { recoveryError: 'recoveryConflict' })
     } else if (reason instanceof RecoveryWriteError) update(session, { recoveryError: 'recoverySaveFailed' })
+    else if (latestState.current.recoveryPreview) update(session, { error: 'saveFailed', recoveryError: null })
     else update(session, { error: reason instanceof DocumentConflictError ? 'conflict' : 'saveFailed' })
   }
   function begin(session: EditorSession, operation: EditorOperation) {
@@ -564,7 +617,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = currentSession()
     const { operation, loading, draft } = latestState.current
     if (!session || operation || loading || draft) return
-    update(session, { loading: true, error: null, recoveryError: null })
+    update(session, { loading: true, error: null, recoveryError: null, recoveryPreview: undefined, savedPreview: undefined })
     setReadAttempt(value => value + 1)
   }
 
@@ -576,13 +629,47 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     void requestRecovery(session, snapshot, true)
   }
 
+  const unreadableDraft = !loading && !draft && recoveryError === 'recoveryLoadFailed'
+    && !state.recoveryPreview && !state.savedPreview
+  const canCreateBlank = unreadableDraft && !invalidLink && !id && !conversationId && !messageId
+  async function createBlank() {
+    const session = currentSession()
+    if (!session || !canCreateBlank || latestState.current !== state || !navigation.isFocused() || !begin(session, 'save')) return
+    update(session, { error: null })
+    const commitCatalog = captureDocumentCatalogSave(repository)
+    let created: SavedDocument
+    try {
+      created = await repository.create({ title: t('documents.untitled'), body: '' })
+    } catch {
+      update(session, { error: 'createBlankFailed', operation: null })
+      return
+    }
+    update(session, { loading: true, createdBlankId: created.id, recoveryError: null, operation: null })
+    commitCatalog(created)
+  }
+
+  const canViewSaved = unreadableDraft && !!id && !busy
+  async function viewSaved() {
+    const session = currentSession()
+    if (!session || !id || !canViewSaved || latestState.current !== state || !navigation.isFocused()) return
+    update(session, { loading: true, error: null, recoveryError: null })
+    try {
+      const original = await repository.get(id, { signal: session.lifetime.signal })
+      update(session, { loading: false, recoveryError: 'recoveryLoadFailed', error: original ? null : 'notFound',
+        savedPreview: original ? { title: original.title, body: original.body } : undefined })
+    } catch {
+      update(session, { loading: false, recoveryError: 'recoveryLoadFailed', error: 'loadFailed' })
+    }
+  }
+
   async function save(asCopy = false) {
     const session = currentSession()
     const snapshot = latestState.current
-    const { draft, saved, error } = snapshot
-    const canWrite = asCopy ? !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
+    const { saved, error, recoveryPreview } = snapshot
+    const draft = asCopy && recoveryPreview ? recoveryPreview : snapshot.draft
+    const canWrite = asCopy ? !!recoveryPreview || !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
       : snapshot.recoveryError !== 'recoveryConflict' && resolveDocumentDraftState(snapshot).canSave
-    if (!session || !navigation.isFocused() || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
+    if (!session || snapshot.loading || !navigation.isFocused() || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
     if (!asCopy) update(session, { error: null })
     try {
       const retainOtherRecovery = asCopy && session.recovery?.conflicted
@@ -600,7 +687,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         // Retain further edits immediately, even while setParams is still pending.
         session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey({ id: result.id }), generation, null), null)
       }
-      update(session, { saved: result, draft: result, error: null, recoveryError: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
+      update(session, {
+        saved: result, draft: result, initialDraft: snapshot.initialDraft ?? result,
+        recoveryPreview: undefined, error: null, recoveryError: null,
+        ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}),
+      })
     } catch (reason) {
       failure(session, reason)
       return
@@ -663,10 +754,28 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   async function copyText() {
     if (!currentSession() || !navigation.isFocused()) return
-    const body = latestState.current.draft?.body
+    const { draft, recoveryPreview, savedPreview } = latestState.current
+    if (state.savedPreview !== savedPreview) return
+    const body = (draft ?? recoveryPreview ?? savedPreview)?.body
     if (!body?.length) return
     if (isWebClipboardWritePending()) return
     await copyFeedback.run(() => writeClipboardText(body))
+  }
+
+  function downloadText(download: (body: string, filename: string) => void) {
+    const session = currentSession()
+    const current = latestState.current
+    if (!session || session.confirmation || !navigation.isFocused() || current.loading || !current.draft?.body.length) return
+    const { title, body } = current.draft
+    const untitled = !current.saved && title === t('documents.untitled')
+    try {
+      // Dispatch in the user's click, independent of any pending clipboard write.
+      download(body, documentMarkdownFilename(untitled ? '' : title))
+    } catch {
+      dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
+      return
+    }
+    dialog.toast({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'info' })
   }
 
   async function acceptRevision(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean> {
@@ -700,6 +809,27 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     return true
   }
 
+  async function restoreReview() {
+    const session = currentSession()
+    const review = draft?.reviewContext
+    if (!session || !draft || !review || view.panel !== 'sources' || view.sourceTab !== 'review' || activeView.current !== view) return false
+    const fields: string[] = []
+    if (review.title !== draft.title) fields.push(t('documents.documentTitle'))
+    if (review.body !== draft.body) fields.push(t('documents.body'))
+    if (!fields.length) return false
+    const accepted = t('documents.review.acceptedAt', { time: documentDateLabel(review.acceptedAt, i18n.language) })
+    if (!await confirmCurrent(session, {
+      title: `${t('taskWorkspace.review')} · ${t('messageFocus.useVersion')}`,
+      message: `${accepted}\n${t('maintenanceExperience.restoreActions.replace')}: ${fields.join(' · ')}`,
+      confirmLabel: t('documents.revision.accept'), cancelLabel: t('common.cancel'),
+    })) return false
+    if (activeView.current !== view || !navigation.isFocused() || latestState.current.operation || !matchesSnapshot(session, draft, saved)) return false
+    const { error } = latestState.current
+    update(session, { draft: { ...draft, title: review.title, body: review.body }, beforeRevision: draft,
+      error: error === 'saveFailed' ? null : error })
+    return true
+  }
+
   async function removeReview() {
     const session = currentSession()
     if (!session || !draft?.reviewContext) return
@@ -709,10 +839,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }
 
   return {
+    recoveryPreview: state.scope === scope && !loading ? state.recoveryPreview : undefined,
+    savedPreview: state.scope === scope && !loading ? state.savedPreview : undefined,
+    createBlank: canCreateBlank ? createBlank : undefined,
+    viewSaved: canViewSaved ? viewSaved : undefined,
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
-    bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
-    save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
+    bodyInput, bodySelection, bodyScroll, selectBodyText, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
+    save, reload, remove, copyText, downloadText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery, recoveryRetrying,
   }

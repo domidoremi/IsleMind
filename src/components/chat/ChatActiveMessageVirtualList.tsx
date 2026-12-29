@@ -20,6 +20,7 @@ import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import { renderConversationHeaderSpacer } from './chatScreenFrame'
 import type { ComposerPanel } from './FloatingComposer'
 import { getMessageItemType } from './messageListNavigation'
+import { useChatSpeechVisibility } from './useChatMessageSpeech'
 import { useAppScrollIndicatorStyle } from '@/hooks/useAppScrollIndicatorStyle'
 
 type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
@@ -125,6 +126,7 @@ export function ChatActiveMessageVirtualList({
     startMessageMultiSelect,
     toggleSelectedMessage,
   } = feedState
+  useChatSpeechVisibility(conversation.id, display, getMessageActionSignal, multiSelectActive)
   const emptyConversationMinHeight = Math.max(
     0,
     viewportHeight - emptyConversationTopPadding - messageListBottomPadding,

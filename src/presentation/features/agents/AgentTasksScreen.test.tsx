@@ -7,7 +7,7 @@ import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, 
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
-import type { AgentTaskExecutionPlan } from '@/modules/tasks'
+import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan } from '@/modules/tasks'
 import { formatAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
@@ -53,6 +53,7 @@ function fixture(patch: Partial<AssistantRun> = {}) {
     providerId: 'provider', model: 'model', createdAt: 1, journalSequence: 2, status: 'paused', agentDefinition: definition,
     lifecycleCheckpoint: { recovery: 'resumable', effectCertainty: 'none', waitingReason: 'process_restart' }, ...patch } as AssistantRun
   const projections = new Set<AssistantRunProjection>()
+  const checks = new Set<(id: string) => void>()
   const unsubscribe = jest.fn()
   const runtime = { definitions: { list: jest.fn(async () => [definition]) }, listRuns: jest.fn(async () => [run]),
     get: jest.fn(async () => run), budget: jest.fn(async () => createRunBudget('run-1')),
@@ -60,12 +61,15 @@ function fixture(patch: Partial<AssistantRun> = {}) {
     activities: jest.fn(async (): Promise<OperationActivityPage> => ({ entries: [] })),
     effects: { list: jest.fn(async (): Promise<TaskEffectPage> => ({ entries: [] })), subscribe: jest.fn(() => () => {}) },
     subscribe: jest.fn((listener: AssistantRunProjection) => { projections.add(listener); return () => { projections.delete(listener); unsubscribe() } }),
+    subscribeExecutionCheck: (listener: (id: string) => void) => { checks.add(listener); return () => { checks.delete(listener) } },
+    hasUnconfirmedExecution: jest.fn((_id: string, _status: AssistantRun['status']) => false),
     backgroundEnabled: jest.fn(() => false), setBackground: jest.fn(async () => {}),
     start: jest.fn(async () => run), resume: jest.fn(async () => run), approve: jest.fn(async () => run),
     pause: jest.fn(async () => ({ ok: true, value: run })), cancel: jest.fn(async () => ({ ok: true, value: run })),
     steer: jest.fn(async () => ({ ok: true, value: run })), saveDocument: jest.fn(async () => ({})),
   }
   return { runtime: runtime as unknown as AgentTaskPort, mocks: runtime, run, unsubscribe,
+    check: (id: string) => { for (const listener of checks) listener(id) },
     emit: async (value: AssistantRun, entry: Partial<RunJournalEntry> = { type: 'run.paused' }, routeChanged?: true) => {
       for (const projection of projections) await projection({ run: value, journalEntry: entry, ...(routeChanged ? { routeChanged } : {}) } as Parameters<AssistantRunProjection>[0])
     } }
@@ -76,6 +80,7 @@ function scheduleFixture() {
   const listeners = new Set<() => void | Promise<void>>()
   let sequence = 0
   const port = {
+    newRunsEnabled: true as boolean,
     newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]) => {
       const saved: AgentTaskExecutionPlan = { ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }
@@ -83,13 +88,49 @@ function scheduleFixture() {
       for (const listener of listeners) void listener()
       return saved
     }),
+    findCreated: jest.fn(async (input: Parameters<AgentTaskSchedulePort['findCreated']>[0]) =>
+      records.find(record => record.id === input.id) ?? null),
     list: jest.fn(async () => records),
+    listAll: jest.fn(async () => records),
     listLatestOccurrences: jest.fn(async () => []),
     setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
+    withdrawClaimedOnce: jest.fn(async () => { throw new Error('Unexpected withdrawal') }),
+    remove: jest.fn(async (): Promise<void> => { throw new Error('Unexpected removal') }),
     subscribe: (listener: () => void | Promise<void>) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   } satisfies AgentTaskSchedulePort
   return { port, records }
 }
+
+it.each([true, false])('manages a source-less saved plan from the task workspace without creating or running a task (new runs enabled: %s)', async newRunsEnabled => {
+  const fx = fixture(), schedules = scheduleFixture(), openSource = jest.fn()
+  schedules.port.newRunsEnabled = newRunsEnabled
+  schedules.records.push({ id: 'orphan-plan', agentId: 'agent', agentRevision: 1, conversationId: 'removed-source%2F',
+    text: 'Future plan whose source was removed', firstDueAt: Date.UTC(2099, 0, 3), repeat: 'weekly',
+    enabled: true, revision: 1, nextDueAt: Date.UTC(2099, 0, 3), timeZone: 'UTC', analysisOnly: true })
+  schedules.port.remove.mockImplementationOnce(async () => { schedules.records.splice(0, 1) })
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port}
+    onOpenRun={jest.fn()} onOpenScheduleSource={openSource} onManageAgents={jest.fn()} />)
+  expect(view.queryByTestId('agent-task-schedules-toggle')).not.toBeNull()
+  expect(schedules.port.listAll).not.toHaveBeenCalled()
+  expect(view.queryByTestId('agent-task-schedule-create')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await view.findByTestId('agent-task-schedule-orphan-plan')
+  expect(schedules.port.listAll).toHaveBeenCalledWith({ afterId: undefined, limit: 21, signal: expect.any(AbortSignal) })
+  expect(schedules.port.list).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-source-orphan-plan'))
+  expect(openSource).toHaveBeenCalledWith('removed-source%2F')
+  const remove = () => view.getByTestId('agent-task-schedule-remove-orphan-plan')
+  await fireEvent.press(remove())
+  expect(schedules.port.remove).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(remove())
+  await waitFor(() => expect(view.queryByTestId('agent-task-schedule-orphan-plan')).toBeNull())
+  expect(schedules.port.remove.mock.calls).toEqual([['orphan-plan', 1]])
+  expect(schedules.port.newPlanId).not.toHaveBeenCalled(); expect(schedules.port.create).not.toHaveBeenCalled()
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(schedules.port.withdrawClaimedOnce).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
+  await view.unmount()
+})
 
 it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with the current saved Agent and read-only default, without starting a task', async repeat => {
   const fx = fixture(); const schedules = scheduleFixture(); const open = jest.fn()
@@ -110,12 +151,44 @@ it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with 
   await view.findByTestId('agent-task-schedule-created')
   expect(schedules.port.create).toHaveBeenCalledTimes(1)
   expect(schedules.port.create).toHaveBeenCalledWith({ id: 'synthetic-plan-1', conversationId: 'chat', agentId: 'agent',
-    agentRevision: 1, text: 'Synthetic scheduled analysis', firstDueAt: dueAt, repeat,
+    agentRevision: 1, agentDefinitionDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+    text: 'Synthetic scheduled analysis', firstDueAt: dueAt, repeat,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: true })
   expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', '')
   expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
   expect(schedules.port.setEnabled).not.toHaveBeenCalled()
   await view.unmount()
+})
+
+it('explains the rollback build before saving a plan and keeps a lost receipt check read-only', async () => {
+  const fx = fixture(), schedules = scheduleFixture()
+  const port = { ...schedules.port, newRunsEnabled: false }
+  port.create.mockImplementationOnce(async input => {
+    schedules.records.push({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })
+    throw new Error('Reply lost')
+  })
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  const toggle = () => view.getByTestId('agent-task-schedules-toggle')
+  expect(toggle().props.accessibilityValue.text).toBe('agentSchedules.runsSuspended')
+  expect(port.list).not.toHaveBeenCalled()
+  await fireEvent.press(toggle())
+  await view.findByText('agentSchedules.empty')
+  expect(view.getByText('agentSchedules.runsSuspendedHint')).toBeTruthy()
+  expect(view.queryByText('agentSchedules.foregroundOnly')).toBeNull()
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Later analysis')
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3)))
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.savePlan' }))
+  await view.findByText('agentSchedules.unconfirmed')
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  await view.findByText('agentSchedules.savedWhileSuspended')
+  await fireEvent.press(toggle())
+  expect(toggle().props.accessibilityValue.text).toBe('agentSchedules.savedWhileSuspended')
+  expect(port.create).toHaveBeenCalledTimes(1)
+  expect(port.findCreated).toHaveBeenCalledWith(port.create.mock.calls[0][0])
+  expect(port.setEnabled).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
 })
 
 it('keeps schedule timing source-local and refuses invalid dates or unavailable source/catalog without writing', async () => {
@@ -169,10 +242,117 @@ it('does not transfer manual background or independent-review choices to a sched
   await view.unmount()
 })
 
+it('checking a rolled-back future plan after the Agent disappeared never creates it or loses the draft', async () => {
+  const fx = fixture(); const schedules = scheduleFixture()
+  schedules.port.create.mockRejectedValueOnce(new Error('Write rolled back'))
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this schedule draft')
+  const time = formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  fx.mocks.definitions.list.mockResolvedValueOnce([])
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+  await view.findByText('agentTasks.noAgents')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  expect(schedules.records).toHaveLength(0)
+  expect(schedules.port.create).toHaveBeenCalledTimes(1)
+  expect(schedules.port.findCreated).toHaveBeenCalledWith(schedules.port.create.mock.calls[0][0])
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled()
+  expect(view.queryByTestId('agent-task-schedule-created')).toBeNull()
+  expect(view.queryByText('agentSchedules.unconfirmed')).toBeNull()
+  expect(view.getByText('agentSchedules.notSaved')).toBeTruthy()
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this schedule draft')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
+  expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [true, false].map(newRunsEnabled => ({ repeat, newRunsEnabled }))))(
+  'explains a removed $repeat plan without recreating it on a check (new runs enabled: $newRunsEnabled)', async ({ repeat, newRunsEnabled }) => {
+  const fx = fixture(), schedules = scheduleFixture()
+  schedules.port.newRunsEnabled = newRunsEnabled
+  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  schedules.port.findCreated.mockRejectedValueOnce(new AgentTaskExecutionPlanRetiredError())
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this removed-plan draft')
+  const time = formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+  await fireEvent(view.getByTestId('agent-task-schedule-repeat'), 'onChange', repeat)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  await view.findByText('agentSchedules.retired')
+  expect(view.queryByText('agentSchedules.unconfirmed')).toBeNull()
+  expect(view.queryByText('agentSchedules.notSaved')).toBeNull()
+  expect(view.queryByText('agentTasks.failed')).toBeNull()
+  expect(view.queryByRole('button', { name: 'agentSchedules.retryCreate' })).toBeNull()
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this removed-plan draft')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
+  expect(within(view.getByTestId('agent-task-schedule-repeat'))
+    .queryByText(`agentSchedules.repeat.${repeat}`)).not.toBeNull()
+  expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1); expect(schedules.port.create).toHaveBeenCalledTimes(1)
+  expect(schedules.port.findCreated).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  expect(view.getByText('agentSchedules.retired')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: newRunsEnabled ? 'agentSchedules.create' : 'agentSchedules.savePlan' }))
+  await view.findByTestId('agent-task-schedule-created')
+  expect(schedules.port.newPlanId).toHaveBeenCalledTimes(2); expect(schedules.port.create).toHaveBeenCalledTimes(2)
+  expect(schedules.port.create.mock.calls[1][0]).toEqual({ ...schedules.port.create.mock.calls[0][0], id: 'synthetic-plan-2' })
+  expect(schedules.port.findCreated).toHaveBeenCalledTimes(1)
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(schedules.port.remove).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('requires a future time before explicitly creating another plan after removal is confirmed', async () => {
+  const fx = fixture(), schedules = scheduleFixture()
+  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  schedules.port.findCreated.mockRejectedValueOnce(new AgentTaskExecutionPlanRetiredError())
+  const element = () => <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element()); await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this draft after the deadline')
+  const dueAt = Date.UTC(2099, 0, 3)
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt))
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(dueAt + 60_000)
+  try {
+    await view.rerender(element())
+    await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+    await view.findByText('agentSchedules.retired')
+    expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+    expect(schedules.port.create).toHaveBeenCalledTimes(1); expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1)
+    await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt + 3_600_000))
+    expect(view.getByTestId('agent-task-schedule-create')).toBeEnabled()
+    expect(schedules.port.create).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+    await view.findByTestId('agent-task-schedule-created')
+    expect(schedules.port.create.mock.calls[1][0]).toMatchObject({ id: 'synthetic-plan-2', firstDueAt: dueAt + 3_600_000 })
+  } finally { clock.mockRestore() }
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
 it('allows acknowledgement of the same unconfirmed plan after its deadline instead of duplicating or re-enabling it', async () => {
   const fx = fixture(); const schedules = scheduleFixture()
-  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
-    .mockImplementationOnce(async input => ({ ...input, enabled: true, revision: 2, nextDueAt: null }))
+  schedules.port.create.mockImplementationOnce(async input => {
+    schedules.records.push({ ...input, enabled: true, revision: 2, nextDueAt: null })
+    throw new Error('Reply lost')
+  })
   const element = () => <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
   const view = await render(element()); await view.findByTestId('agent-task-agent')
   await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
@@ -189,9 +369,10 @@ it('allows acknowledgement of the same unconfirmed plan after its deadline inste
     await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
   } finally { clock.mockRestore() }
   await view.findByTestId('agent-task-schedule-created')
-  expect(schedules.port.create).toHaveBeenCalledTimes(2)
+  expect(schedules.port.create).toHaveBeenCalledTimes(1)
   expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1)
-  expect(schedules.port.create.mock.calls[1][0]).toEqual(schedules.port.create.mock.calls[0][0])
+  expect(schedules.port.findCreated).toHaveBeenCalledWith(schedules.port.create.mock.calls[0][0])
+  expect(schedules.records).toMatchObject([{ nextDueAt: null }])
   expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(fx.mocks.start).not.toHaveBeenCalled()
   await view.unmount()
 })
@@ -552,6 +733,113 @@ it('finds and opens agent tasks with canonically equivalent search text', async 
   await view.unmount()
 })
 
+it.each(['running', 'queued'] as const)('rechecks a %s Agent after scope loss without replaying it or claiming a terminal result', async status => {
+  const fx = fixture({ status, lifecycleCheckpoint: undefined })
+  const run = { ...fx.run, agentName: 'Research' }
+  fx.mocks.listRuns.mockResolvedValue([run])
+  const operation = activityEntry('Synthetic operation')
+  fx.mocks.activities.mockResolvedValue({ entries: [{ ...operation, trace: { ...operation.trace, status: 'running' } }] })
+  const view = await render(<>
+    <AgentTasksScreen runtime={fx.runtime} onOpenRun={() => {}} onManageAgents={() => {}} />
+    <AgentRunScreen runtime={fx.runtime} runId={run.id} onFreshRun={() => {}} onOpenRun={() => {}} />
+  </>)
+  try {
+    await fireEvent.press(await view.findByTestId('agent-task-filter-active'))
+    expect(view.getByTestId('agent-task-run-1')).toBeOnTheScreen()
+    expect(view.getByTestId('agent-run-status')).toHaveProp('accessibilityState', { busy: status === 'running' })
+    await act(async () => fx.check('another-run'))
+    expect(fx.mocks.get).toHaveBeenCalledTimes(1)
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(1)
+
+    // No journal event: the final write rolled back and the original scope ended.
+    fx.mocks.hasUnconfirmedExecution.mockReturnValue(true)
+    await act(async () => fx.check(run.id))
+    expect(view.queryByTestId('agent-task-run-1')).toBeNull()
+    await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
+    const label = 'agentSchedules.state.needs-review'
+    expect(view.getByTestId('agent-task-run-1').props.accessibilityLabel).toContain(label)
+    const details = view.getByTestId('agent-run-status')
+    expect(within(details).getByText(label)).toBeOnTheScreen()
+    expect(details).toHaveProp('accessibilityState', { busy: false })
+    expect(view.getByText('agentTasks.activityState.incomplete')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.pause' })).toBeNull()
+    expect(view.queryByTestId('agent-run-adjust-toggle')).toBeNull()
+    expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+    expect(fx.mocks.hasUnconfirmedExecution).toHaveBeenCalledWith(run.id, status)
+
+    // A lost receipt can instead leave a real terminal record, with no projection.
+    const terminal = { ...run, status: 'failed' as const, journalSequence: 3 }
+    fx.mocks.listRuns.mockResolvedValue([terminal]); fx.mocks.get.mockResolvedValue(terminal)
+    await act(async () => fx.check(run.id))
+    expect(view.queryByText(label)).toBeNull()
+    expect(view.getAllByText('agentTasks.status.failed')).toHaveLength(2)
+    expect(view.queryByRole('button', { name: 'agentTasks.cancel' })).toBeNull()
+    expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.resume).not.toHaveBeenCalled()
+    expect(fx.mocks.cancel).not.toHaveBeenCalled(); expect(fx.mocks.approve).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('rechecks a retained history row after a failed refresh, only while focused', async () => {
+  const fx = fixture({ status: 'running', lifecycleCheckpoint: undefined })
+  const row = { ...fx.run, agentName: 'Research' }
+  fx.mocks.listRuns.mockResolvedValue([row])
+  const screen = () => <AgentTasksScreen runtime={fx.runtime} onOpenRun={() => {}} onManageAgents={() => {}} />
+  const view = await render(screen())
+  try {
+    await fireEvent.press(await view.findByTestId('agent-task-filter-active'))
+    fx.mocks.listRuns.mockRejectedValueOnce(new Error('Synthetic history failure'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+    expect(view.getByText('agentTasks.historyLoadFailed')).toBeOnTheScreen()
+    expect(view.getByTestId('agent-task-run-1')).toBeOnTheScreen()
+    fx.mocks.hasUnconfirmedExecution.mockReturnValue(true)
+    await act(async () => fx.check(row.id))
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(3)
+    expect(view.queryByText('agentTasks.historyLoadFailed')).toBeNull()
+    expect(view.queryByTestId('agent-task-run-1')).toBeNull()
+    await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
+    expect(view.getByText('agentSchedules.state.needs-review')).toBeOnTheScreen()
+    mockFocused = false; await view.rerender(screen())
+    await act(async () => fx.check(row.id))
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(3)
+  } finally { await view.unmount() }
+})
+
+it('coalesces execution checks arriving before the first history snapshot returns', async () => {
+  const fx = fixture({ status: 'running', lifecycleCheckpoint: undefined })
+  const row = { ...fx.run, agentName: 'Research' }
+  let finish!: () => void
+  fx.mocks.listRuns.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([row]) }))
+    .mockResolvedValue([{ ...row, status: 'failed' }])
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={() => {}} onManageAgents={() => {}} />)
+  try {
+    await act(async () => { fx.check(row.id); fx.check(row.id); finish() })
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(2)
+    expect(view.getByText('agentTasks.status.failed')).toBeOnTheScreen()
+    expect(view.queryByText('agentTasks.status.running')).toBeNull()
+  } finally { await view.unmount() }
+})
+
+it('only flags root Agent executions, preserving waiting, cancellation, conversation and legacy labels', async () => {
+  const fx = fixture({ status: 'running', lifecycleCheckpoint: undefined })
+  const root = { ...fx.run, agentName: 'Research' }
+  fx.mocks.hasUnconfirmedExecution.mockReturnValue(true)
+  fx.mocks.listRuns.mockResolvedValue([root,
+    { ...root, id: asAssistantRunId('child'), parentRunId: root.id },
+    { ...fx.run, id: asAssistantRunId('chat'), agentDefinition: undefined },
+    { ...root, id: asAssistantRunId('old'), engineVersion: undefined },
+    { ...root, id: asAssistantRunId('paused'), status: 'paused' },
+    { ...root, id: asAssistantRunId('stopping'), cancellationRequestedAt: 0 },
+  ])
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={() => {}} onManageAgents={() => {}} />)
+  try {
+    await view.findByText('agentSchedules.state.needs-review')
+    expect(view.getAllByText('agentTasks.status.running')).toHaveLength(2)
+    expect(view.getByText('agentTasks.legacy')).toBeOnTheScreen()
+    expect(view.getByText('agentTasks.status.paused')).toBeOnTheScreen()
+    expect(view.getByText('agentTasks.cancelling')).toBeOnTheScreen()
+  } finally { await view.unmount() }
+})
+
 it('shows the same cancellation progress in task history and run details', async () => {
   const fx = fixture({ status: 'running', createdAt: 0, lifecycleCheckpoint: undefined })
   const run = { ...fx.run, agentName: 'Research' }
@@ -661,6 +949,8 @@ it('skips journal reads for runs outside a healthy older history page while keep
 
   fx.mocks.listRuns.mockClear()
   await act(async () => {
+    fx.check(newerRow.id)
+    fx.check(cursorRow.id)
     await fx.emit(newerRow)
     await fx.emit(cursorRow)
     await fx.emit(newerRow, chunk, true)
@@ -1728,6 +2018,109 @@ it('notification landing reads only; explicit resume calls the facade once', asy
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
   expect(fx.mocks.resume).toHaveBeenCalledWith('run-1')
   await view.unmount()
+})
+
+it.each(['resume', 'approve', 'cancel'] as const)('reads back a committed %s after losing its receipt without repeating the command', async action => {
+  const fx = fixture(action === 'approve' ? { status: 'awaiting-confirmation', pendingModelOperation: workspaceEditProposal('review') } : {})
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}}
+    loadWorkspaceEditReview={async () => 'Synthetic preview'} />)
+  try {
+    const button = await view.findByRole('button', { name: `agentTasks.${action}` })
+    expect(button).toBeEnabled()
+    const status = action === 'cancel' ? 'cancelled' : 'running'
+    fx.mocks.get.mockResolvedValueOnce({ ...fx.run, status, journalSequence: 3, lifecycleCheckpoint: undefined, pendingModelOperation: undefined })
+    if (action === 'cancel') fx.mocks.cancel.mockImplementationOnce(async () => {
+      fx.check(fx.run.id)
+      return { ok: false, error: { code: 'persistence_failed', message: 'Receipt lost' } } as never
+    })
+    else fx.mocks[action].mockImplementationOnce(async () => { fx.check(fx.run.id); throw new Error('Receipt lost') })
+    await fireEvent.press(button)
+    expect(view.getByText('Receipt lost')).toBeOnTheScreen()
+    expect(fx.mocks.get.mock.calls).toEqual([['run-1'], ['run-1']])
+    expect(view.getByText(`agentTasks.status.${status}`)).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: `agentTasks.${action}` })).toBeNull()
+    expect(fx.mocks[action]).toHaveBeenCalledTimes(1)
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('blocks stale confirmation actions during a refocus read and a failed command recheck, but keeps stop available', async () => {
+  const fx = fixture({ status: 'awaiting-confirmation', pendingModelOperation: workspaceEditProposal('review') })
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  const decline = () => view.getByRole('button', { name: 'agentTasks.decline' })
+  try {
+    expect(decline()).toBeEnabled()
+    mockFocused = false; await view.rerender(element())
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    mockFocused = true; await view.rerender(element())
+    expect(decline()).toBeDisabled()
+    await act(async () => read(fx.run))
+    fx.mocks.approve.mockRejectedValueOnce(new Error('Receipt unavailable'))
+    fx.mocks.get.mockRejectedValueOnce(new Error('Read unavailable'))
+    await fireEvent.press(decline())
+    expect(view.getByText('Receipt unavailable')).toBeOnTheScreen()
+    expect(decline()).toBeDisabled()
+    expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+    expect(decline()).toBeEnabled()
+    expect(fx.mocks.approve).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('never lets a late command recheck replace a newer run projection or re-enable resume', async () => {
+  const fx = fixture()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    fx.mocks.resume.mockRejectedValueOnce(new Error('Resume receipt lost'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
+    await act(async () => fx.emit(fx.run))
+    expect(view.getByRole('button', { name: 'agentTasks.resume' })).toBeDisabled()
+    expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+    await act(async () => fx.emit({ ...fx.run, journalSequence: 5, status: 'succeeded' }))
+    await act(async () => read(fx.run))
+    expect(view.getByText('agentTasks.status.succeeded')).toBeOnTheScreen()
+    expect(view.getByText('Resume receipt lost')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.resume' })).toBeNull()
+    expect(fx.mocks.resume).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('does not apply a late command recheck to a different task', async () => {
+  const fx = fixture()
+  const element = (runId: string) => <AgentRunScreen runtime={fx.runtime} runId={runId} onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element('run-1'))
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+      .mockResolvedValueOnce({ ...fx.run, id: asAssistantRunId('run-2'), journalSequence: 1 })
+    fx.mocks.resume.mockRejectedValueOnce(new Error('Previous command failed'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
+    await view.rerender(element('run-2'))
+    await act(async () => read({ ...fx.run, status: 'succeeded', journalSequence: 4 }))
+    expect(view.queryByText('Previous command failed')).toBeNull()
+    expect(view.getByRole('button', { name: 'agentTasks.resume' })).toBeEnabled()
+    expect(fx.mocks.get.mock.calls).toEqual([['run-1'], ['run-1'], ['run-2']])
+  } finally { await view.unmount() }
+})
+
+it('still accepts a newer durable result when an intermediate projection arrives during the recheck', async () => {
+  const fx = fixture()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    fx.mocks.cancel.mockRejectedValueOnce(new Error('Terminal receipt unavailable'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.cancel' }))
+    await act(async () => fx.emit({ ...fx.run, cancellationRequestedAt: 0, journalSequence: 3 }, { type: 'run.cancellation-requested' }))
+    await act(async () => read({ ...fx.run, status: 'cancelled', journalSequence: 4 }))
+    expect(view.getByText('agentTasks.status.cancelled')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.cancel' })).toBeNull()
+    expect(fx.mocks.cancel).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
 })
 
 it.each(['paused', 'awaiting-confirmation'] as const)('keeps cancellation retry available without offering to continue a cancelling %s task', async status => {

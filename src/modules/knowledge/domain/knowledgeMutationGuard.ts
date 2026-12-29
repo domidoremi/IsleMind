@@ -5,6 +5,7 @@ import {
   type KnowledgeDocumentRecord,
   type KnowledgeDocumentStatusMutationOptions,
   type KnowledgeChunkRecord,
+  type KnowledgeFtsSearchHit,
   type KnowledgeMemoryClearOptions,
   type KnowledgeMemoryMutationOptions,
   type KnowledgeMemoryRecord,
@@ -86,11 +87,32 @@ export function assertKnowledgeDocumentUnchanged(
   }
 }
 
-/** Derived index provenance and retrieval hit times can change during reindexing. */
 export function assertKnowledgeChunkSourcesUnchanged(
   current: readonly KnowledgeChunkRecord[],
   expected: readonly KnowledgeChunkRecord[],
 ): void {
+  if (!knowledgeChunkSourcesMatch(current, expected)) throw new KnowledgeRepositoryConflictError()
+}
+
+/** FTS scores vary by query; the source, including its document path, must still match. */
+export function knowledgeFtsSourceMatches(current: KnowledgeFtsSearchHit | undefined, hit: KnowledgeFtsSearchHit): boolean {
+  return current !== undefined
+    && current.id === hit.id
+    && current.retrievalRevision === hit.retrievalRevision
+    && current.documentId === hit.documentId
+    && current.title === hit.title
+    && current.content === hit.content
+    && current.ordinal === hit.ordinal
+    && current.chunkIndex === hit.chunkIndex
+    && current.sourceUri === hit.sourceUri
+    && current.rawPath === hit.rawPath
+}
+
+/** Derived index provenance and retrieval hit times can change during reindexing. */
+export function knowledgeChunkSourcesMatch(
+  current: readonly KnowledgeChunkRecord[],
+  expected: readonly KnowledgeChunkRecord[],
+): boolean {
   const fields = [
     'schema', 'id', 'documentId', 'title', 'content', 'ordinal', 'chunkIndex',
     'sentenceStart', 'sentenceEnd', 'semanticBoundary', 'parentChunkId',
@@ -98,17 +120,35 @@ export function assertKnowledgeChunkSourcesUnchanged(
   ] as const
   const byId = new Map(current.map(chunk => [chunk.id, chunk]))
   if (current.length !== expected.length || byId.size !== current.length ||
-    new Set(expected.map(chunk => chunk.id)).size !== expected.length) throw new KnowledgeRepositoryConflictError()
+    new Set(expected.map(chunk => chunk.id)).size !== expected.length) return false
   for (const chunk of expected) {
     const retained = byId.get(chunk.id)
-    if (!retained || fields.some(field => retained[field] !== chunk[field])) throw new KnowledgeRepositoryConflictError()
+    if (!retained || fields.some(field => retained[field] !== chunk[field])) return false
     for (const field of ['headingPath', 'entities', 'relations'] as const) {
       const a = retained[field], b = chunk[field]
-      if (a?.length !== b?.length || a?.some((item, index) => item !== b?.[index])) throw new KnowledgeRepositoryConflictError()
+      if (a?.length !== b?.length || a?.some((item, index) => item !== b?.[index])) return false
     }
     const a = retained.rerankSignals, b = chunk.rerankSignals
     if (Boolean(a) !== Boolean(b) || Object.keys(a ?? {}).length !== Object.keys(b ?? {}).length ||
-      Object.keys(a ?? {}).some(key => a?.[key] !== b?.[key])) throw new KnowledgeRepositoryConflictError()
+      Object.keys(a ?? {}).some(key => a?.[key] !== b?.[key])) return false
+  }
+  return true
+}
+
+function memoryFactIdentity({ scope, subject, key }: KnowledgeMemoryRecord) {
+  if (!subject || !key) return undefined
+  return JSON.stringify([scope.kind, scope.id, knowledgeMemoryLogicalKey(subject), knowledgeMemoryLogicalKey(key)])
+}
+
+/** Only one record can be active for a given fact, even when the values agree. */
+export function findCompetingMemoryFacts(selected: readonly KnowledgeMemoryRecord[]) {
+  const firstByFact = new Map<string, KnowledgeMemoryRecord>()
+  for (const memory of selected) {
+    const identity = memoryFactIdentity(memory)
+    if (!identity) continue
+    const first = firstByFact.get(identity)
+    if (first) return [first, memory] as const
+    firstByFact.set(identity, memory)
   }
 }
 
@@ -116,13 +156,9 @@ export function knowledgeMemoryReviewMutationOptions(
   memory: KnowledgeMemoryRecord,
   catalog: readonly KnowledgeMemoryRecord[],
 ): KnowledgeMemoryMutationOptions {
-  const { subject, key } = memory
-  const active = subject && key
-    ? catalog.find(item => item.id !== memory.id && item.status === 'active'
-      && item.scope.kind === memory.scope.kind && item.scope.id === memory.scope.id
-      && item.subject && item.key
-      && knowledgeMemoryLogicalKey(item.subject) === knowledgeMemoryLogicalKey(subject)
-      && knowledgeMemoryLogicalKey(item.key) === knowledgeMemoryLogicalKey(key))
+  const identity = memoryFactIdentity(memory)
+  const active = identity
+    ? catalog.find(item => item.id !== memory.id && item.status === 'active' && memoryFactIdentity(item) === identity)
     : undefined
   return {
     expectedMemory: snapshotKnowledgeMemory(memory),

@@ -18,12 +18,18 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { st } from '@/i18n/service'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import { assertImportFileSize, assertImportFileSizeByUri, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
-import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
+import { MAX_PROVIDER_SPEECH_INPUT_LENGTH, providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 
 type LocalAudioRecorder = AudioRecorder
 
+interface RecordingSession {
+  uri?: string | null
+  interruption?: { uri: string | null }
+  subscription?: { remove: () => void }
+}
+
 const pendingRecorderOperations = new WeakMap<LocalAudioRecorder, Set<Promise<unknown>>>()
-const recordingAudioModeOwners = new Set<LocalAudioRecorder>()
+const recordingAudioModeOwners = new Map<LocalAudioRecorder, RecordingSession>()
 
 export type AudioRecordingAvailability = 'available' | 'unavailable' | 'web-insecure' | 'web-unsupported'
 
@@ -39,8 +45,9 @@ let activeProviderAudioStatusSubscription: { remove?: () => void } | null = null
 let speechRequestId = 0
 interface SpeechRequest {
   id: number
-  signal?: AbortSignal
+  controller: AbortController
   onPlaybackError?: (error: unknown) => void
+  onFinish?: () => void
   removeAbortListener?: () => void
 }
 let pendingSpeechRequest: SpeechRequest | null = null
@@ -127,10 +134,13 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
   }
 }
 
-export function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: AbortSignal): Promise<void> {
+export function startLocalAudioRecording(
+  recorder: LocalAudioRecorder, signal?: AbortSignal, onInterrupted?: () => void,
+): Promise<void> {
   return trackRecorderOperation(recorder, async () => {
     throwIfAborted(signal)
-    recordingAudioModeOwners.add(recorder)
+    const session: RecordingSession = {}
+    recordingAudioModeOwners.set(recorder, session)
     let prepared = false
     try {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
@@ -138,6 +148,17 @@ export function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: 
       await recorder.prepareToRecordAsync()
       prepared = true
       throwIfAborted(signal)
+      session.uri = recorder.uri
+      if (onInterrupted) {
+        session.subscription = recorder.addListener('recordingStatusUpdate', status => {
+          if (!status.hasError && !status.mediaServicesDidReset) return
+          // Expo Android includes the recorder id only on explicit stop events, which can arrive after retry.
+          if (Platform.OS === 'android' && status.id) return
+          if (recordingAudioModeOwners.get(recorder) !== session || session.interruption) return
+          session.interruption = { uri: recorder.uri }
+          onInterrupted()
+        })
+      }
       recorder.record()
     } catch (error) {
       // Android needs stop() to release a prepared recorder even before record().
@@ -149,9 +170,13 @@ export function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: 
 
 export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<string | null> {
   return trackRecorderOperation(recorder, async () => {
+    const session = recordingAudioModeOwners.get(recorder)
     const uri = recorder.uri
     try {
       const status: unknown = await recorder.stop()
+      if (session?.interruption || (session?.uri && session.uri !== uri)) {
+        throw new Error('Audio recording was interrupted')
+      }
       // Android resolves with a status bundle even when stopping fails; only success includes a URL.
       if (Platform.OS === 'android' && status !== null && typeof status === 'object' &&
         (!('url' in status) || typeof status.url !== 'string' || status.url.length === 0)) {
@@ -159,7 +184,7 @@ export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<s
       }
       return uri
     } catch (error) {
-      await deleteLocalAudioRecording(uri)
+      await discardRecordingFiles(session, uri)
       throw error
     } finally {
       await restoreLocalAudioMode(recorder)
@@ -169,15 +194,22 @@ export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<s
 
 export function cancelLocalAudioRecording(recorder: LocalAudioRecorder, shouldStopRecorder: boolean): Promise<void> {
   return trackRecorderOperation(recorder, async () => {
+    const session = recordingAudioModeOwners.get(recorder)
     const uri = recorder.uri
     try {
       if (shouldStopRecorder) await recorder.stop()
     } catch {
     } finally {
       await restoreLocalAudioMode(recorder)
-      await deleteLocalAudioRecording(uri)
+      await discardRecordingFiles(session, uri)
     }
   })
+}
+
+async function discardRecordingFiles(session: RecordingSession | undefined, uri: string | null): Promise<void> {
+  // An iOS media reset can replace the native recorder and its URL before notifying JS.
+  const files = new Set([session?.uri, uri, session?.interruption?.uri])
+  for (const file of files) if (file) await deleteLocalAudioRecording(file)
 }
 
 export async function deleteLocalAudioRecording(uri: string | null | undefined): Promise<void> {
@@ -186,6 +218,7 @@ export async function deleteLocalAudioRecording(uri: string | null | undefined):
 }
 
 async function restoreLocalAudioMode(recorder: LocalAudioRecorder): Promise<void> {
+  recordingAudioModeOwners.get(recorder)?.subscription?.remove()
   recordingAudioModeOwners.delete(recorder)
   // Recording mode is global on iOS; older cleanup must preserve another recorder's preparation or recording.
   if (recordingAudioModeOwners.size > 0) return
@@ -195,14 +228,16 @@ async function restoreLocalAudioMode(recorder: LocalAudioRecorder): Promise<void
 export async function transcribeLocalAudio(uri: string, provider?: AIProvider | null, signal?: AbortSignal): Promise<string> {
   if (Platform.OS === 'web') throw new Error('Web audio transcription is unsupported')
   throwIfTranscriptionAborted(signal)
-  await assertImportFileSizeByUri(uri, { limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal })
+  const size = await assertImportFileSizeByUri(uri, { limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal })
   throwIfTranscriptionAborted(signal)
+  if (size === 0) throw new Error('Audio recording is empty')
   const settings = useSettingsStore.getState().settings
   const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal })
   throwIfTranscriptionAborted(signal)
   if (!sourceProvider) throw new Error(st('speech.transcriptionNeedsProvider'))
   const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })
   throwIfTranscriptionAborted(signal)
+  if (!base64) throw new Error('Audio recording is empty')
   // Expo returns padded Base64 without line wrapping, even when file metadata is unavailable.
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
   assertImportFileSize(base64.length / 4 * 3 - padding, MAX_IMPORT_TEXT_FILE_BYTES)
@@ -218,21 +253,34 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   return transcript
 }
 
-export async function speakText(text: string, provider?: AIProvider | null, signal?: AbortSignal, onPlaybackError?: (error: unknown) => void): Promise<void> {
-  if (!text.trim() || signal?.aborted) return
-  releaseSpeechRequest(pendingSpeechRequest)
-  const request: SpeechRequest = { id: ++speechRequestId, signal, onPlaybackError }
+// The promise covers startup; onFinish also covers playback and any local fallback.
+export async function speakText(
+  text: string, provider?: AIProvider | null, owner?: AbortSignal,
+  onPlaybackError?: (error: unknown) => void, onFinish?: () => void,
+): Promise<void> {
+  if (!text.trim() || owner?.aborted) return
+  cancelPendingSpeech()
+  // Each reading can be stopped independently of the conversation's other actions.
+  const controller = new AbortController()
+  const { signal } = controller
+  const request: SpeechRequest = { id: ++speechRequestId, controller, onPlaybackError, onFinish }
   pendingSpeechRequest = request
-  if (signal) {
+  if (owner) {
     const cancel = () => {
       if (request.id === speechRequestId) speechRequestId += 1
+      controller.abort()
       if (activeSpeechRequest === request) stopActiveSpeech()
       releaseSpeechRequest(request)
     }
-    request.removeAbortListener = () => signal.removeEventListener('abort', cancel)
-    signal.addEventListener('abort', cancel, { once: true })
+    request.removeAbortListener = () => owner.removeEventListener('abort', cancel)
+    owner.addEventListener('abort', cancel, { once: true })
   }
   try {
+    // Use the device's segmented reader rather than sending a prefix or making extra paid requests.
+    if (text.length > MAX_PROVIDER_SPEECH_INPUT_LENGTH) {
+      await startLocalSpeech(text, request)
+      return
+    }
     const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal }).catch(() => null)
     if (!isSpeechRequestCurrent(request)) return
     const providerSpeechSupported = !!sourceProvider &&
@@ -261,6 +309,8 @@ async function startLocalSpeech(text: string, request: SpeechRequest): Promise<v
   let started = false
   try {
     if (isSpeechRequestCurrent(request)) {
+      // Playback setup can fail after the remote player already claimed this request.
+      pendingSpeechRequest = request
       if (Platform.OS === 'android') {
         // Android's pre-initialization utterance queue survives Speech.stop().
         try { await Speech.getAvailableVoicesAsync() } catch (error) {
@@ -356,7 +406,7 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
 }
 
 function isSpeechRequestCurrent(request: SpeechRequest): boolean {
-  return request.id === speechRequestId && !request.signal?.aborted
+  return request.id === speechRequestId && !request.controller.signal.aborted
 }
 
 function reportSpeechPlaybackError(request: SpeechRequest, error: unknown): void {
@@ -368,11 +418,20 @@ function releaseSpeechRequest(request: SpeechRequest | null): void {
   request.removeAbortListener?.()
   request.removeAbortListener = undefined
   if (pendingSpeechRequest === request) pendingSpeechRequest = null
+  const finish = request.onFinish
+  request.onFinish = undefined
+  finish?.()
+}
+
+function cancelPendingSpeech(): void {
+  const request = pendingSpeechRequest
+  request?.controller.abort()
+  releaseSpeechRequest(request)
 }
 
 export function stopSpeaking(): void {
   speechRequestId += 1
-  releaseSpeechRequest(pendingSpeechRequest)
+  cancelPendingSpeech()
   stopActiveSpeech()
 }
 
@@ -410,8 +469,6 @@ async function playProviderSpeechBase64(base64: string, cacheDirectory: string, 
       activeProviderAudioPlayer = null
       void clearActiveProviderAudioFile()
       if (status.error && isSpeechRequestCurrent(request)) {
-        // Keep the owner cancellable while Android initializes the fallback voice.
-        pendingSpeechRequest = request
         void startLocalSpeech(text, request).catch(error => reportSpeechPlaybackError(request, error))
       } else {
         activeSpeechRequest = null

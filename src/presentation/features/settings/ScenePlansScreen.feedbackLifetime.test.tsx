@@ -22,7 +22,9 @@ jest.mock('expo-router', () => ({
   useNavigationContainerRef: () => ({ getRootState: () => undefined }),
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: () => undefined }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, values?: { name?: string }) => key === 'scenes.deleteMessage' ? key + ':' + values?.name : key,
+}) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const state = jest.requireActual('@/store/settingsStore').useSettingsStore((value: typeof initialSettings) => value.settings)
   return { colors: jest.requireActual('@/theme/colors').getColors(state.theme === 'dark' ? 'dark' : 'light', state.themeId),
@@ -326,12 +328,72 @@ it('allows failed saves to retry and retains the resulting success notice after 
   }])
 })
 
+it.each(['Other scene', ''])('confirms deletion of the saved scene when its draft name is "%s"', async name => {
+  const other = { ...original, id: 'other-scene', name: 'Other scene' }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [original, other] } }))
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
+  await fireEvent.changeText(view.getByTestId('scene-name'), name)
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({
+    message: 'scenes.deleteMessage:Research\n\nsettingsWorkspace.discardMessage', tone: 'danger',
+  }))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', name)
+  expect(save).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([original, other])
+
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(save.mock.calls[0][0].scenePlans).toEqual([other])
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([other])
+})
+
+it.each(['save', 'delete'] as const)('keeps a live edit received in the same batch as a stale %s press', async action => {
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
+  await act(async () => {
+    view.getByTestId('scene-name').props.onChangeText('Latest draft')
+    fireEvent.press(view.getByTestId('scene-' + action))
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Latest draft')
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([{ ...original, name: 'Latest draft', revision: 2 }])
+})
+
+it('retires a pending deletion when a new capture requests the editor before confirmation', async () => {
+  const approval = deferred<boolean>()
+  const view = await screen()
+  await openDraft(view)
+  mockConfirm.mockImplementationOnce(() => approval.promise).mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  const options = (mockConfirm as jest.Mock).mock.calls[0][0] as { signal: AbortSignal }
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  await act(async () => { approval.resolve(true); await approval.promise })
+  expect(save).not.toHaveBeenCalled()
+  expect(options.signal.aborted).toBe(true)
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(port.capture).not.toHaveBeenCalled()
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished research')
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+})
+
 it('retains failed deletion feedback for retry and keeps the successful deletion notice', async () => {
   const view = await screen()
   await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
   save.mockRejectedValueOnce(Error('disk unavailable'))
   await fireEvent.press(view.getByTestId('scene-delete'))
   await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.deleteFailed'))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'scenes.deleteMessage:Research' }))
   expect(view.getByTestId('scene-delete')).not.toBeDisabled()
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
   await fireEvent.press(view.getByTestId('scene-delete'))

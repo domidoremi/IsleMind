@@ -36,7 +36,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
     mockObserveUpgrade(observe)
     return {}
   },
-  knowledgeRepository: { listMemories: () => mockInitialize(), listDocuments: async () => [] },
+  knowledgeRepository: { listDocuments: () => mockInitialize() },
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
 jest.mock('@/platform/native/runtimeLog', () => ({
@@ -609,8 +609,9 @@ it.each([false, true])('captures the original cleanup identity before a write th
     expect(prepared).toHaveBeenCalledWith({ id, contentHash, createdAt })
     throw failure
   })
+  const updateDocumentStatus = jest.fn(async () => undefined)
   factory.mockImplementationOnce((dependencies: object) => createKnowledgeDocumentImporter({
-    ...dependencies, repository: { saveDocument },
+    ...dependencies, repository: { saveDocument, updateDocumentStatus },
   }))
   const options: KnowledgeDocumentImportOptions = { signal: new AbortController().signal, selfTest, onDocumentPrepared: prepared }
   const pending = importKnowledgePlainText('Owned title', 'Owned text', undefined, options)

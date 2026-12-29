@@ -82,8 +82,12 @@ export function createContextSnapshotAssembler(
           providerContext: assembled.providerContext,
           sources: assembled.sources,
           citations: assembled.citations,
-        })
-      } catch {
+        }, { signal: input.cancellationSignal })
+      } catch (error) {
+        const signal = input.cancellationSignal
+        if (signal?.aborted && ((signal.reason !== undefined && error === signal.reason) || (error instanceof Error && error.name === 'AbortError'))) {
+          return err('cancelled', 'Context assembly was cancelled.', { retryable: true })
+        }
         return err('persistence_failed', 'The context snapshot could not be persisted.', { retryable: true })
       }
 

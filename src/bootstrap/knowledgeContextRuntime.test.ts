@@ -7,9 +7,11 @@ import { createExecutionResources } from '@/modules/tasks'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
+import { estimateTextTokens } from '@/core'
 
 const mockListDocuments = jest.fn(), mockListMemories = jest.fn(), mockSearchMemories = jest.fn()
 const mockSearchKnowledge = jest.fn(), mockRag = jest.fn(), mockHydrate = jest.fn(), mockRunLocal = jest.fn()
+const mockFilterLocalContext = jest.fn()
 const mockLogEvaluation = jest.fn(), mockLogContext = jest.fn()
 let mockSettings: Settings, mockProviders: AIProvider[]
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
@@ -20,6 +22,8 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   },
 }))
 jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
+  filterCurrentKnowledgeFtsSources: jest.fn(),
+  filterCurrentLocalContextSources: (...args: unknown[]) => mockFilterLocalContext(...args),
   searchKnowledgeWithFallback: (...args: unknown[]) => mockSearchKnowledge(...args),
 }))
 jest.mock('@/bootstrap/ragEvaluationRepository', () => ({
@@ -34,7 +38,7 @@ jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/application/knowledgeRetrievalUseCase'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   ...jest.requireActual('@/modules/knowledge/domain/memoryScope'),
-  buildCompressedContextPrompt: () => '',
+  buildCompressedContextPrompt: jest.requireActual('@/modules/knowledge/application/ragOrchestration').buildCompressedContextPrompt,
   buildFlareContextPrompt: () => '',
   buildKnowledgeScope: (sources: unknown) => ({ sources }),
   runAgenticRag: (...args: unknown[]) => mockRag(...args),
@@ -74,6 +78,7 @@ beforeEach(() => {
   mockListDocuments.mockResolvedValue([])
   mockListMemories.mockResolvedValue([])
   mockSearchMemories.mockResolvedValue([])
+  mockFilterLocalContext.mockImplementation(async (sources: unknown[]) => new Set(sources))
   mockSearchKnowledge.mockResolvedValue([])
   mockLogEvaluation.mockResolvedValue(undefined)
   mockLogContext.mockResolvedValue(undefined)
@@ -138,6 +143,19 @@ it.each(['main', 'flare'] as const)('detaches legacy skill document choices befo
   expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ sources: ['skill-source'] })
 })
 
+it('records the eight visible sources separately from all candidates when the search limit is higher', async () => {
+  mockSettings = { ...mockSettings, knowledgeTopK: 12, ragProfile: 'fast', ragMode: 'fts' }
+  mockRag.mockImplementationOnce(jest.requireActual('@/modules/knowledge/application/ragOrchestration').runAgenticRag)
+  mockSearchKnowledge.mockResolvedValue(Array.from({ length: 10 }, (_, i) => ({
+    id: `chunk-${i}`, type: 'knowledge', title: 'Notes', content: `Reviewed note ${i}`,
+  })))
+  const result = await retrieveConversationKnowledgeContext(conversation(), message())
+  expect(result.sources).toHaveLength(8)
+  expect(result.quality).toMatchObject({ sourceCount: 8, candidateCount: 10 })
+  expect(result.prompt.match(/Reviewed note [0-9]/g)?.sort()).toEqual(result.sources.map(source => source.content).sort())
+  expect(mockLogEvaluation).toHaveBeenCalledWith(expect.objectContaining({ sourceCount: 8, quality: result.quality }))
+})
+
 it('returns the retrieved sources without logging when evaluation history was disabled before queueing', async () => {
   const gate = deferred<void>()
   mockRunLocal.mockImplementationOnce(async (_signal, work) => { await gate.promise; return work() })
@@ -168,23 +186,45 @@ it('detaches explicitly admitted settings and provider before local repository i
   const gate = deferred<[]>()
   mockListDocuments.mockReturnValueOnce(gate.promise)
   const settings = { ...mockSettings, localEmbeddingModelId: 'reviewed-local' }, admitted = provider()
-  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, { settings, provider: admitted })
+  const options = { settings, provider: admitted, tokenBudget: 128 }
+  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+  options.tokenBudget = 2048
   settings.knowledgeEnabled = false; settings.localEmbeddingModelId = 'changed-local'
   admitted.apiKey = 'synthetic-changed-key'; admitted.baseUrl = 'https://changed.invalid/v1'
   gate.resolve([])
   await pending
   expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockRag.mock.calls[0][0].tokenBudget).toBe(128)
   expect(mockRag.mock.calls[0][0].settings).toMatchObject({ knowledgeEnabled: true, localEmbeddingModelId: 'reviewed-local' })
   expect(mockSearchKnowledge.mock.calls[0][0]).toMatchObject({
     ragMode: 'fts', provider: { apiKey: 'synthetic-reviewed-key', baseUrl: 'https://reviewed.invalid/v1' },
   })
 })
 
+it.each([['fast', 'deep'], ['deep', 'offline']] as const)(
+  'uses the requested profile instead of %s for the actual local %s searches', async (configured, profile) => {
+    mockSettings.ragProfile = configured
+    mockSettings.ragHydeEnabled = true
+    mockRag.mockImplementationOnce(jest.requireActual('@/modules/knowledge/application/ragOrchestration').runAgenticRag)
+    const options = { provider: null, profile, profileReason: 'local schedule' }
+    const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+    options.profile = 'deep'
+    options.profileReason = 'changed'
+    const result = await pending
+    expect(result.plan).toMatchObject({ profile, profileSource: 'tool-request', profileReason: 'local schedule' })
+    if (profile === 'deep') expect(mockSearchKnowledge.mock.calls.length).toBeGreaterThan(1)
+    else expect(mockSearchKnowledge).toHaveBeenCalledTimes(1)
+    for (const [search] of mockSearchKnowledge.mock.calls) expect(search).toMatchObject({ ragMode: 'fts', provider: undefined })
+    expect(mockHydrate).not.toHaveBeenCalled()
+  },
+)
+
 it('treats an explicit null provider as local retrieval without live credential hydration', async () => {
   await retrieveConversationKnowledgeContext(conversation(), message(), undefined, { settings: mockSettings, provider: null })
   expect(mockHydrate).not.toHaveBeenCalled()
   expect(mockSearchKnowledge.mock.calls[0][0].provider).toBeUndefined()
   expect(mockSearchKnowledge.mock.calls[0][0].ragMode).toBe('fts')
+  expect(mockRag.mock.calls[0][0].filterCurrentKnowledge).toEqual(expect.any(Function))
 })
 
 it('passes the captured provider catalog and original signal to default credential admission', async () => {
@@ -236,10 +276,69 @@ it.each(['off', 'none', 'empty selection'] as const)('keeps memory search indepe
   const signal = new AbortController().signal
   const result = await retrieveConversationKnowledgeContext(chat, message(), signal)
   expect(result.sources).toMatchObject([{ id: 'memory', type: 'memory' }])
+  expect(mockFilterLocalContext).toHaveBeenCalledWith(result.sources, expect.any(Map), { signal })
   expect(mockListMemories).toHaveBeenCalledWith({ signal })
   expect(mockListDocuments).not.toHaveBeenCalled()
   expect(mockSearchKnowledge).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it.each([0, 1])('keeps the captured %i-item limit for a memory-only prompt', async maxContextItems => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce(['Ferry schedule', 'Airport schedule'].map((content, i) => ({
+    id: `memory-${i}`, status: 'active', content, sourceKind: 'manual',
+  })))
+  const options = { maxContextItems }
+  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+  options.maxContextItems = 8
+  const result = await pending
+  expect(result.sources).toHaveLength(maxContextItems)
+  expect(result.prompt).not.toContain('Airport schedule')
+  if (maxContextItems) expect(result.prompt).toContain('Ferry schedule')
+  else expect(result.prompt).toBe('')
+})
+
+it('counts the memory-only instructions and labels and skips a memory that cannot fit', async () => {
+  mockSettings.knowledgeEnabled = false
+  const retrieve = (tokenBudget?: number) => retrieveConversationKnowledgeContextInLocalJob(
+    conversation(), message(), undefined, { tokenBudget, maxContextItems: 1 },
+  )
+  const small = { id: 'small', status: 'active', content: '渡轮中午出发。', sourceKind: 'manual' }
+  mockSearchMemories.mockResolvedValueOnce([small])
+  const single = await retrieve()
+  expect(single.prompt).toContain(small.content)
+  const budget = estimateTextTokens(single.prompt)
+  mockSearchMemories.mockResolvedValue([{ ...small, id: 'large', content: '天气预报'.repeat(50) }, small])
+  await expect(retrieve(budget)).resolves.toEqual(single)
+  await expect(retrieve(budget - 1)).resolves.toEqual({ sources: [], prompt: '' })
+  await expect(retrieve(0)).resolves.toEqual({ sources: [], prompt: '' })
+})
+
+it('omits a revoked memory when it was the only source', async () => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce([{ id: 'memory', status: 'active', content: 'Old preference', sourceKind: 'manual' }])
+  mockFilterLocalContext.mockResolvedValueOnce(new Set())
+  await expect(retrieveConversationKnowledgeContext(conversation(), message())).resolves.toEqual({ sources: [], prompt: '' })
+  expect(mockSearchMemories).toHaveBeenCalledTimes(1)
+  expect(mockSearchKnowledge).not.toHaveBeenCalled()
+})
+
+it('discards late memory-only results after cancellation during the final read', async () => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce([{ id: 'memory', status: 'active', content: 'Old preference', sourceKind: 'manual' }])
+  const caller = new AbortController(), admitted = deferred<void>(), finish = deferred<void>()
+  mockFilterLocalContext.mockImplementationOnce(async (hits: unknown[]) => {
+    admitted.resolve()
+    await finish.promise
+    return new Set(hits)
+  })
+  const pending = retrieveConversationKnowledgeContext(conversation(), message(), caller.signal)
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  await admitted.promise
+  caller.abort()
+  finish.resolve()
+  await rejected
+  expect(mockSearchMemories).toHaveBeenCalledTimes(1)
 })
 
 it('still stops before search if an enabled repository fails to initialize', async () => {

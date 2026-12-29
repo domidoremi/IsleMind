@@ -3,8 +3,7 @@ const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
 const { expectedHistory, verifyHistory, expectedUsage, verifyUsage } = require('./native-startup-measurement')
-const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
-const { summarize } = require('./provider-performance-baseline')
+const { androidPss, measureUiOperation, summarizeUiBatch } = require('./provider-native-performance-measurements')
 
 function checkFixture(receipt, fixture, state) {
   assert(receipt?.schema === 'islemind.native-usage-fixture.v1' && receipt.nativeQualified === false
@@ -32,6 +31,15 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
     && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
   'Usage receipt does not match this sample and fixture')
   assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
+  assert(receipt.scope === 'actual-usage-page-on-isolated-package' && receipt.activeTab === 'overview'
+    && receipt.pricingState === 'ready' && receipt.fixturePreflightExcluded === true && receipt.hermes === true && receipt.dev === false
+    && receipt.lifecycleScope === 'uninterrupted-active-app', 'Missing foreground Usage overview presentation')
+  const query = JSON.parse(receipt.queryKey)
+  assert(Number.isSafeInteger(query?.[0]?.endAt) && query[0].endAt > 0, 'Missing Usage overview interval')
+  assert.deepEqual(query, [{ endAt: query[0].endAt, includeEstimated: false }, 0], 'Expected unfiltered first Usage page')
+  // The fixture's newest request starts 10 ms before seededAt. SQLite
+  // excludes a request starting exactly at the end of the queried range.
+  assert(query[0].endAt > usage.seededAt - 10, 'Usage overview excludes the newest seeded request')
   const { presented, androidObservation: observation } = receipt
   const commandId = presented?.commandId
   const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
@@ -41,16 +49,15 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
   assert.deepEqual(observation?.workload, workload, 'Unexpected Usage workload')
   assert(observation.scenario === 'usage-load'
     && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
+    && observation.start.atMs < presented.uptimeMs
     && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
     && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
   'Wrong or overlapping Android Usage observation')
   // Android can recreate the Activity between commands without changing the PID.
-  assert(presented.activityElapsedMs === presented.uptimeMs - activityStart
-    && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
+  assert(presented.activityElapsedMs === presented.uptimeMs - activityStart, 'Usage Activity changed')
   const { memorySampler, memorySampleIntervalMs } = observation
   assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
-  const sample = { ...observation, runId, sampleId }
-  return { sample, metrics: measureNativeInterval(sample), attempt }
+  return { ...measureUiOperation(receipt), attempt }
 }
 
 async function collectUsageBatch({ status, startup, expectedRecords, command, record, shell, history, usage }) {
@@ -76,7 +83,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   const activityStart = uptimeMs - activityElapsedMs
   const batchId = randomBytes(16).toString('hex')
   const fixture = retained?.input ?? { fixtureId: batchId, expectedRecords }
-  const samples = 30, metrics = [], errors = []
+  const samples = 30, observations = [], errors = []
   const scope = { schema: 'islemind.native-usage-batch.v1', nativeQualified: false, scenario: 'usage-load',
     samples, fixture, startupReference, ...(expected && { history: expected.input }),
     ...(retained && { retainedSeededAt: retained.seededAt }) }
@@ -99,7 +106,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
       record({ stage, receipt })
       const result = checkUsageObservation(receipt, { sampleId, startupReference, activityStart, history: expected?.projection,
         usage: snapshot, previousEnd, sequence })
-      metrics.push(result.metrics)
+      observations.push(result)
       previousEnd = result.sample.end.atMs
       sequence = result.attempt
     }
@@ -126,9 +133,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   }
   if (errors.length === 1) throw errors[0]
   if (errors.length) throw new AggregateError(errors, 'Usage collection or cleanup failed: ' + errors.map(String).join('; '))
-  return { ...scope, ...androidPss, latency: summarize(metrics.map(value => value.latencyMs)),
-    maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
-    maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)) }
+  return { ...scope, ...androidPss, ...summarizeUiBatch(observations) }
 }
 
 module.exports = { collectUsageBatch, validateUsageObservation }

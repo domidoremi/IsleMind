@@ -20,7 +20,7 @@ export type ChatWorkspaceReviewControllerOutcome =
   | Extract<ChatWorkspaceReviewMutationOutcome, { status: 'capacity_reached' }>
   | {
       readonly status: 'updated'
-      readonly operation: 'approved' | 'dismissed' | 'private_memory_cleared'
+      readonly operation: Extract<ChatWorkspaceReviewMutationOutcome, { status: 'updated' }>['operation']
       readonly changed: boolean
       readonly state: ChatWorkspaceReviewViewState
     }

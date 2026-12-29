@@ -2,6 +2,10 @@ import {
   approveTavernPendingWriteback,
   clearTavernPrivateRelationshipMemory,
   dismissTavernPendingWriteback,
+  hasUnresolvedTavernSceneRefs,
+  resolveTavernCharacterDraftTargetDecision,
+  resolveTavernLorebookDraftTargetDecision,
+  resolveTavernSceneChangeProposalForApproval,
 } from '../domain/tavernReviewPolicy'
 import type {
   TavernPendingWriteback,
@@ -126,7 +130,10 @@ export interface ChatWorkspacePendingReviewCounts {
   readonly summaryCount: number
   readonly characterCount: number
   readonly lorebookCount: number
+  readonly blockedDraftCount: number
   readonly relationshipMemoryCandidateCount: number
+  readonly duplicateRelationshipMemoryCandidateCount: number
+  readonly conflictingRelationshipMemoryCandidateCount: number
   readonly privateRelationshipMemoryCandidateCount: number
   readonly persistablePrivateRelationshipMemoryCandidateCount: number
   readonly sceneCount: number
@@ -195,7 +202,7 @@ export type ChatWorkspaceReviewMutationOutcome =
     }
   | {
       readonly status: 'updated'
-      readonly operation: 'approved' | 'dismissed' | 'private_memory_cleared'
+      readonly operation: 'approved' | 'still_pending' | 'dismissed' | 'private_memory_cleared'
       readonly changed: boolean
       readonly projection: ChatWorkspaceReviewProjection
     }
@@ -450,7 +457,8 @@ export function createChatWorkspaceReviewRuntime(
       } as const
       return Object.freeze({ status: 'capacity_reached', kind: kind[error.collection] })
     }
-    return saveMutation(current, next, 'approved', options)
+    const stillPending = next.pendingWritebacks.some((pending) => pending.id === target.id)
+    return saveMutation(current, next, stillPending ? 'still_pending' : 'approved', options)
   }
 
   async function dismissPendingWriteback(
@@ -526,18 +534,18 @@ function buildReviewProjection(
   repositoryRevision: number,
   snapshot: TavernSnapshot,
 ): ChatWorkspaceReviewProjection {
+  const pendingCounts = snapshot.pendingWritebacks.map(pending => buildPendingCounts(pending, snapshot))
   const pendingWritebacks = snapshot.pendingWritebacks
     .slice(0, CHAT_WORKSPACE_REVIEW_PENDING_LIMIT)
-    .map((pending) => Object.freeze({
+    .map((pending, index) => Object.freeze({
       id: pending.id,
       ...(pending.sourceAssistantMessageId
         ? { sourceAssistantMessageId: pending.sourceAssistantMessageId }
         : {}),
       createdAt: pending.createdAt,
       updatedAt: pending.updatedAt,
-      counts: buildPendingCounts(pending),
+      counts: pendingCounts[index]!,
     }))
-  const pendingCounts = snapshot.pendingWritebacks.map(buildPendingCounts)
   const existingPrivateRelationshipMemoryCount = snapshot.relationshipMemories
     .filter((memory) => !memory.userVisible).length
   const pendingPrivateRelationshipMemoryCandidateCount = pendingCounts
@@ -574,22 +582,33 @@ function buildReviewProjection(
   })
 }
 
-function buildPendingCounts(pending: TavernPendingWriteback): ChatWorkspacePendingReviewCounts {
+function buildPendingCounts(pending: TavernPendingWriteback, snapshot: TavernSnapshot): ChatWorkspacePendingReviewCounts {
   const relationshipMemoryCandidateCount = pending.relationshipMemoryCandidates.length
   const privateRelationshipMemoryCandidateCount = pending.relationshipMemoryCandidates
     .filter((candidate) => !candidate.suggestedUserVisible).length
   const persistablePrivateRelationshipMemoryCandidateCount = countPrivatePersistableCandidates(pending)
   const summaryCount = pending.summaryDraft ? 1 : 0
   const characterCount = pending.characterDraftProposal ? 1 : 0
+  const blockedCharacter = pending.characterDraftProposal
+    && resolveTavernCharacterDraftTargetDecision(pending.characterDraftProposal, snapshot.characters).ambiguous
   const lorebookCount = pending.lorebookDraftProposal ? 1 : 0
+  const blockedLorebook = pending.lorebookDraftProposal
+    && resolveTavernLorebookDraftTargetDecision(pending.lorebookDraftProposal, snapshot.lorebook).ambiguous
   const sceneCount = pending.sceneChangeProposal ? 1 : 0
+  const blockedScene = pending.sceneChangeProposal
+    && hasUnresolvedTavernSceneRefs(resolveTavernSceneChangeProposalForApproval(snapshot, pending.sceneChangeProposal))
   return Object.freeze({
     reviewUnitCount:
       summaryCount + characterCount + lorebookCount + relationshipMemoryCandidateCount + sceneCount,
     summaryCount,
     characterCount,
     lorebookCount,
+    blockedDraftCount: [blockedCharacter, blockedLorebook, blockedScene].filter(Boolean).length,
     relationshipMemoryCandidateCount,
+    duplicateRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
+      .filter((candidate) => candidate.reviewStatus === 'duplicate').length,
+    conflictingRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
+      .filter((candidate) => candidate.reviewStatus === 'conflict').length,
     privateRelationshipMemoryCandidateCount,
     persistablePrivateRelationshipMemoryCandidateCount,
     sceneCount,

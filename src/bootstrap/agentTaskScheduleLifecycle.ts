@@ -17,9 +17,13 @@ export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleSt
   hasFailedReset(): boolean
   /** A foreground worker failed after startup. Inspection must not arm an owner. */
   hasFailedObservation(): boolean
+  isRecoveryPending(claimId: string): boolean
+  /** No observation until the current foreground tick and its wakeup read have settled. */
+  getSettledForegroundPhase(): 'idle' | 'scheduled' | undefined
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
   refresh(): Promise<void>
+  notifyChange(): void
   stop(): void
   /** Overlapping/nested suspended work is rejected, not queued behind itself.
    * Call outside tracked mutation work: the scope must drain those promises. */
@@ -41,6 +45,7 @@ export function createAgentTaskScheduleLifecycle(
   let resetFailed = false
   let foreground = false
   let generation = 0
+  let visibilityGeneration = 0
   let suspended = false
   const mutations = new Set<Promise<unknown>>()
 
@@ -73,12 +78,23 @@ export function createAgentTaskScheduleLifecycle(
     return pending
   }
 
+  // The driver can reuse a physical worker across background/return. Only the
+  // newest visibility request of this owner should report that worker's failure.
+  async function observeVisibility(owner: number, work: () => Promise<void>): Promise<void> {
+    const visibility = visibilityGeneration
+    try { await work() }
+    catch (error) {
+      if (owner === generation && visibility !== visibilityGeneration) return
+      throw error
+    }
+  }
+
   async function arm(owner: number): Promise<void> {
     if (!current(owner)) return
     try {
       const ready = await getDriver()
       if (!current(owner)) return
-      await ready.start(foreground)
+      await observeVisibility(owner, () => ready.start(foreground))
     } catch (error) {
       if (owner === generation) {
         status = 'start-failed'
@@ -108,14 +124,21 @@ export function createAgentTaskScheduleLifecycle(
     // A real return would normally make the mounted root retry start(). Keep
     // that intent behind the reset fence; only successful release may arm it.
     if (value && !foreground && status === 'start-failed' && (suspended || resetFailed)) status = 'active'
+    if (value !== foreground) visibilityGeneration += 1
     foreground = value
-    if (!state.isActive() || !driver) return Promise.resolve()
-    return driver.setForeground(value)
+    const ready = driver
+    if (!state.isActive() || !ready) return Promise.resolve()
+    return observeVisibility(generation, () => ready.setForeground(value))
   }
 
   function refresh(): Promise<void> {
-    if (!state.isActive() || !driver) return Promise.resolve()
-    return driver.refresh()
+    const ready = driver
+    if (!state.isActive() || !ready) return Promise.resolve()
+    return observeVisibility(generation, () => ready.refresh())
+  }
+
+  function notifyChange(): void {
+    if (state.isForeground()) driver?.notifyChange()
   }
 
   function stop(): void {
@@ -138,7 +161,8 @@ export function createAgentTaskScheduleLifecycle(
     suspended = true
     const pendingInitialization = initialization
     const pendingMutations = [...mutations]
-    let succeeded = false
+    const previouslyFailed = resetFailed
+    let canResume = false
     try {
       const drainDriver = async () => {
         const ready = pendingInitialization ? await pendingInitialization : driver
@@ -151,13 +175,21 @@ export function createAgentTaskScheduleLifecycle(
         Promise.allSettled(pendingMutations),
       ])
       if (drain.status === 'rejected') throw drain.reason
-      const value = await work()
-      succeeded = true
-      return value
+      try {
+        const value = await work()
+        canResume = true
+        return value
+      } catch (error) {
+        // A rejected preflight leaves existing schedules intact, but cannot
+        // repair an earlier partial reset. Drain failures always stay fenced.
+        const { PortableDataResetPreparationError } = require('@/modules/data-management') as typeof import('@/modules/data-management')
+        canResume = !previouslyFailed && error instanceof PortableDataResetPreparationError
+        throw error
+      }
     } finally {
       suspended = false
-      resetFailed = !succeeded
-      if (!succeeded) {
+      resetFailed = !canResume
+      if (resetFailed) {
         generation += 1
       } else if (status === 'active') {
         try { await arm(generation) }
@@ -169,5 +201,12 @@ export function createAgentTaskScheduleLifecycle(
   return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended && !resetFailed,
     hasFailedReset: () => resetFailed,
     hasFailedObservation: () => state.isForeground() && driver?.getSnapshot().phase === 'failed',
-    start, setForeground, refresh, stop, withSuspended, trackMutation }
+    isRecoveryPending: claimId => state.isForeground() && (driver?.isRecoveryPending(claimId) ?? true),
+    getSettledForegroundPhase() {
+      if (!state.isForeground()) return
+      const snapshot = driver?.getSnapshot()
+      if (snapshot?.lastTick?.kind !== 'processed') return
+      if (snapshot.phase === 'idle' || snapshot.phase === 'scheduled') return snapshot.phase
+    },
+    start, setForeground, refresh, notifyChange, stop, withSuspended, trackMutation }
 }

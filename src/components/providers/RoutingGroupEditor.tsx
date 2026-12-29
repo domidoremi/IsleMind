@@ -1,5 +1,5 @@
 import { View } from 'react-native'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IslePressable } from '@/components/ui/isle'
@@ -13,7 +13,7 @@ import { useRoutingCredentialCounts } from './useRoutingCredentialCounts'
 import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
 
-export function RoutingGroupEditor({ plan, providers, settings, busy, onChange }: {
+export const RoutingGroupEditor = memo(function RoutingGroupEditor({ plan, providers, settings, busy, onChange }: {
   plan: ModelRoutingPlan
   providers: AIProvider[]
   settings?: ProviderModelAccessSettings
@@ -69,4 +69,4 @@ export function RoutingGroupEditor({ plan, providers, settings, busy, onChange }
     {available.length > MAX_MODEL_ROUTING_GROUP_MEMBERS ? <Text style={{ color: colors.textSecondary }}>{t('routing.memberLimit', { count: MAX_MODEL_ROUTING_GROUP_MEMBERS })}</Text> : null}
     <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{t('routing.keyPolicy')}</Text>
   </View>
-}
+})

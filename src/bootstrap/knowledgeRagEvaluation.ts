@@ -5,8 +5,6 @@ import {
   clearKnowledgeIndexCaches,
   knowledgeAgenticIndex,
   knowledgeHybridIndex,
-  rebuildKnowledgeEmbeddings,
-  type KnowledgeIndexingOptions,
 } from './knowledgeRepository'
 import { ragEvaluationRepository } from './ragEvaluationRepository'
 import {
@@ -15,7 +13,6 @@ import {
   summarizeRagEvaluationRun,
   type KnowledgeProviderEmbeddingJobRecord,
   type RagEvaluationRun,
-  type KnowledgeDocumentClearOptions,
   type KnowledgeRepositoryOperationOptions,
 } from '@/modules/knowledge'
 
@@ -52,9 +49,11 @@ export async function runRagGoldEvaluation(
   return run
 }
 
-export async function loadRagDebugSnapshot(): Promise<RagDebugSnapshot> {
+export async function loadRagDebugSnapshot(
+  { includeEvaluations = true }: { includeEvaluations?: boolean } = {},
+): Promise<RagDebugSnapshot> {
   const [evaluations, indexingJobs] = await Promise.all([
-    ragEvaluationRepository.list(8).then((items) => [...items]),
+    includeEvaluations ? ragEvaluationRepository.list(8).then((items) => [...items]) : [],
     knowledgeAgenticIndex.listJobs(24).then((jobs) => [...jobs]),
   ])
   return { evaluations, indexingJobs }
@@ -88,14 +87,9 @@ export async function loadRagEmbeddingJobSummary(
   }
 }
 
-export async function rebuildRagKnowledgeEmbeddings(
-  options: KnowledgeIndexingOptions = {},
-  operation: KnowledgeDocumentClearOptions = {},
-): Promise<number> {
-  const count = await rebuildKnowledgeEmbeddings(options, operation)
-  await clearKnowledgeIndexCaches()
-  return count
-}
+// Embedding transactions invalidate the query cache. A second write after
+// recovery could report failure for a rebuild that has already committed.
+export { rebuildKnowledgeEmbeddings as rebuildRagKnowledgeEmbeddings } from './knowledgeRepository'
 
 export async function clearRagQueryCaches(operation: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
   operation = { ...operation }

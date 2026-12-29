@@ -26,9 +26,16 @@ export function parseAgentTaskScheduleLocalTime(value: string, now: number): num
   // ISO local datetime parsing preserves years below 100 without the numeric constructor's remapping.
   const date = new Date(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:00`)
   const timestamp = date.getTime()
-  if (!Number.isFinite(timestamp) || timestamp <= now) return null
   // Date normalizes invalid calendar dates and daylight-saving gaps; reject that normalization.
-  if (date.getFullYear() !== year || date.getMonth() + 1 !== month || date.getDate() !== day
-    || date.getHours() !== hour || date.getMinutes() !== minute) return null
-  return timestamp
+  const exact = (candidate: Date) => candidate.getFullYear() === year && candidate.getMonth() + 1 === month
+    && candidate.getDate() === day && candidate.getHours() === hour && candidate.getMinutes() === minute
+    && candidate.getSeconds() === 0
+  if (!exact(date)) return null
+  if (timestamp > now) return timestamp
+
+  // Date picks the earlier copy during a fold. For a new plan the later one
+  // may still be ahead. Check the actual offset change, not a fixed hour.
+  const nextOffset = new Date(timestamp + 86_400_000).getTimezoneOffset()
+  const later = timestamp + (nextOffset - date.getTimezoneOffset()) * 60_000
+  return later > now && exact(new Date(later)) ? later : null
 }

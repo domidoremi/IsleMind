@@ -79,6 +79,15 @@ function props(): Props {
 
 afterEach(() => jest.restoreAllMocks())
 
+it('passes the Home send receipt through to the composer', async () => {
+  const input = props()
+  const screen = await render(<ChatSetupWorkspace {...input} />)
+  const onCommitted = jest.fn()
+  await fireEvent(screen.getByTestId('setup-composer-delegate'), 'send', 'Read the sign', [], 'composer-first', onCommitted)
+  expect(input.setupState.submitSetup).toHaveBeenCalledWith('Read the sign', [], 'composer-first', onCommitted)
+  expect(onCommitted).not.toHaveBeenCalled()
+})
+
 it.each(['Distinct first label', 'Distinct second label'])('shows the selected model display name in the setup header: %s', async displayName => {
   const input = props()
   input.setupState.hasAvailableModel = true
@@ -127,6 +136,7 @@ it('conceals an unusably short entry viewport while keeping the original workspa
   const screen = await render(tree())
   const entry = screen.getByTestId('entry-task-delegate')
   const composer = screen.getByTestId('setup-composer-delegate')
+  expect(composer.props.setup).toBe(true)
   await screen.rerender(tree(true))
   const hidden = screen.getByTestId('chat-entry-scroll', { includeHiddenElements: true })
   expect(hidden.props.importantForAccessibility).toBe('no-hide-descendants')

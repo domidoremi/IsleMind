@@ -1,13 +1,13 @@
 // One ordered observation per scenario, all on a single cold launch. The
 // collector only borrows fixtures from a previous launch and never stops an app.
 const assert = require('node:assert/strict')
-const { qualificationProfile } = require('./native-availability-qualification')
+const { assertAppStateOwner, qualificationProfile } = require('./native-availability-qualification')
 const { collectColdStartup, collectWarmStartup, historyFixture, usageFixture, verifyHistory, verifyUsage,
   validateColdObservation, validateWarmObservation, validateHistoryInspection, validateUsageInspection } = require('./native-startup-measurement')
 const { validateStreamObservation } = require('./native-stream-batch')
 const { validateUsageObservation } = require('./native-usage-batch')
 
-const SCHEMA = 'islemind.native-performance-launch.v1'
+const SCHEMA = 'islemind.native-performance-launch.v2'
 const LAUNCH_FILE = 'native-performance-launch.json'
 const profile = qualificationProfile(false)
 
@@ -38,8 +38,14 @@ function launchContext({ source, device, history, usage }, runId) {
   return { expected, retained, streamId: 'stream-' + suffix, usageId: 'usage-' + suffix }
 }
 
+function checkInspectionOrder({ history, usage }, first) {
+  assert(history.inspectionSequence === first && usage.inspectionSequence === first + 1,
+    'Unexpected fixture inspection order: expected history #' + first + ' and Usage #' + (first + 1))
+}
+
 function checkCold(raw) {
   const cold = validateColdObservation(raw.cold, raw)
+  checkInspectionOrder(raw.cold, 1)
   const { display, fixtureSettings } = raw.cold.receipt.value
   assert(fixtureSettings?.autoUpdateCheckEnabled === false, 'Run prepare-startup on an earlier isolated offline bench launch to disable update checks')
   assert([display?.refreshRateHz, display?.fontScale].every(value => Number.isFinite(value) && value > 0)
@@ -48,10 +54,19 @@ function checkCold(raw) {
   return { ...cold, display }
 }
 
+function checkFirstWarmArm({ armed, sampleId }) {
+  // The command count excludes unmeasured resumes. Only the initial AppState
+  // snapshot may precede foreground activation without interrupting this launch.
+  assert(armed.commandId === 'warm-' + sampleId + '-1'
+    && armed.lifecycle.every(({ state }, index) => state === 'active' || (index === 0 && (state === null || state === 'background'))),
+  'Expected the first warm start since cold start')
+}
+
 function checkWarm(raw, cold) {
   const { sample } = validateWarmObservation(raw.warm, { history: raw.history, usage: raw.usage,
     startupReference: cold.startupReference, activityStart: cold.activityStart })
-  assert.equal(raw.warm.armed.commandId, 'warm-' + sample.sampleId + '-1', 'Expected the first warm start since cold start')
+  checkFirstWarmArm(raw.warm)
+  checkInspectionOrder(raw.warm, 3)
   assert.deepEqual(raw.warm.receipt.presented.display, cold.display, 'Warm start display changed')
   return sample
 }
@@ -64,18 +79,19 @@ function checkOperation(raw, key, cold, previous, context) {
     usage: raw.usage, sequence: 0, previousEnd: previous.end.atMs })
   assert.equal(attempt, 1, 'Expected the first operation of this type since cold start')
   assert.deepEqual(receipt.presented.display, cold.display, 'Operation display changed')
-  if (!stream) {
-    assert(receipt.scope === 'actual-usage-page-on-isolated-package' && receipt.activeTab === 'overview'
-      && receipt.pricingState === 'ready' && receipt.fixturePreflightExcluded === true && receipt.hermes === true && receipt.dev === false
-      && receipt.lifecycleScope === 'uninterrupted-active-app', 'Missing foreground Usage overview presentation')
-    const query = JSON.parse(receipt.queryKey)
-    assert(Number.isSafeInteger(query?.[0]?.endAt) && query[0].endAt > 0, 'Missing Usage overview interval')
-    assert.deepEqual(query, [{ endAt: query[0].endAt, includeEstimated: false }, 0], 'Expected unfiltered first Usage page')
-    // The fixture's newest request starts 10 ms before seededAt. SQLite
-    // excludes a request starting exactly at the end of the queried range.
-    assert(query[0].endAt > raw.usage.seededAt - 10, 'Usage overview excludes the newest seeded request')
-  }
   return sample
+}
+
+function checkAfter(raw, { runId, processStartUptimeMs }) {
+  checkInspectionOrder(raw.after, 5)
+  // The two operation guards cover only their own measurements. A return in
+  // either gap can refresh the UI without changing the process or Activity.
+  const previous = raw.warm.receipt.lifecycle, current = raw.after.lifecycle
+  assertAppStateOwner(runId, processStartUptimeMs, current)
+  assert.deepEqual(current.slice(0, previous.length), previous, 'Warm AppState history changed')
+  assert(current.slice(previous.length).every(event => event.state === 'active'),
+    'Unexpected interruption or unmeasured resume after warm presentation')
+  assert.equal(raw.after.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
 }
 
 // Recompute exclusively from raw native observations; no summary or declared
@@ -88,14 +104,14 @@ function validatePerformanceLaunch(raw) {
   const overview = checkOperation(raw, 'overview', cold, stream, context)
   validateHistoryInspection(raw.after?.history, context.expected, cold.startupReference)
   validateUsageInspection(raw.after?.usage, context.retained, cold.startupReference)
-  assert.equal(raw.after?.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
+  checkAfter(raw, cold.startupReference)
   return { source: raw.source, device: raw.device, history: raw.history, usage: raw.usage,
     conditions: { ...cold.display, ...stream.workload, memorySampler: stream.memorySampler,
       memorySampleIntervalMs: stream.memorySampleIntervalMs }, samples: [cold.sample, warm, stream, overview] }
 }
 
 async function collectPerformanceLaunch({ runId, history, usage, identity, shell, command, record,
-  waitForStartup, readStatus, waitForWarmStartup, prompt, installedHash }) {
+  waitForStartup, readStatus, waitForWarmStartup, readLifecycle, prompt, installedHash }) {
   const raw = { schema: SCHEMA, nativeQualified: false, ...identity, history, usage }
   const context = launchContext(raw, runId)
   const { expected, retained, streamId, usageId } = context
@@ -105,7 +121,11 @@ async function collectPerformanceLaunch({ runId, history, usage, identity, shell
   const status = readStatus()
   assert(status?.runId === runId && status.processStartUptimeMs === cold.startupReference.processStartUptimeMs,
     'Expected current foreground launch before arming warm start')
-  await collectWarmStartup({ status, shell, command, waitForWarmStartup, prompt, history, usage, record: save('warm') })
+  await collectWarmStartup({ status, cold, shell, command, waitForWarmStartup, history, usage, record: save('warm'),
+    prompt(detail) {
+      checkFirstWarmArm(raw.warm)
+      prompt(detail)
+    } })
   const warm = checkWarm(raw, cold)
   function checkProcess() {
     assert.equal(shell('pidof ' + profile.package), String(cold.startupReference.pid), 'Offline process changed between observations')
@@ -118,9 +138,9 @@ async function collectPerformanceLaunch({ runId, history, usage, identity, shell
   save('overview')(await command('usage-ui-observe', { sampleId: usageId, history: expected.projection, ...retained.input }, 45000))
   checkOperation(raw, 'overview', cold, stream, context)
   checkProcess()
-  save('after')({ history: await verifyHistory(expected, cold.startupReference, command, shell),
+  save('after')({ lifecycle: readLifecycle(), history: await verifyHistory(expected, cold.startupReference, command, shell),
     usage: await verifyUsage(retained, cold.startupReference, command, shell), installedApkSha256: installedHash() })
-  assert.equal(raw.after.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
+  checkAfter(raw, cold.startupReference)
   return raw
 }
 

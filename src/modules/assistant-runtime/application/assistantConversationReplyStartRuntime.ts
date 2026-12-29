@@ -419,6 +419,8 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
       input: AssistantConversationReplyStartInput,
     ): Promise<AssistantConversationReplyStartSessionOutcome<TConversation>>
   }
+  /** Abort only the superseded session, never its replacement. */
+  readonly cancelSupersededSession?: (session: AssistantConversationReplyStartSessionReady<TConversation>) => void
   readonly providerAdmissionRuntime: {
     admit(input: {
       readonly conversationId: string
@@ -443,6 +445,8 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
     readonly conversationId: string
     readonly assistantMessageId: string
     readonly conversation: NoInfer<TRuntimeConversation> | TConversation
+    /** Present only when admission returned a normalized preference to merge. */
+    readonly admissionInput?: NoInfer<TConversation>
   }) => Promise<void | false>
   /**
    * Terminalizes the local placeholder when the Conversations-owned admission
@@ -746,6 +750,13 @@ export function createAssistantConversationReplyStartRuntime<
       return { kind: 'terminal', stage: 'provider_admission', outcome: admission }
     }
 
+    const cancelledAdmission = { kind: 'terminal', stage: 'provider_admission', outcome: { kind: 'cancelled' } } as const
+    // An explicit Stop still needs the normalized save below. A stale live
+    // turn must not advance another handle's lifecycle or adopt a new question.
+    if (!requestController.signal.aborted) {
+      dependencies.cancelSupersededSession?.(session)
+      if (requestController.signal.aborted) return cancelledAdmission
+    }
     const admitted = snapshotPlainData(admission)
     const {
       conversation: preferenceConversation,
@@ -763,13 +774,14 @@ export function createAssistantConversationReplyStartRuntime<
       assistantMessageId: assistantMessage.id,
       stage: 'working',
     })
+    let persisted: void | false
     try {
-      const persisted = await dependencies.persistAdmissionConversation({
+      persisted = await dependencies.persistAdmissionConversation({
         conversationId: input.conversationId,
         assistantMessageId: assistantMessage.id,
         conversation: preferenceConversation,
+        admissionInput: conversation,
       })
-      if (persisted === false) requestController.abort()
     } catch (error) {
       requestController.abort(error)
       dependencies.projectAdmissionPersistenceFailure?.({
@@ -780,13 +792,10 @@ export function createAssistantConversationReplyStartRuntime<
       })
       throw error
     }
-    if (requestController.signal.aborted) {
-      return {
-        kind: 'terminal',
-        stage: 'provider_admission',
-        outcome: { kind: 'cancelled' },
-      }
-    }
+    // The mutation queue can yield to edits or deletion before context is read.
+    if (!requestController.signal.aborted) dependencies.cancelSupersededSession?.(session)
+    if (persisted === false) requestController.abort()
+    if (requestController.signal.aborted) return cancelledAdmission
     const latestConversation = snapshotPlainData(dependencies.getLatestConversation(
       input.conversationId,
     ))

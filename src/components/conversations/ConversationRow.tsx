@@ -18,6 +18,7 @@ import type { CanonicalThemeId } from '@/types/settingsContracts'
 import { HistoryRowContent, HistoryRowFrame, type HistoryVisualTokens } from '@/components/main/history/HistoryPresentation'
 import type { ConversationRowData } from './conversationRowData'
 import { useConversationRowPress } from './useConversationRowPress'
+import { useConversationRenameDraft } from './ConversationRenameDrafts'
 
 const ROW_ACTION_HIT_SLOP = { top: 10, right: 10, bottom: 10, left: 10 }
 const ROW_CONTAINER_BOTTOM_SPACING = 0
@@ -54,17 +55,17 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const select = useChatStore((state) => state.select)
   const dialog = useIsleDialog()
   const { pointerHandlers, onRowPress } = useConversationRowPress()
-  const [renaming, setRenaming] = useState(false)
+  const { draft, autoFocus, start, setTitle, beginSave, cancel } = useConversationRenameDraft(conversation.id)
+  const renaming = !!draft
+  const title = draft?.title ?? conversation.title
+  const renameSaving = !!draft?.saving
   const [actionsOpen, setActionsOpen] = useState(false)
-  const [title, setTitle] = useState(conversation.title)
   const [deleteConfirming, setDeleteConfirming] = useState(false)
-  const [renameSaving, setRenameSaving] = useState(false)
   const rowRef = useRef<View>(null)
   const actionsRef = useRef<View>(null)
   const saveRef = useRef<View>(null)
   const returnFocusToActions = useRef(false)
   const parkedSaveFocus = useRef(false)
-  const renameSubmitHandled = useRef(false)
   const deleteOperation = useRef<{ confirmation: AbortController; approved: boolean }>(undefined)
   const openPendingReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rowLifetime = useRef<AbortController>(undefined)
@@ -221,11 +222,12 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   }
 
   function submitRename() {
-    if (!renaming || rowActionDisabled || renameSubmitHandled.current) return
-    renameSubmitHandled.current = true
+    if (!renaming || rowActionDisabled) return
     const value = title.trim()
     const nextTitle = value || t('conversation.untitled')
-    if (nextTitle === displayTitle) { closeRename(); return }
+    if (nextTitle === displayTitle) { cancelRename(); return }
+    const finish = beginSave()
+    if (!finish) return
     const signal = rowLifetime.current?.signal
     const row = Platform.OS === 'web' ? rowRef.current as unknown as HTMLElement | null : null
     if (row && saveRef.current && row.ownerDocument.activeElement === (saveRef.current as unknown as HTMLElement)) {
@@ -233,48 +235,41 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
       row.focus({ preventScroll: true })
       parkedSaveFocus.current = true
     }
-    setRenameSaving(true)
     void (async () => {
-      try {
-        if (!await rename(conversation.id, nextTitle)) throw new Error('conversation_rename_not_completed')
-        // Recycling the row ends its focus ownership, not the committed change to search results.
-        const restoreFocus = signal?.aborted ? false : closeRename(true)
-        onRenamed?.(restoreFocus)
-        dialog.toast({
-          title: t('conversation.renameSaved'),
-          message: t('conversation.renameSavedMessage', { title: nextTitle }),
-          tone: 'mint',
-          durationMs: 2200,
-        })
-      } catch {
-        renameSubmitHandled.current = false
+      const saved = await rename(conversation.id, nextTitle).catch(() => false)
+      if (!finish(saved)) return
+      if (!saved) {
         dialog.toast({ title: t('conversation.renameFailed'), tone: 'danger' })
-      } finally {
-        if (!signal?.aborted) setRenameSaving(false)
+        return
       }
+      // Recycling the row ends its focus ownership, not the committed change to search results.
+      const restoreFocus = !signal?.aborted && prepareRenameFocus(true)
+      onRenamed?.(restoreFocus)
+      dialog.toast({
+        title: t('conversation.renameSaved'),
+        message: t('conversation.renameSavedMessage', { title: nextTitle }),
+        tone: 'mint',
+        durationMs: 2200,
+      })
     })()
   }
 
   function cancelRename() {
-    renameSubmitHandled.current = true
-    closeRename()
+    if (cancel()) prepareRenameFocus(false)
   }
 
-  function closeRename(saved = false) {
+  function prepareRenameFocus(saved: boolean) {
     const row = Platform.OS === 'web' ? rowRef.current as unknown as HTMLElement | null : null
     const doc = row?.ownerDocument
     const ownsFocus = !!row && !!doc && row.contains(doc.activeElement)
     // Search results can unmount during a refresh; the search box remains available.
     returnFocusToActions.current = ownsFocus && !(saved && onRenamed)
-    setRenaming(false)
     return ownsFocus
   }
 
   function startRename() {
-    renameSubmitHandled.current = false
-    setTitle(conversation.title)
+    if (!start(conversation.title)) return
     setActionsOpen(false)
-    setRenaming(true)
     onRenameFocus?.(index, conversation.id)
   }
 
@@ -301,7 +296,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
         content={renaming ? (
           <View style={styles.content}>
             <TextInput
-              autoFocus
+              autoFocus={autoFocus}
               editable={!rowActionDisabled}
               value={title}
               onChangeText={setTitle}

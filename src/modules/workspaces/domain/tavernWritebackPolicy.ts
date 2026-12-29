@@ -1,13 +1,21 @@
 import { TAVERN_CHARACTER_VOICE_SAMPLE_LABELS } from './tavernInterchangePolicy'
 import {
+  normalizeComparableText,
+  resolveRelationshipMemoryCandidateReview,
+  resolveRelationshipMemoryCharacter,
+} from './tavernRelationshipMemoryReview'
+import {
   applyTavernCharacterDraftProposal,
   applyTavernLorebookDraftProposal,
   applyTavernSceneChangeProposal,
   buildTavernLorebookDraftReviewEvidence,
   hasUnresolvedTavernSceneRefs,
+  resolveTavernCharacterDraftTargetDecision,
   resolveTavernExistingLorebookForDraft,
+  resolveTavernLorebookDraftTargetDecision,
   resolveTavernRelationshipMemoryCandidateForApproval,
   resolveTavernSceneChangeProposalForApproval,
+  resolveTavernSceneCharacterList,
   resolveTavernSceneRefResolution,
   tavernSceneChangeProposalEvidenceId,
 } from './tavernReviewPolicy'
@@ -23,6 +31,7 @@ import {
   type TavernCharacterDraftProposal,
   type TavernLorebookDraftProposal,
   type TavernLorebookEntry,
+  type TavernPendingWriteback,
   type TavernRelationshipMemory,
   type TavernRelationshipMemoryCandidate,
   type TavernRelationshipMemoryKind,
@@ -53,7 +62,6 @@ export function buildTavernTurnWritebackProposal(
     ...(options.characterIds ?? []),
   ].filter(Boolean))
   const characters = normalized.characters.filter((character) => !characterIds.size || characterIds.has(character.id))
-  const primaryCharacter = characters[0] ?? normalized.characters[0]
   const userInput = normalizeText(options.userInput, TEXT_LIMIT)
   const assistantOutput = normalizeText(options.assistantOutput, TEXT_LIMIT)
   const summary = normalizeText([
@@ -76,7 +84,6 @@ export function buildTavernTurnWritebackProposal(
     assistantOutput: options.assistantOutput,
     characters,
     allCharacters: normalized.characters,
-    scene,
     now,
   })
   const characterDraftProposal = characterDraftProposals[0]
@@ -84,7 +91,7 @@ export function buildTavernTurnWritebackProposal(
   const relationshipMemoryCandidates = buildRelationshipMemoryCandidates({
     userInput: options.userInput,
     assistantOutput: options.assistantOutput,
-    characterId: primaryCharacter?.id,
+    characterId: characters[0]?.id,
     characters: normalized.characters,
     existingMemories: normalized.relationshipMemories,
     now,
@@ -214,7 +221,7 @@ export function applyTavernTurnWritebackProposal(
     if (!allowedMemoryIds.has(candidate.id)) continue
     const resolvedCandidate = resolveTavernRelationshipMemoryCandidateForApproval(next, candidate)
     resolvedPendingRelationshipMemoryCandidates.set(candidate.id, resolvedCandidate)
-    if (!resolvedCandidate.characterId) continue
+    if (!resolvedCandidate.characterId || resolvedCandidate.reviewStatus !== 'new') continue
     next = upsertTavernRelationshipMemory(next, {
       id: resolvedCandidate.id,
       characterId: resolvedCandidate.characterId,
@@ -258,9 +265,10 @@ export function applyTavernTurnWritebackProposal(
   const pendingSceneChangeCount = pendingSceneChangeProposals.length
   const pendingSceneChange = pendingSceneChangeCount > 0
   if (options.storePendingProposals !== false && (pendingSummaryDraft || pendingPrimaryCharacterDraft || pendingLorebookDraft || pendingRelationshipMemoryCandidates.length || pendingSceneChange)) {
-    const pendingId = normalizeId(proposal.summaryDraft?.id ? `pending-${proposal.summaryDraft.id}` : undefined)
-      ?? generateTavernId('pending-writeback', [pendingPrimaryCharacterDraft ? pendingPrimaryCharacterDraft.id : '', pendingPrimaryLorebookDraft ? pendingPrimaryLorebookDraft.id : '', ...pendingRelationshipMemoryCandidateIds, pendingPrimarySceneChange ? tavernSceneChangeProposalEvidenceId(pendingPrimarySceneChange) : ''].join(':'), now)
-    next = upsertTavernPendingWriteback(next, {
+    const pendingId = proposal.summaryDraft?.id
+      ? `pending-${proposal.summaryDraft.id}`
+      : generateTavernId('pending-writeback', [pendingPrimaryCharacterDraft ? pendingPrimaryCharacterDraft.id : '', pendingPrimaryLorebookDraft ? pendingPrimaryLorebookDraft.id : '', ...pendingRelationshipMemoryCandidateIds, pendingPrimarySceneChange ? tavernSceneChangeProposalEvidenceId(pendingPrimarySceneChange) : ''].join(':'), now)
+    next = storePendingWriteback(next, 'primary', {
       id: pendingId,
       sourceAssistantMessageId: proposal.summaryDraft?.id,
       summaryDraft: pendingSummaryDraft ? proposal.summaryDraft : undefined,
@@ -279,8 +287,8 @@ export function applyTavernTurnWritebackProposal(
   }
   if (options.storePendingProposals !== false) {
     for (const characterDraftProposal of pendingAdditionalCharacterDrafts) {
-      next = upsertTavernPendingWriteback(next, {
-        id: normalizeId(`pending-${characterDraftProposal.id}`) ?? generateTavernId('pending-writeback', characterDraftProposal.id, now),
+      next = storePendingWriteback(next, 'additional', {
+        id: `pending-${characterDraftProposal.id}`,
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         characterDraftProposal,
         relationshipMemoryCandidates: [],
@@ -289,8 +297,8 @@ export function applyTavernTurnWritebackProposal(
       pendingWritebackStored = true
     }
     for (const lorebookDraftProposal of pendingAdditionalLorebookDrafts) {
-      next = upsertTavernPendingWriteback(next, {
-        id: normalizeId(`pending-${lorebookDraftProposal.id}`) ?? generateTavernId('pending-writeback', lorebookDraftProposal.id, now),
+      next = storePendingWriteback(next, 'additional', {
+        id: `pending-${lorebookDraftProposal.id}`,
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         lorebookDraftProposal,
         relationshipMemoryCandidates: [],
@@ -298,9 +306,10 @@ export function applyTavernTurnWritebackProposal(
       }, now)
       pendingWritebackStored = true
     }
-    for (const sceneChangeProposal of pendingAdditionalSceneChanges) {
-      next = upsertTavernPendingWriteback(next, {
-        id: generateTavernId('pending-writeback', tavernSceneChangeProposalEvidenceId(sceneChangeProposal), now),
+    for (const [index, sceneChangeProposal] of pendingAdditionalSceneChanges.entries()) {
+      const source = proposal.summaryDraft?.id ?? tavernSceneChangeProposalEvidenceId(sceneChangeProposal)
+      next = storePendingWriteback(next, 'additional', {
+        id: generateTavernId('pending-writeback', `${source}:scene:${index + 2}`, now),
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         sceneChangeProposal,
         relationshipMemoryCandidates: [],
@@ -332,6 +341,29 @@ export function applyTavernTurnWritebackProposal(
   }
 }
 
+function storePendingWriteback(
+  snapshot: TavernSnapshot,
+  kind: 'primary' | 'additional',
+  draft: Omit<TavernPendingWriteback, 'createdAt' | 'updatedAt'>,
+  now: number,
+): TavernSnapshot {
+  let id = normalizeId(draft.id)?.trimEnd()
+  const existing = snapshot.pendingWritebacks.find((item) => item.id === id)
+  // Only the primary card can update the same message. Legacy cards may have just the exact ID.
+  const sameMessage = kind === 'primary' && draft.sourceAssistantMessageId && (
+    existing?.sourceAssistantMessageId
+      ? existing.sourceAssistantMessageId === draft.sourceAssistantMessageId
+      : id === draft.id
+  )
+  if (!id || (existing && !sameMessage)) {
+    const occupied = new Set(snapshot.pendingWritebacks.map((item) => item.id))
+    const base = generateTavernId('pending-writeback', draft.id, now)
+    id = base
+    for (let suffix = 2; occupied.has(id); suffix += 1) id = `${base}-${suffix}`
+  }
+  return upsertTavernPendingWriteback(snapshot, { ...draft, id }, now)
+}
+
 function resolveActiveScene(snapshot: TavernSnapshot, sceneId: string | undefined): TavernScene | undefined {
   if (sceneId) return snapshot.scenes.find((scene) => scene.id === sceneId)
   return snapshot.scenes.slice().sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -342,7 +374,6 @@ function buildCharacterDraftProposals(input: {
   assistantOutput?: string
   characters: TavernCharacterCard[]
   allCharacters?: TavernCharacterCard[]
-  scene?: TavernScene
   now: number
 }): TavernCharacterDraftProposal[] {
   const source = [input.userInput, input.assistantOutput]
@@ -358,7 +389,6 @@ function buildCharacterDraftProposals(input: {
         source: block,
         characters: input.characters,
         allCharacters: input.allCharacters,
-        scene: input.scene,
         now: input.now,
         fallbackExisting: blocks.length === 1 ? input.characters[0] : undefined,
         multiCharacterDraft: blocks.length > 1,
@@ -373,7 +403,6 @@ function buildCharacterDraftProposalFromSource(input: {
   source: string
   characters: TavernCharacterCard[]
   allCharacters?: TavernCharacterCard[]
-  scene?: TavernScene
   now: number
   fallbackExisting?: TavernCharacterCard
   multiCharacterDraft: boolean
@@ -383,10 +412,17 @@ function buildCharacterDraftProposalFromSource(input: {
   if (!source || !hasCharacterDraftCue(source)) return undefined
   const explicitName = extractTavernCharacterHeaderName(source)
     ?? extractTavernLabeledField(source, ['name', 'character name', 'character', 'person', 'virtual person', 'virtual character', '角色名', '角色', '人物', '虚拟人物', '虛擬人物', '名前', 'キャラクター', 'キャラ', '仮想人物'])
-  const explicitTargetRef = extractTavernLabeledField(source, ['target character', 'target person', 'update character', 'update target', 'character id', 'character ID', 'target id', 'target ID', 'target', '目标角色', '目標角色', '目标人物', '目標人物', '更新角色', '更新目標', '更新目标', '角色ID', '角色 ID', '対象キャラクター', '対象人物', '更新対象', '対象ID', 'キャラクターID'])
-  const targetExisting = resolveTavernExistingCharacterForDraft(explicitTargetRef, input.allCharacters ?? input.characters)
-  const matchedExisting = resolveTavernExistingCharacterForDraft(explicitName, input.characters)
-  const existing = targetExisting ?? matchedExisting ?? (!explicitName && !explicitTargetRef ? input.fallbackExisting : undefined)
+  const targetIds = extractTavernLabeledFields(source, ['character id', 'target id', '角色ID', '角色 ID', '対象ID', 'キャラクターID'])
+  const targetRef = targetIds[0] ?? extractTavernLabeledField(source, ['target character', 'target person', 'update character', 'update target', 'target', '目标角色', '目標角色', '目标人物', '目標人物', '更新角色', '更新目標', '更新目标', '対象キャラクター', '対象人物', '更新対象'])
+  const existing = targetRef
+    ? resolveTavernCharacterDraftTargetDecision({
+        characterId: targetIds.length > 1 ? undefined : targetRef,
+        requiresExactTarget: targetIds.length ? true : undefined,
+        name: targetRef,
+      }, input.allCharacters ?? input.characters).target
+    : explicitName
+      ? resolveTavernCharacterDraftTargetDecision({ name: explicitName }, input.characters).target
+      : input.fallbackExisting
   const name = explicitName
     ?? existing?.name
     ?? 'Tavern character'
@@ -401,7 +437,7 @@ function buildCharacterDraftProposalFromSource(input: {
     wordingStyle ? `Wording: ${wordingStyle}` : '',
     ...exampleLines.map((exampleLine) => `Example line: ${exampleLine}`),
   ].filter(isString)).join(' '), TEXT_LIMIT)
-  let background = extractTavernLabeledField(source, ['background', 'scene', 'first scene', 'opening scene', '背景', '场景', '開場', '开场', '場面'])
+  const background = extractTavernLabeledField(source, ['background', 'scene', 'first scene', 'opening scene', '背景', '场景', '開場', '开场', '場面'])
   const openingMessage = extractTavernLabeledField(source, ['opening', 'first line', 'first reply', 'first message', 'opening message', 'greeting', '开场白', '开场', '開場白', '開場', '第一句', '第一句话', '第一句話', '第一条消息', '第一條消息', '首次回应', '首次回應', '问候', '問候', '冒頭', '最初の一言', '最初の言葉', '第一声', '初回メッセージ', '挨拶'])
   const constraints = uniqueStrings([
     ...splitTavernStructuredList(extractTavernLabeledListField(source, ['boundaries', 'boundary', 'constraints', 'limits', 'avoid', '边界', '邊界', '限制', '禁忌', '境界', '制約'])),
@@ -416,10 +452,10 @@ function buildCharacterDraftProposalFromSource(input: {
   ])
   const hasDraftContent = Boolean(persona || speechStyle || background || openingMessage || constraints.length)
   if (!hasDraftContent) return undefined
-  background = background ?? input.scene?.narrativeGoal
   return {
     id: generateTavernId('character-draft', `${existing?.id ?? name}:${input.blockIndex}:${persona ?? ''}:${speechStyle ?? ''}:${background ?? ''}:${openingMessage ?? ''}`, input.now),
     characterId: existing?.id,
+    requiresExactTarget: targetRef ? true : undefined,
     name,
     persona,
     speechStyle,
@@ -462,15 +498,6 @@ function extractTavernCharacterHeaderName(source: string): string | undefined {
   return normalizeText(match?.[1], SHORT_TEXT_LIMIT)
 }
 
-function resolveTavernExistingCharacterForDraft(name: string | undefined, characters: TavernCharacterCard[]): TavernCharacterCard | undefined {
-  if (!name) return undefined
-  const key = normalizeComparableText(name)
-  const idMatch = characters.find((character) => normalizeComparableText(character.id) === key)
-  if (idMatch) return idMatch
-  const nameMatches = characters.filter((character) => normalizeComparableText(character.name) === key)
-  return nameMatches.length === 1 ? nameMatches[0] : undefined
-}
-
 function buildLorebookDraftProposals(input: {
   userInput?: string
   assistantOutput?: string
@@ -502,11 +529,15 @@ function buildLorebookDraftProposalFromSource(input: {
   lorebook: TavernLorebookEntry[]
   now: number
 }): TavernLorebookDraftProposal | undefined {
-  const source = input.source.trim().slice(0, TEXT_LIMIT)
-  if (!source || !hasLorebookDraftCue(source)) return undefined
-  const draftSource = selectTavernLorebookDraftSource(source)
-  const targetRef = extractTavernLabeledField(draftSource, ['target lore', 'target lorebook', 'target world info', 'target world rule', 'lore id', 'lore ID', 'lorebook id', 'world info id', '目标世界书', '目標世界書', '目标世界', '目標世界', '世界书ID', '世界書ID', '目标规则', '目標規則', '対象ロア', '対象世界観', 'ロアID', '世界観ID'])
-  const existing = resolveTavernExistingLorebookForDraft(targetRef, input.lorebook)
+  const draftSource = input.source.trim()
+  if (!hasLorebookDraftCue(draftSource)) return undefined
+  const targets = [
+    ...extractTavernTargetIds(draftSource, LOREBOOK_ID_PREFIX).map((loreId) =>
+      resolveTavernLorebookDraftTargetDecision({ loreId, title: '', requiresExactTarget: true }, input.lorebook).target),
+    ...extractTavernTargetIds(draftSource, LOREBOOK_TARGET_PREFIX).map((ref) =>
+      resolveTavernExistingLorebookForDraft(ref, input.lorebook)),
+  ]
+  const existing = targets.every((target) => target === targets[0]) ? targets[0] : undefined
   const title = extractTavernLabeledField(draftSource, ['title', 'lore title', 'lorebook title', 'world title', 'setting title', 'rule title', '标题', '標題', '世界书标题', '世界書標題', '世界观标题', '世界觀標題', '规则标题', '規則標題', 'タイトル', 'ロアタイトル', '世界観タイトル', 'ルール名'])
     ?? existing?.title
   const inlineContent = extractTavernInlineBlockHeaderValue(draftSource, TAVERN_LOREBOOK_BLOCK_LABELS)
@@ -523,6 +554,7 @@ function buildLorebookDraftProposalFromSource(input: {
   return {
     id: generateTavernId('lore-draft', `${existing?.id ?? finalTitle}:${normalizedContent}`, input.now),
     loreId: existing?.id,
+    requiresExactTarget: targets.length ? true : undefined,
     title: finalTitle,
     content: normalizedContent,
     keywords,
@@ -535,37 +567,43 @@ function buildLorebookDraftProposalFromSource(input: {
 
 const TAVERN_LOREBOOK_BLOCK_LABELS = ['lore', 'lorebook', 'world info', 'world rule', 'background rule', 'background fact', 'canon', 'setting rule', 'worldbuilding', 'world building', '世界书', '世界書', '世界观', '世界觀', '世界规则', '世界規則', '背景规则', '背景規則', '背景事实', '背景事實', '正史', 'ロア', '世界観', '世界のルール', '背景ルール', '背景事実', '正史設定']
 
-function selectTavernLorebookDraftSource(source: string): string {
-  const blocks = splitTavernLorebookDraftBlocks(source)
-  if (blocks.length) return blocks[0]
-  return source
+const LOREBOOK_ID_PREFIX = /^(?:lore(?:book)?|world\s+info|世界书|世界書|ロア|世界観)\s*id\s*[:：=]/i
+const LOREBOOK_TARGET_PREFIX = /^(?:target\s+(?:lore(?:book)?|world\s+(?:info|rule))|目标世界书?|目標世界書?|目标规则|目標規則|対象ロア|対象世界観)\s*[:：=]/i
+
+function isTavernLorebookTarget(line: string): boolean {
+  return LOREBOOK_ID_PREFIX.test(line.trim()) || LOREBOOK_TARGET_PREFIX.test(line.trim())
 }
 
 function splitTavernLorebookDraftBlocks(source: string): string[] {
-  const lines = source.split(/\r?\n/)
   const blocks: string[] = []
   let current: string[] = []
-  for (const line of lines) {
+  let prefix: string[] = []
+  for (const line of source.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (isTavernLorebookDraftBlockStart(trimmed)) {
       if (current.length) blocks.push(current.join('\n'))
-      current = [line]
+      current = [...prefix, line]
+      prefix = []
       continue
     }
-    if (!current.length) continue
-    if (!trimmed) {
-      blocks.push(current.join('\n'))
+    // A first target can follow the content. Keep further targets together until
+    // another header confirms a new edit; otherwise check them for conflicts.
+    if (isTavernLorebookTarget(trimmed) && (!current.length || current.some(isTavernLorebookTarget))) {
+      prefix.push(line)
+      continue
+    }
+    if (!current.length && !prefix.length) continue
+    if (!trimmed && prefix.length) continue
+    if (!trimmed || isTavernNonLoreDraftBlockStart(trimmed)) {
+      blocks.push([...current, ...prefix].join('\n'))
       current = []
+      prefix = []
       continue
     }
-    if (isTavernNonLoreDraftBlockStart(trimmed)) {
-      blocks.push(current.join('\n'))
-      current = []
-      continue
-    }
-    current.push(line)
+    if (prefix.length) prefix.push(line)
+    else current.push(line)
   }
-  if (current.length) blocks.push(current.join('\n'))
+  if (current.length || prefix.length) blocks.push([...current, ...prefix].join('\n'))
   return blocks
 }
 
@@ -601,6 +639,17 @@ function extractTavernLabeledFields(source: string, labels: readonly string[]): 
   return uniqueStrings(Array.from(source.matchAll(pattern))
     .map((match) => normalizeText(match[1], TEXT_LIMIT))
     .filter(isString))
+}
+
+function extractTavernTargetIds(source: string, ...labels: RegExp[]): string[] {
+  const ids = new Set<string>()
+  for (const field of source.split(/[\n;；]/)) {
+    const text = field.trim()
+    const label = labels.find((pattern) => pattern.test(text))
+    // An empty ID is still a targeting instruction, not permission to use the active item.
+    if (label) ids.add(text.replace(label, '').trim())
+  }
+  return Array.from(ids)
 }
 
 function extractTavernLabeledListField(source: string, labels: string[]): string | undefined {
@@ -651,7 +700,7 @@ function buildRelationshipMemoryCandidates(input: {
     characterId: input.characterId,
     kind,
     content,
-    suggestedUserVisible: inferRelationshipMemoryVisibility(source, kind),
+    suggestedUserVisible: inferRelationshipMemoryVisibility(source, kind) && readRelationshipMemoryVisibility(rawSource) !== false,
     confidence: inferRelationshipMemoryConfidence(source, kind),
     retentionClass: inferRelationshipMemoryRetentionClass(source, kind),
     reviewStatus: review.status,
@@ -669,21 +718,30 @@ function buildLabeledRelationshipMemoryCandidates(input: {
 }): TavernRelationshipMemoryCandidate[] {
   const blocks = splitTavernRelationshipMemoryBlocks(input.source)
   if (!blocks.length) return []
-  const candidates: TavernRelationshipMemoryCandidate[] = []
-  const seen = new Set<string>()
+  const candidates = new Map<string, TavernRelationshipMemoryCandidate>()
   for (const block of blocks.slice(0, LIST_LIMIT)) {
-    const targetCharacterText = extractTavernLabeledField(block, ['target character', 'target person', 'target role', 'character id', 'character ID', 'target id', 'target ID', '目标角色', '目標角色', '目标人物', '目標人物', '角色ID', '角色 ID', '対象キャラクター', '対象人物', '対象ID', 'キャラクターID'])
-    const characterText = targetCharacterText
-      ?? extractTavernLabeledField(block, ['character', 'person', '角色', '人物', '角色名', '人物名', 'キャラクター', 'キャラ', '人物名'])
-    const characterResolution = resolveTavernCharacterRefResolution(characterText, input.characters)
-    const characterId = characterResolution.resolved[0]
-    const unresolvedCharacterRef = characterId ? undefined : characterResolution.unresolved[0]
+    const explicitId = extractTavernLabeledField(block, ['character id', 'target id', '角色ID', '角色 ID', '対象ID', 'キャラクターID'])
+    const characterText = explicitId ?? extractTavernLabeledField(block, ['target character', 'target person', 'target role', '目标角色', '目標角色', '目标人物', '目標人物', '対象キャラクター', '対象人物'])
+      ?? extractTavernLabeledField(block, ['character', 'person', '角色', '人物', '角色名', '人物名', 'キャラクター', 'キャラ'])
+    if (!characterText) continue
+    const target = resolveRelationshipMemoryCharacter(input.characters, explicitId
+      ? { characterId: explicitId }
+      : { unresolvedCharacterRef: characterText })
+    const { characterId, unresolvedCharacterRef } = target
     const content = extractTavernLabeledField(block, ['content', 'note', '内容', '內容', 'メモ'])
       ?? extractTavernInlineBlockHeaderValue(block, ['memory', 'relationship memory', 'relationship note', 'relationship signal', 'relationship role', 'relationship dynamic', 'relationship style', '记忆', '記憶', '关系记忆', '關係記憶', '关系信号', '關係信號', '关系定位', '關係定位', '关系角色', '關係角色', 'メモ', '関係の手がかり', '関係性の役割'])
-    if ((!characterId && !unresolvedCharacterRef) || !content) continue
+    if (!content) continue
     const kindText = extractTavernLabeledField(block, ['kind', 'type', 'memory kind', '类型', '類型', '类别', '類別', '種別', '種類'])
     const kind = normalizeRelationshipMemoryKindText(kindText) ?? inferRelationshipMemoryKind(`${kindText ?? ''} ${content}`)
-    const visibilityText = extractTavernLabeledField(block, ['visibility', 'visible', 'privacy', 'share', '可见性', '可見性', '可见', '可見', '私密', '隐私', '隱私', '公開範囲', '共有範囲'])
+    const suggestedUserVisible = readRelationshipMemoryVisibility(block) ?? inferRelationshipMemoryVisibility(content, kind)
+    const characterRefForId = characterId ?? unresolvedCharacterRef
+    const dedupeKey = JSON.stringify([characterRefForId, kind, normalizeComparableText(content)])
+    const previous = candidates.get(dedupeKey)
+    if (previous) {
+      // Keep the first identity and ordering, but never drop a later privacy restriction.
+      previous.suggestedUserVisible &&= suggestedUserVisible
+      continue
+    }
     const retentionText = extractTavernLabeledField(block, ['retention', 'retention class', 'keep', '保留', '留存', '保存', '保持', '保持期間', '保存期間'])
     const reason = extractTavernLabeledField(block, ['reason', 'why', '原因', '理由', '理由づけ'])
     const review = characterId
@@ -694,17 +752,12 @@ function buildLabeledRelationshipMemoryCandidates(input: {
         existingMemories: input.existingMemories,
       })
       : { status: 'new' as TavernRelationshipMemoryReviewStatus, relatedMemoryId: undefined }
-    const characterRefForId = characterId ?? unresolvedCharacterRef
-    const dedupeKey = normalizeComparableText(`${characterRefForId}:${kind}:${content}`)
-    if (!dedupeKey || seen.has(dedupeKey)) continue
-    seen.add(dedupeKey)
-    candidates.push({
+    candidates.set(dedupeKey, {
       id: generateTavernId('memory-candidate', `${characterRefForId}:${kind}:${content}`, input.now),
-      characterId,
-      unresolvedCharacterRef,
+      ...target,
       kind,
       content,
-      suggestedUserVisible: inferLabeledRelationshipMemoryVisibility(visibilityText, content, kind),
+      suggestedUserVisible,
       confidence: Math.max(0.86, inferRelationshipMemoryConfidence(`${kindText ?? ''} ${content}`, kind)),
       retentionClass: normalizeLabeledRelationshipMemoryRetentionClass(retentionText, content, kind),
       reviewStatus: review.status,
@@ -713,7 +766,7 @@ function buildLabeledRelationshipMemoryCandidates(input: {
       requiresUserConfirmation: true,
     })
   }
-  return candidates
+  return Array.from(candidates.values())
 }
 
 function splitTavernRelationshipMemoryBlocks(source: string): string[] {
@@ -753,10 +806,16 @@ function normalizeRelationshipMemoryKindText(value?: string): TavernRelationship
   return undefined
 }
 
-function inferLabeledRelationshipMemoryVisibility(value: string | undefined, content: string, kind: TavernRelationshipMemoryKind): boolean {
-  if (value && /private|secret|sensitive|hidden|local|私密|秘密|敏感|隐藏|隱藏|本地|非公開/i.test(value)) return false
-  if (value && /visible|public|shareable|show|可见|可見|公开|公開|表示/i.test(value)) return true
-  return inferRelationshipMemoryVisibility(content, kind)
+function readRelationshipMemoryVisibility(block: string): boolean | undefined {
+  let visible: true | undefined
+  for (const field of block.split(/[\n;；]/)) {
+    const match = /^(?:visibility|visible|privacy|share|可见性?|可見性?|私密|隐私|隱私|公開範囲|共有範囲)\s*[:：=]\s*(.*)$/i.exec(field.trim())
+    if (!match) continue
+    // Every explicit field must be affirmative. Substrings also match “不可见”, “not visible” and “非表示”.
+    if (!/^(?:visible(?: to (?:the )?user)?|user[- ]visible|public|shareable|show|(?:用户)?可见|(?:用戶)?可見|公开|公開|表示)[.。]?$/i.test(match[1]!)) return false
+    visible = true
+  }
+  return visible
 }
 
 function normalizeLabeledRelationshipMemoryRetentionClass(
@@ -768,49 +827,6 @@ function normalizeLabeledRelationshipMemoryRetentionClass(
   if (value && /long(?:-| )?term|persistent|长期|長期/i.test(value)) return 'long-term'
   if (value && /session|temporary|this scene|for now|本轮|本輪|暂时|暫時|一時|この場面/i.test(value)) return 'session'
   return inferRelationshipMemoryRetentionClass(content, kind)
-}
-
-function resolveRelationshipMemoryCandidateReview(input: {
-  characterId: string
-  kind: TavernRelationshipMemoryKind
-  content: string
-  existingMemories: readonly TavernRelationshipMemory[]
-}): { status: TavernRelationshipMemoryReviewStatus; relatedMemoryId?: string } {
-  const scoped = input.existingMemories.filter((memory) => memory.characterId === input.characterId)
-  const strictDuplicate = scoped.find((memory) => memory.kind === input.kind && isStrictDuplicateRelationshipMemory(memory.content, input.content))
-  if (strictDuplicate) return { status: 'duplicate', relatedMemoryId: strictDuplicate.id }
-  const conflict = scoped.find((memory) => isLikelyConflictingRelationshipMemory(memory, input.kind, input.content))
-  if (conflict) return { status: 'conflict', relatedMemoryId: conflict.id }
-  const duplicate = scoped.find((memory) => memory.kind === input.kind && isLikelyDuplicateRelationshipMemory(memory.content, input.content))
-  if (duplicate) return { status: 'duplicate', relatedMemoryId: duplicate.id }
-  return { status: 'new' }
-}
-
-function isStrictDuplicateRelationshipMemory(existing: string, candidate: string): boolean {
-  const existingText = normalizeComparableText(existing)
-  const candidateText = normalizeComparableText(candidate)
-  if (!existingText || !candidateText) return false
-  return existingText === candidateText || existingText.includes(candidateText) || candidateText.includes(existingText)
-}
-
-function isLikelyDuplicateRelationshipMemory(existing: string, candidate: string): boolean {
-  if (isStrictDuplicateRelationshipMemory(existing, candidate)) return true
-  const existingText = normalizeComparableText(existing)
-  const candidateText = normalizeComparableText(candidate)
-  if (!existingText || !candidateText) return false
-  return tokenOverlapRatio(tokenizeComparableText(existingText), tokenizeComparableText(candidateText)) >= 0.72
-}
-
-function isLikelyConflictingRelationshipMemory(
-  existing: TavernRelationshipMemory,
-  candidateKind: TavernRelationshipMemoryKind,
-  candidateContent: string
-): boolean {
-  if (existing.kind !== candidateKind && existing.kind !== 'boundary' && candidateKind !== 'boundary') return false
-  const existingTokens = tokenizeComparableText(existing.content)
-  const candidateTokens = tokenizeComparableText(candidateContent)
-  if (tokenOverlapRatio(existingTokens, candidateTokens) < 0.2) return false
-  return hasRelationshipMemoryConflictCue(candidateContent) || hasContrastingRelationshipMemoryTokens(existingTokens, candidateTokens)
 }
 
 function selectRelationshipMemoryCandidateText(source: string): string | undefined {
@@ -845,7 +861,7 @@ function buildSceneChangeProposals(input: {
         source: block,
       }))
       .filter((proposal): proposal is TavernSceneChangeProposal => Boolean(proposal)),
-    (proposal) => `${proposal.sceneId ?? ''}:${proposal.branchFromSceneId ?? ''}:${normalizeComparableText(proposal.title ?? '')}:${normalizeComparableText(proposal.location ?? '')}:${normalizeComparableText(proposal.narrativeGoal ?? '')}`
+    (proposal) => `${proposal.sceneId ?? ''}:${proposal.unresolvedSceneRef ?? ''}:${proposal.branchFromSceneId ?? ''}:${normalizeComparableText(proposal.title ?? '')}:${normalizeComparableText(proposal.location ?? '')}:${normalizeComparableText(proposal.narrativeGoal ?? '')}`
   )
 }
 
@@ -864,11 +880,13 @@ function buildSceneChangeProposalFromSource(input: {
   if (!hasTransition && !hasExplicitSceneSummary && !hasAmbientSceneShaping) return undefined
   const explicitTitle = extractTavernSceneHeaderTitle(source)
     ?? extractTavernLabeledField(source, ['scene', 'scene title', 'title', '场景', '場景', '场景标题', '場景標題', '標題', '場面', 'シーン', '場面名'])
-  const explicitTargetRef = extractTavernLabeledField(source, ['target scene', 'target location', 'update scene', 'update target', 'scene id', 'scene ID', 'target id', 'target ID', 'target', '目标场景', '目標場景', '目标場景', '目標场景', '目标地点', '目標地點', '更新场景', '更新場景', '场景ID', '場景ID', '场景 ID', '場景 ID', '対象シーン', '対象場面', '更新対象', 'シーンID', '場面ID'])
-  const sceneTargetResolution = resolveTavernSceneRefResolution(explicitTargetRef, input.scenes ?? (input.scene ? [input.scene] : []))
-  const targetScene = sceneTargetResolution.resolved
-    ? (input.scenes ?? [input.scene].filter((scene): scene is TavernScene => Boolean(scene))).find((scene) => scene.id === sceneTargetResolution.resolved)
-    : undefined
+  const scenes = input.scenes ?? (input.scene ? [input.scene] : [])
+  const targetIds = extractTavernTargetIds(source, SCENE_ID_PREFIX, /^target\s+id\s*[:：=]/i)
+  const explicitTargetRef = targetIds[0] ?? extractTavernLabeledField(source, ['target scene', 'target location', 'update scene', 'update target', 'target', '目标场景', '目標場景', '目标場景', '目標场景', '目标地点', '目標地點', '更新场景', '更新場景', '対象シーン', '対象場面', '更新対象'])
+  const targetId = targetIds.length
+    ? targetIds.length === 1 ? targetIds[0] : undefined
+    : resolveTavernSceneRefResolution(explicitTargetRef, scenes).resolved
+  const targetScene = scenes.find((scene) => scene.id === targetId)
   const explicitLocation = extractTavernLabeledField(source, ['location', 'place', 'setting', '地点', '地點', '位置', '场所', '場所'])
   const timeOfDay = extractTavernLabeledField(source, ['time', 'time of day', '时段', '時段', '时间', '時間', '時刻'])
   const mood = extractTavernLabeledField(source, ['mood', 'atmosphere', 'vibe', '氛围', '氛圍', '气氛', '氣氛', '情绪', '情緒', '雰囲気'])
@@ -877,12 +895,12 @@ function buildSceneChangeProposalFromSource(input: {
   const narrativeGoal = extractTavernLabeledField(source, ['goal', 'narrative goal', 'scene goal', 'first beat', 'what happens first', '目标', '目標', '场景目标', '場景目標', '先发生', '先發生', '最先发生', '最先發生', '目的', '狙い'])
     ?? (hasTransition ? selectSceneChangeCandidateText(normalizedSource, destination ?? explicitLocation ?? explicitTitle) : undefined)
     ?? (hasAmbientSceneShaping ? 'Atmosphere-first scene shaping; ask before adding plot, fixed cast, or major events.' : undefined)
-  const activeCharacterRefs = resolveTavernCharacterRefResolution(
+  const activeCharacterRefs = resolveTavernSceneCharacterList(
     extractTavernLabeledListField(source, ['active characters', 'characters', 'cast', 'present characters', '在场角色', '在場角色', '登场角色', '登場角色', '出场角色', '出場角色', '角色', '人物', '登場人物', 'キャラクター', 'キャラ']),
     input.characters ?? []
   )
   const activeCharacterIds = activeCharacterRefs.resolved
-  const speakingOrderRefs = resolveTavernCharacterRefResolution(
+  const speakingOrderRefs = resolveTavernSceneCharacterList(
     extractTavernLabeledListField(source, ['speaking order', 'turn order', 'order', '发言顺序', '發言順序', '轮次顺序', '輪次順序', '顺序', '順序', '話す順番', '発話順']),
     input.characters ?? []
   )
@@ -892,8 +910,9 @@ function buildSceneChangeProposalFromSource(input: {
   const title = explicitTitle ?? destination ?? targetScene?.title ?? input.scene?.title
   const location = explicitLocation ?? destination ?? explicitTitle ?? targetScene?.location ?? input.scene?.location
   return {
-    sceneId: sceneBranch.createNewScene ? undefined : targetScene?.id ?? (explicitTargetRef ? undefined : input.scene?.id),
-    unresolvedSceneRef: sceneBranch.createNewScene ? undefined : sceneTargetResolution.unresolved,
+    sceneId: sceneBranch.createNewScene ? undefined : explicitTargetRef === undefined ? input.scene?.id : targetScene?.id,
+    requiresExactTarget: !sceneBranch.createNewScene && (targetIds.length || targetScene) ? true : undefined,
+    unresolvedSceneRef: sceneBranch.createNewScene || targetScene ? undefined : explicitTargetRef,
     createNewScene: sceneBranch.createNewScene || undefined,
     branchFromSceneId: sceneBranch.branchFromSceneId,
     unresolvedBranchFromSceneRef: sceneBranch.unresolvedBranchFromSceneRef,
@@ -904,9 +923,11 @@ function buildSceneChangeProposalFromSource(input: {
     narrativeGoal,
     activeCharacterIds: activeCharacterIds.length ? activeCharacterIds : undefined,
     unresolvedCharacterRefs: activeCharacterRefs.unresolved.length ? activeCharacterRefs.unresolved : undefined,
+    unresolvedCharacterSlots: activeCharacterRefs.slots,
     narratorStyle,
     speakingOrder: speakingOrder.length ? speakingOrder : undefined,
     unresolvedSpeakingOrderRefs: speakingOrderRefs.unresolved.length ? speakingOrderRefs.unresolved : undefined,
+    unresolvedSpeakingOrderSlots: speakingOrderRefs.slots,
     reason: sceneBranch.createNewScene
       ? 'Detected an explicit new-scene or branch summary in the Tavern turn. User confirmation is required before adding scene state.'
       : hasExplicitSceneSummary
@@ -969,14 +990,20 @@ function isTavernAffirmativeBranchCue(value?: string): boolean {
   return !/^(?:no|false|0|update|replace|same|current|existing|reuse|否|不|不要|更新|当前|目前|既有|いいえ|既存|現在)$/i.test(value.trim())
 }
 
+const SCENE_ID_PREFIX = /^(?:scene|场景|場景|シーン|場面)\s*id\s*[:：=]/i
+
 function splitTavernSceneChangeBlocks(source: string): string[] {
   const lines = source.split(/\r?\n/)
   const blocks: string[] = []
   let current: string[] = []
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const trimmed = line.trim()
-    if (isTavernSceneDraftBlockStart(trimmed)) {
-      if (current.length && isTavernSceneTitleBlockStart(trimmed) && current.some((item) => isTavernSceneTitleBlockStart(item.trim()))) {
+    const startsWithId = SCENE_ID_PREFIX.test(trimmed)
+    if (startsWithId || isTavernSceneDraftBlockStart(trimmed)) {
+      // A lone ID can follow a title. Split repeated ID/title pairs before the next ID.
+      const nextPair = startsWithId && isTavernSceneTitleBlockStart(lines[index + 1] ?? '')
+        && current.some((item) => SCENE_ID_PREFIX.test(item.trim()))
+      if ((nextPair || isTavernSceneTitleBlockStart(trimmed)) && current.some(isTavernSceneTitleBlockStart)) {
         blocks.push(current.join('\n'))
         current = [line]
       } else {
@@ -986,6 +1013,7 @@ function splitTavernSceneChangeBlocks(source: string): string[] {
     }
     if (!current.length) continue
     if (!trimmed) {
+      if (current.every((item) => SCENE_ID_PREFIX.test(item.trim()))) continue
       blocks.push(current.join('\n'))
       current = []
       continue
@@ -1040,50 +1068,6 @@ function inferAmbientSceneMood(source: string): string | undefined {
     .replace(/(?:雰囲気だけ|空気感だけ|ムードだけ|筋書きなし|筋書きはいらない|物語なし)/g, '')
     .replace(/^[\s:：,，;；。.!?？]+|[\s:：,，;；。.!?？]+$/g, '')
   return cleaned || normalizeText(selected, SHORT_TEXT_LIMIT)
-}
-
-function resolveTavernCharacterRefResolution(
-  value: string | undefined,
-  characters: TavernCharacterCard[]
-): { resolved: string[]; unresolved: string[] } {
-  if (!value) return { resolved: [], unresolved: [] }
-  const byComparableId = new Map<string, string>()
-  const byComparableName = new Map<string, string[]>()
-  for (const character of characters) {
-    byComparableId.set(normalizeComparableText(character.id), character.id)
-    const nameKey = normalizeComparableText(character.name)
-    byComparableName.set(nameKey, [...(byComparableName.get(nameKey) ?? []), character.id])
-  }
-  const resolved: string[] = []
-  const unresolved: string[] = []
-  for (const item of splitTavernStructuredList(value.replace(/(?:->|→|＞|>)/g, ','))) {
-    const parenthetical = /\(([^)]+)\)/.exec(item)?.[1]
-    const bareName = item.replace(/\s*\([^)]*\)\s*$/, '')
-    const candidates = [item, parenthetical, bareName]
-      .map((candidate) => normalizeText(candidate, SHORT_TEXT_LIMIT))
-      .filter(isString)
-    let matched: string | undefined
-    for (const candidate of candidates) {
-      const key = normalizeComparableText(candidate)
-      const resolvedById = byComparableId.get(key)
-      const nameMatches = byComparableName.get(key) ?? []
-      const resolved = resolvedById ?? (nameMatches.length === 1 ? nameMatches[0] : undefined)
-      if (resolved) {
-        matched = resolved
-        break
-      }
-    }
-    if (matched) {
-      resolved.push(matched)
-    } else {
-      const unresolvedRef = normalizeText(bareName || item, SHORT_TEXT_LIMIT)
-      if (unresolvedRef) unresolved.push(unresolvedRef)
-    }
-  }
-  return {
-    resolved: uniqueStrings(resolved),
-    unresolved: uniqueStrings(unresolved),
-  }
 }
 
 function selectSceneChangeCandidateText(source: string, destination?: string): string | undefined {
@@ -1237,52 +1221,6 @@ function inferRelationshipMemoryRetentionClass(value: string, kind: TavernRelati
   if (/temporary|for now|this scene|tonight|本轮|暂时|この場面|今夜/i.test(value)) return 'session'
   if (kind === 'preference' || kind === 'trust' || kind === 'affinity') return 'long-term'
   return /remember|will remember|记住|覚えて/i.test(value) ? 'long-term' : 'session'
-}
-function normalizeComparableText(value: string): string {
-  return value.toLowerCase().replace(/[_/\\|.,;:!?()[\]{}<>+=*&^%$#@~，。！？；：（）【】《》、]/g, ' ').replace(/\s+/g, ' ').trim()
-}
-
-function tokenizeComparableText(value: string): Set<string> {
-  const normalized = normalizeComparableText(value)
-  const rawTokens = normalized.match(/[a-z0-9]{2,}|[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,}/g) ?? []
-  const stopWords = new Set(['that', 'this', 'with', 'when', 'they', 'them', 'user', 'aria', 'please', 'remember', 'notes', 'memory', 'relationship'])
-  return new Set(rawTokens.filter((token) => !stopWords.has(token)).slice(0, 80))
-}
-
-function tokenOverlapRatio(left: Set<string>, right: Set<string>): number {
-  if (!left.size || !right.size) return 0
-  let overlap = 0
-  for (const token of left) {
-    if (right.has(token)) overlap += 1
-  }
-  return overlap / Math.min(left.size, right.size)
-}
-
-function hasRelationshipMemoryConflictCue(value: string): boolean {
-  return /no longer|instead|changed my mind|rather than|not anymore|don't want|do not want|不要再|改成|不再|不是|やめて|ではなく|もう.*ない/i.test(value)
-}
-
-function hasContrastingRelationshipMemoryTokens(left: Set<string>, right: Set<string>): boolean {
-  const pairs: [string, string][] = [
-    ['slow', 'fast'],
-    ['slower', 'faster'],
-    ['share', 'private'],
-    ['share', 'hidden'],
-    ['share', 'secret'],
-    ['open', 'closed'],
-    ['open', 'avoid'],
-    ['trust', 'distrust'],
-    ['like', 'dislike'],
-    ['慢', '快'],
-    ['分享', '私密'],
-    ['分享', '隐藏'],
-    ['打开', '不要打开'],
-    ['信任', '不信任'],
-    ['遅い', '速い'],
-    ['共有', '非公開'],
-    ['開ける', '開けない'],
-  ]
-  return pairs.some(([a, b]) => (left.has(a) && right.has(b)) || (left.has(b) && right.has(a)))
 }
 
 function normalizeText(value: unknown, limit: number): string | undefined {

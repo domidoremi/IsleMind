@@ -70,6 +70,9 @@ const mockReviewModelState = jest.fn(async (_signal?: AbortSignal): Promise<Loca
 const mockDispatch = jest.fn()
 let mockModelPresses: Record<string, () => void> = {}
 let mockMemories: any[] = []
+const mockListMemories = jest.fn(async () => mockMemories)
+const mockEmbeddingSummary = jest.fn(async () => ({ running: 0, error: 0 }))
+const mockRagDebug = jest.fn(async () => ({ indexingJobs: [], evaluations: [] }))
 let mockMemoryProps: any
 let mockImportPresses: Record<string, () => void> = {}
 let mockSearchPresses: Record<string, () => void> = {}
@@ -89,7 +92,7 @@ jest.mock('@/bootstrap/knowledgeDocumentImportRuntime', () => ({
 }))
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: {
-    listMemories: async () => mockMemories, listDocuments: () => mockDocuments(),
+    listMemories: () => mockListMemories(), listDocuments: () => mockDocuments(),
     readLocalSource: (...args: unknown[]) => mockReadKnowledgeSource(...args),
     updateMemoryStatus: (...args: unknown[]) => mockMemoryUpdate(...args),
     deleteMemory: (...args: unknown[]) => mockMemoryDelete(...args),
@@ -106,8 +109,8 @@ jest.mock('@/bootstrap/localModelRuntime', () => ({
   formatModelBytes: (bytes: number) => `${bytes} bytes`,
 }))
 jest.mock('@/bootstrap/knowledgeRagEvaluation', () => ({
-  loadRagEmbeddingJobSummary: async () => ({ running: 0, error: 0 }),
-  loadRagDebugSnapshot: async () => ({ indexingJobs: [], evaluations: [] }),
+  loadRagEmbeddingJobSummary: () => mockEmbeddingSummary(),
+  loadRagDebugSnapshot: () => mockRagDebug(),
   rebuildRagKnowledgeEmbeddings: (...args: unknown[]) => mockRebuild(...args),
   runRagGoldEvaluation: (...args: unknown[]) => mockRagEvaluation(...args),
   clearRagQueryCaches: (...args: unknown[]) => mockCacheClear(...args),
@@ -280,6 +283,7 @@ beforeEach(() => {
   mockDocuments.mockReset().mockResolvedValue([])
   mockReadKnowledgeSource.mockReset()
   mockMemories = []
+  mockListMemories.mockReset().mockImplementation(async () => mockMemories)
   mockMemoryProps = undefined
   mockImportPresses = {}
   mockSearchPresses = {}
@@ -2386,6 +2390,72 @@ it.each(['memory', 'knowledge'] as const)('makes the disabled %s master switch e
   expect(screen.queryByText('settingsSubsystem.paused')).toBeNull()
 })
 
+describe('independent asset catalogs', () => {
+  it('keeps knowledge searchable and importable when memories cannot be decoded', async () => {
+    mockListMemories.mockRejectedValue(new Error('invalid memory interval'))
+    const document = reviewedDocument()
+    mockDocuments.mockResolvedValue([document])
+    const open = jest.fn()
+    const screen = await render(<ContextPanel providers={[]} section="knowledge" onOpenKnowledge={open} />)
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeFilter'), 'Reviewed')
+    await fireEvent.press(screen.getByLabelText('contextExperience.readDocument'))
+    expect(open).toHaveBeenCalledWith(document.id)
+    await fireEvent.press(screen.getByLabelText('contextExperience.addKnowledge'))
+    await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
+    expect(mockImportFile).toHaveBeenCalledTimes(1)
+    expect(mockDocuments).toHaveBeenCalledTimes(2)
+    expect(mockRagDebug).toHaveBeenCalledTimes(2)
+    expect(mockEmbeddingSummary).not.toHaveBeenCalled()
+    expect(mockListMemories).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('reads back a memory change without touching broken documents or index diagnostics', async () => {
+    mockDocuments.mockRejectedValue(new Error('invalid document size'))
+    const memory = { ...reviewedMemory(), status: 'active' }
+    mockMemories = [memory]
+    const screen = await render(<ContextPanel providers={[]} section="memory" />)
+    expect(mockMemoryProps?.memories).toEqual([memory])
+    mockMemoryUpdate.mockImplementationOnce(async () => { mockMemories = [{ ...memory, status: 'disabled' }] })
+    await act(async () => { await mockMemoryProps.onToggleMemory(memory) })
+    expect(mockMemoryUpdate).toHaveBeenCalledTimes(1)
+    expect(mockMemoryProps.memories[0].status).toBe('disabled')
+    expect(mockListMemories).toHaveBeenCalledTimes(2)
+    expect(mockDocuments).not.toHaveBeenCalled()
+    expect(mockEmbeddingSummary).not.toHaveBeenCalled()
+    expect(mockRagDebug).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('reports a memory failure instead of claiming an empty list and retries just that list', async () => {
+    mockListMemories.mockRejectedValueOnce(new Error('memory unavailable'))
+    mockMemories = [reviewedMemory()]
+    const screen = await render(<ContextPanel providers={[]} section="memory" />)
+    expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+    expect(screen.queryByText('contextPanel.noMemories')).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockMemoryProps.memories).toEqual(mockMemories)
+    expect(mockListMemories).toHaveBeenCalledTimes(2)
+    expect(mockDocuments).not.toHaveBeenCalled()
+  })
+
+  it('ignores a previous section read even when switching back to the same section', async () => {
+    const previous = deferredModel<KnowledgeDocument[]>()
+    mockDocuments.mockReturnValueOnce(previous.promise).mockResolvedValue([reviewedDocument()])
+    mockMemories = [reviewedMemory()]
+    const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+    await screen.rerender(<ContextPanel providers={[]} section="memory" />)
+    expect(mockMemoryProps?.memories).toEqual(mockMemories)
+    await screen.rerender(<ContextPanel providers={[]} section="knowledge" />)
+    expect(screen.getByText('Reviewed document')).toBeTruthy()
+    await act(async () => { previous.resolve([]); await previous.promise })
+    expect(screen.getByText('Reviewed document')).toBeTruthy()
+    expect(mockDocuments).toHaveBeenCalledTimes(2)
+    expect(mockListMemories).toHaveBeenCalledTimes(1)
+  })
+})
+
 it('distinguishes catalog read failure from an empty knowledge library and retries locally', async () => {
   mockDocuments.mockRejectedValueOnce(new Error('database unavailable'))
   const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
@@ -2521,6 +2591,22 @@ describe('knowledge import readback', () => {
       expect(mockDispatch).not.toHaveBeenCalled()
     })
 
+  it('does not report a ready index when the source snapshot contradicts the catalog', async () => {
+    const screen = await withDraft()
+    const document = { ...reviewedDocument(), ...identity, status: 'ready' as const }
+    mockImportPlainText.mockImplementationOnce(async (_title, _text, _provider, options) => {
+      options.onDocumentPrepared(identity)
+      mockDocuments.mockResolvedValue([document])
+      mockReadKnowledgeSource.mockResolvedValue({ type: 'knowledge', document: { ...document, status: 'error' }, chunks: [{}] })
+      throw new Error('Import interrupted')
+    })
+    await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+    await waitFor(() => expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy())
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeImportSaved' }))
+    expect(screen.getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.queryByLabelText('contextPanel.importPastedText')).toBeNull()
+  })
+
   it.each(['ready', 'extracting'] as const)('prevents a second copy of a verified %s document until the draft changes', async status => {
     const screen = await withDraft()
     const retained = mockImportPresses['contextPanel.importPastedText']
@@ -2617,7 +2703,7 @@ it('waits for every batch write and reads back partial results before enabling r
   await act(async () => { mockMemoryProps.onConfirmPendingMemories(mockMemories) })
   expect(mockMemoryUpdate).toHaveBeenCalledTimes(2)
   expect(mockMemoryProps.confirmingMemories).toBe(true)
-  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  expect(mockListMemories).toHaveBeenCalledTimes(1)
   await act(async () => { finish() })
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.operationFailed'))
   expect(mockMemoryProps.memories.map((item: any) => item.status)).toEqual(['pending', 'active'])
@@ -2858,7 +2944,7 @@ describe('memory review focus lifetime', () => {
         expect(mockMemoryUpdate).not.toHaveBeenCalled()
         expect(mockMemoryClear).not.toHaveBeenCalled()
         expect(mockMemoryProps.confirmingMemories).toBe(false)
-        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(mockDocuments).not.toHaveBeenCalled()
 
         await focus(true)
         await act(async () => { press() })
@@ -2869,7 +2955,7 @@ describe('memory review focus lifetime', () => {
         await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
         await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
         expect(mockConfirm).toHaveBeenCalledTimes(1)
-        expect(mockDocuments).toHaveBeenCalledTimes(2)
+        expect(mockDocuments).not.toHaveBeenCalled()
       } finally {
         await act(async () => { confirmation.resolve(false); await confirmation.promise })
         await screen.unmount()
@@ -2892,7 +2978,7 @@ describe('memory review focus lifetime', () => {
         expect(mockConfirm).toHaveBeenCalledTimes(1)
         expect(mockMemoryDelete).not.toHaveBeenCalled()
         expect(adapter).not.toHaveBeenCalled()
-        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(mockListMemories).toHaveBeenCalledTimes(1)
 
         await act(async () => {
           if (settlement === 'approval') confirmation.resolve(true)
@@ -2903,7 +2989,7 @@ describe('memory review focus lifetime', () => {
         expect(mockMemoryClear).not.toHaveBeenCalled()
         expect(mockToast).not.toHaveBeenCalled()
         expect(mockNotice).not.toHaveBeenCalled()
-        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(mockListMemories).toHaveBeenCalledTimes(1)
         expect(screen.queryByRole('alert')).toBeNull()
         expect(mockMemoryProps.confirmingMemories).toBe(false)
         expect(retiredBeforeSettlement).toBe(true)
@@ -2914,7 +3000,7 @@ describe('memory review focus lifetime', () => {
         expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
         expect(mockConfirm.mock.calls[1][0].signal.aborted).toBe(false)
         await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
-        expect(mockDocuments).toHaveBeenCalledTimes(2)
+        expect(mockListMemories).toHaveBeenCalledTimes(2)
       } finally {
         await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
         await screen.unmount()
@@ -2937,12 +3023,12 @@ describe('memory review focus lifetime', () => {
         expect(mockConfirm).toHaveBeenCalledTimes(1)
         expect(adapter).toHaveBeenCalledTimes(1)
         expect(mockMemoryDelete).not.toHaveBeenCalled()
-        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(mockListMemories).toHaveBeenCalledTimes(1)
         expect(mockToast).not.toHaveBeenCalled()
 
         await act(async () => { write.resolve(); await write.promise })
         await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
-        expect(mockDocuments).toHaveBeenCalledTimes(2)
+        expect(mockListMemories).toHaveBeenCalledTimes(2)
         expect(adapter).toHaveBeenCalledTimes(1)
         expect(signal.aborted).toBe(false)
       } finally {
@@ -2966,7 +3052,7 @@ it.each(['confirm', 'reject'] as const)('ignores a late memory %s approval after
   await act(async () => { answer(true) })
   expect(mockMemoryUpdate).not.toHaveBeenCalled()
   expect(mockMemoryClear).not.toHaveBeenCalled()
-  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  expect(mockListMemories).toHaveBeenCalledTimes(1)
   expect(mockToast).not.toHaveBeenCalled()
 })
 
@@ -2981,7 +3067,7 @@ it.each(['memory', 'knowledge'] as const)('ignores a late %s clear approval afte
   await act(async () => { answer(true) })
   expect(mockMemoryClear).not.toHaveBeenCalled()
   expect(mockDocumentClear).not.toHaveBeenCalled()
-  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  expect(section === 'memory' ? mockListMemories : mockDocuments).toHaveBeenCalledTimes(1)
   expect(mockToast).not.toHaveBeenCalled()
 })
 
@@ -3010,7 +3096,7 @@ it('does not execute a saved memory callback after its editor has unmounted', as
   await screen.unmount()
   await act(async () => { await toggle(reviewed) })
   expect(mockMemoryUpdate).not.toHaveBeenCalled()
-  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  expect(mockListMemories).toHaveBeenCalledTimes(1)
 })
 
 it('aborts an in-flight memory mutation and suppresses its late success readback', async () => {
@@ -3027,7 +3113,7 @@ it('aborts an in-flight memory mutation and suppresses its late success readback
   await screen.unmount()
   expect(options.signal.aborted).toBe(true)
   await act(async () => { finish(); await pending })
-  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  expect(mockListMemories).toHaveBeenCalledTimes(1)
   expect(mockToast).not.toHaveBeenCalled()
 })
 
@@ -3272,7 +3358,7 @@ it.each(['confirm', 'reject'] as const)('does not announce memory %s success whe
   mockMemories = [reviewedMemory()]
   const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockMemoryProps).toBeTruthy())
-  mockDocuments.mockRejectedValueOnce(new Error('readback unavailable'))
+  mockListMemories.mockRejectedValueOnce(new Error('readback unavailable'))
   await act(async () => {
     if (action === 'confirm') mockMemoryProps.onConfirmPendingMemories()
     else mockMemoryProps.onRejectPendingMemories()
@@ -3313,7 +3399,7 @@ it('replaces failed-write feedback with readback debt and retires it after catal
   await act(async () => { await mockMemoryProps.onToggleMemory(mockMemories[0]) })
   const failure = mockToast.mock.calls.at(-1)![0]
   expect(failure.title).toBe('settingsSubsystem.operationFailed')
-  mockDocuments.mockRejectedValueOnce(new Error('read unavailable'))
+  mockListMemories.mockRejectedValueOnce(new Error('read unavailable'))
   await act(async () => { await mockMemoryProps.onToggleMemory(mockMemories[0]) })
   expect(mockMemoryUpdate).toHaveBeenCalledTimes(2)
   expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsSubsystem.operationReadbackFailed', tone: 'amber', replaceKey: failure.replaceKey })
@@ -3332,7 +3418,8 @@ it.each(['toggle', 'delete', 'clear-memory', 'clear-knowledge', 'delete-knowledg
     const memoryAction = action === 'toggle' || action === 'delete' || action === 'clear-memory'
     const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section={memoryAction ? 'memory' : 'knowledge'} /></SettingsEditBoundary>)
     await waitFor(() => expect(memoryAction ? mockMemoryProps : screen.queryByText('Reviewed document')).toBeTruthy())
-    mockDocuments.mockRejectedValueOnce(new Error('readback unavailable'))
+    const readCatalog = memoryAction ? mockListMemories : mockDocuments
+    readCatalog.mockRejectedValueOnce(new Error('readback unavailable'))
     if (action === 'toggle' || action === 'delete') {
       await act(async () => {
         if (action === 'toggle') await mockMemoryProps.onToggleMemory(mockMemories[0])
@@ -3384,11 +3471,11 @@ it.each(['file', 'text'] as const)('waits for successful %s readback before succ
 })
 
 it('does not classify a partly failed batch as a completed write even when error readback also fails', async () => {
-  mockMemories = [reviewedMemory(), { ...reviewedMemory(), id: 'second' }]
+  mockMemories = [reviewedMemory(), { ...reviewedMemory(), id: 'second', key: 'name', value: 'Alex', content: 'Second fact' }]
   const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockMemoryProps).toBeTruthy())
   mockMemoryUpdate.mockRejectedValueOnce(new Error('first write failed'))
-  mockDocuments.mockRejectedValueOnce(new Error('readback unavailable'))
+  mockListMemories.mockRejectedValueOnce(new Error('readback unavailable'))
   await act(async () => { mockMemoryProps.onConfirmPendingMemories() })
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy()

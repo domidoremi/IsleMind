@@ -16,7 +16,10 @@ import { draftDocumentSelections, restoreDraftDocumentSelections } from '@/prese
 import {
   bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence, replaceConversationRecords,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { CONVERSATION_COMPOSER_DRAFT_TTL_MS, createConversationComposerDraftPersistence } from '../application/conversationComposerDraft'
+import {
+  CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS, CONVERSATION_COMPOSER_DRAFT_TTL_MS, createConversationComposerDraftPersistence,
+  type ConversationComposerDraftEnvelope,
+} from '../application/conversationComposerDraft'
 import { captureConversationTextAttachments } from '../application/conversationTextAttachmentCapture'
 import { ConversationSearchChangedError } from '../contracts'
 import { createSqliteConversationRepository } from './sqliteConversationRepository'
@@ -37,6 +40,28 @@ it.each([8_640_000_000_000_001, -8_640_000_000_000_001, 0, 8_640_000_000_000_000
     } finally { native.close() }
   },
 )
+
+it.each(['save', 'replaceAll'] as const)('omits live files from both normalized and deferred legacy rows on %s', async method => {
+  const { native, repository, provider } = referenceDatabase()
+  try {
+    native.exec(`CREATE TABLE conversation_records (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+      providerId TEXT NOT NULL, model TEXT NOT NULL, updatedAt INTEGER NOT NULL, payloadJson TEXT NOT NULL);`)
+    native.query('INSERT INTO conversation_records VALUES (?, ?, ?, ?, ?, ?)').run('legacy', 'Legacy', 'p', 'm', 1, '{unresolved')
+    const record = referenceRecord('new-chat')
+    const file = { id: 'pdf', type: 'pdf' as const, name: 'Note.pdf', uri: 'file:///fixture/Note.pdf', base64: 'YWJj', mimeType: 'application/pdf', size: 3 }
+    record.messages[0].attachments = [file]
+    const original = JSON.stringify(record)
+    if (method === 'save') await repository.save(record)
+    else await repository.replaceAll([record])
+    const expected = [{ ...file, uri: '', base64: undefined }]
+    const mirror = native.query('SELECT payloadJson FROM conversation_records WHERE id = ?').get(record.id)
+    const row = native.query('SELECT messageJson FROM conversation_message_records WHERE conversationId = ?').get(record.id)
+    expect(JSON.parse(row.messageJson).attachments).toEqual(expected)
+    expect(JSON.parse(mirror.payloadJson).messages[0].attachments).toEqual(expected)
+    expect((await createSqliteConversationRepository(provider).loadRecord(record.id))?.messages[0].attachments).toEqual(expected)
+    expect(JSON.stringify(record)).toBe(original)
+  } finally { native.close() }
+})
 
 it('keeps document snapshot text through real SQLite reads and rejects uncaptured handles and invalid snapshots', async () => {
   const { native, repository } = referenceDatabase()
@@ -429,6 +454,119 @@ it.each(['autosave', 'source append', 'legacy save'] as const)(
   },
 )
 
+it.each(['save', 'append', 'promote'] as const)(
+  'reclaims a deleted chat’s slot instead of evicting the oldest live draft (%s)', async action => {
+    const { native, repository, provider, queries } = referenceDatabase()
+    const removed = referenceRecord('retired')
+    let stored: ConversationComposerDraftEnvelope | null = null
+    const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+    const open = (repo = repository) => createConversationComposerDraftPersistence({
+      storage, now: () => 100, readDraftOwner: repo.readComposerDraftOwner, readDraftOwners: repo.readComposerDraftOwners,
+    })
+    try {
+      await repository.save(removed)
+      const drafts = open()
+      await drafts.save('oldest', 'Unsent note', 1)
+      for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+        await drafts.save('live-' + index, 'Other draft', index)
+      }
+      const writer = action === 'promote' ? createConversationComposerDraftPersistence({ storage, now: () => 100 }) : drafts
+      await writer.save(removed.id, 'Retired note', 90)
+      await repository.remove(removed.id)
+      if (action !== 'save') await repository.save(removed)
+      const next = action === 'save' ? drafts : open(createSqliteConversationRepository(provider))
+      await expect(next.load(removed.id)).resolves.toBeNull()
+      queries.length = 0
+      if (action === 'promote') {
+        await next.defer!('new', 'composer-queued', 'New work', [])
+        await next.promoteDeferred!('new', 'composer-queued')
+      } else await next[action]!('new', 'New work')
+
+      expect(queries.filter(sql => sql.includes('conversation_composer_draft_deletions') && sql.includes('json_each'))).toHaveLength(1)
+      const keys = (await storage.read())?.drafts.map(record => record.key)
+      expect(keys).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+      expect(keys).not.toContain(removed.id)
+      const reopened = open()
+      await expect(reopened.load('oldest')).resolves.toMatchObject({ content: 'Unsent note' })
+      await expect(reopened.load('new')).resolves.toMatchObject({ content: 'New work' })
+    } finally { native.close() }
+  },
+)
+
+function draftCapacityFixture() {
+  const { native, repository, provider } = referenceDatabase()
+  let stored: ConversationComposerDraftEnvelope | null = null
+  const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+  const open = () => {
+    const repo = createSqliteConversationRepository(provider)
+    return createConversationComposerDraftPersistence({
+      storage, now: () => 100,
+      readDraftOwner: key => key === '__setup__' ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true }) : repo.readComposerDraftOwner(key),
+      readDraftOwners: keys => repo.readComposerDraftOwners(keys.filter(key => key !== '__setup__')),
+      hasAcceptedSubmission: (key, id) => repo.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
+    })
+  }
+  return { native, repository, storage, open }
+}
+
+it.each(['save', 'append', 'promote'] as const)(
+  'reclaims a committed setup submission at draft capacity without opening setup first (%s)', async action => {
+    const { native, repository, storage, open } = draftCapacityFixture()
+    const chat = referenceRecord('first-turn')
+    const id = 'composer-setup'
+    try {
+      const drafts = open()
+      await drafts.save('oldest', 'Unsent note', 1)
+      for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+        await drafts.save('live-' + index, 'Other draft', index)
+      }
+      await drafts.save('__setup__', 'First turn', 90, [], id)
+      await repository.save({ ...chat, messages: [{ id, role: 'user', content: 'First turn', timestamp: 90, status: 'done' }] })
+      // Restart after the message commits but before the setup editor clears its submission.
+      const next = open()
+      if (action === 'promote') {
+        await next.defer!(chat.id, 'composer-queued', 'Next turn', [])
+        await next.promoteDeferred!(chat.id, 'composer-queued')
+      } else await next[action]!(chat.id, 'Next turn')
+
+      const reopened = open()
+      await expect(reopened.load('oldest')).resolves.toMatchObject({ content: 'Unsent note' })
+      await expect(reopened.load(chat.id)).resolves.toMatchObject({ content: 'Next turn' })
+      const keys = (await storage.read())?.drafts.map(record => record.key)
+      expect(keys).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+      expect(keys).not.toContain('__setup__')
+    } finally { native.close() }
+  },
+)
+
+it.each(['deleted and restored', 'committed'] as const)(
+  'reclaims only the obsolete parked turn at draft capacity (%s)', async reason => {
+    const { native, repository, storage, open } = draftCapacityFixture()
+    const chat = referenceRecord('previous')
+    const id = 'composer-shared'
+    try {
+      await repository.save(chat)
+      const drafts = open()
+      await drafts.defer!('unrelated', id, 'Still queued', [])
+      for (let index = 0; index < 22; index++) await drafts.defer!('busy', 'composer-' + index, 'Queued ' + index, [])
+      const live = (await storage.read())!.deferredDrafts!
+      await drafts.defer!(chat.id, id, 'Previous turn', [])
+      if (reason === 'committed') {
+        await repository.save({ ...chat, messages: [...chat.messages, { id, role: 'user', content: 'Previous turn', timestamp: 90, status: 'done' }] })
+      } else {
+        await repository.remove(chat.id)
+        await repository.save(chat)
+      }
+
+      await open().defer!('new', 'composer-next', 'New turn', [])
+      expect((await storage.read())?.deferredDrafts).toEqual([...live, expect.objectContaining({ key: 'new', submissionId: 'composer-next' })])
+      const reopened = open()
+      await expect(reopened.loadDeferred!('unrelated')).resolves.toMatchObject({ submissionId: id, content: 'Still queued' })
+      await expect(reopened.loadDeferred!('new')).resolves.toMatchObject({ content: 'New turn' })
+    } finally { native.close() }
+  },
+)
+
 it('preserves an unversioned primary created after a deletion and restore on the previous schema', async () => {
   const { native, repository, provider } = referenceDatabase()
   const chat = referenceRecord('legacy-same-id')
@@ -445,7 +583,12 @@ it('preserves an unversioned primary created after a deletion and restore on the
     await legacy.save(chat.id, 'Still-current note saved by the previous version.')
     await legacy.save('unknown-to-history', 'Legacy draft with no deletion evidence.')
     const upgraded = createSqliteConversationRepository(provider)
-    const drafts = createConversationComposerDraftPersistence({ storage, readDraftOwner: key => upgraded.readComposerDraftOwner(key) })
+    const drafts = createConversationComposerDraftPersistence({
+      storage, readDraftOwner: upgraded.readComposerDraftOwner, readDraftOwners: upgraded.readComposerDraftOwners,
+    })
+    for (let index = 0; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS - 1; index++) {
+      await drafts.save('other-' + index, 'Other draft', Date.now() - 1_000)
+    }
 
     await expect(drafts.load(chat.id)).resolves.toMatchObject({ content: 'Still-current note saved by the previous version.' })
     await expect(drafts.load('unknown-to-history')).resolves.toMatchObject({ content: 'Legacy draft with no deletion evidence.' })
@@ -1037,6 +1180,9 @@ describe('addressed conversation context summaries through host SQLite', () => {
     const { native, repository, queries } = referenceDatabase()
     const selected = referenceRecord('selected')
     selected.contextPolicyOverride = { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.65 }
+    selected.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', tools: 'selected', knowledge: 'none' }
+    selected.enabledTools = ['synthetic-tool']
+    selected.knowledgeSources = []
     const other = { ...referenceRecord('other', 2), providerId: null, model: null, routingPlan: undefined }
     try {
       await repository.replaceAll([selected, other])
@@ -1045,6 +1191,13 @@ describe('addressed conversation context summaries through host SQLite', () => {
       expect(await repository.loadContextSummary(selected.id)).toStrictEqual({
         id: selected.id, title: selected.title, providerId: selected.providerId, model: selected.model,
         contextPolicyOverride: selected.contextPolicyOverride,
+      })
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).not.toMatch(/conversation_message_records|messageJson|payloadJson/i)
+      queries.length = 0
+      expect(await repository.loadResourceSummary(selected.id)).toStrictEqual({
+        id: selected.id, resourceScopeOverride: selected.resourceScopeOverride,
+        enabledTools: selected.enabledTools, knowledgeSources: [],
       })
       expect(queries).toHaveLength(1)
       expect(queries[0]).not.toMatch(/conversation_message_records|messageJson|payloadJson/i)
@@ -1080,13 +1233,15 @@ describe('addressed conversation context summaries through host SQLite', () => {
       native.query('UPDATE conversation_record_state SET messageCount = -1 WHERE conversationId = ?').run('invalid-count')
       native.query("UPDATE conversation_record_state SET stateJson = json_remove(stateJson, '$.title') WHERE conversationId = ?").run('missing-title')
       expect(await repository.loadContextSummary('absent')).toBeUndefined()
+      expect(await repository.loadResourceSummary('absent')).toBeUndefined()
       for (const id of ids) {
         await expect(repository.loadContextSummary(id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+        await expect(repository.loadResourceSummary(id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
       }
     } finally { native.close() }
   })
 
-  it('passes cancellation to the queued read and stops before decoding a late result', async () => {
+  it.each(['loadContextSummary', 'loadResourceSummary'] as const)('%s passes cancellation to the queued read and stops before decoding a late result', async lookup => {
     const { native, repository, queries, provider } = referenceDatabase()
     const controller = new AbortController()
     try {
@@ -1100,9 +1255,9 @@ describe('addressed conversation context summaries through host SQLite', () => {
         controller.abort()
         return row
       }
-      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(repository[lookup]('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
       queries.length = 0
-      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(repository[lookup]('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
       expect(queries).toEqual([])
     } finally { native.close() }
   })

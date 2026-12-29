@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { useTranslation } from 'react-i18next'
@@ -14,6 +14,8 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { appendToConversationComposerDraft } from './conversationComposerDraftCommand'
 
 type SourceExcerptInput = Omit<Parameters<typeof formatConversationSourceExcerpt>[0], 'selectedText'>
+
+const PASSAGES_PER_PAGE = 8
 
 export function SourceExcerptAction({ source, refreshing }: { source: SourceExcerptInput; refreshing?: boolean }) {
   const { t } = useTranslation()
@@ -33,14 +35,21 @@ function SourceExcerptPicker({ source }: { source: SourceExcerptInput }) {
   const insets = useSafeAreaInsets()
   const motion = useMotionPreference(true)
   const [open, setOpen] = useState(false)
-  const [selectedText, setSelectedText] = useState('')
+  const [selection, setSelection] = useState<{ index: number; text: string }>()
   const [choosing, setChoosing] = useState(true)
   const [page, setPage] = useState(0)
   const [status, setStatus] = useState<'idle' | 'busy' | 'added' | 'failed'>('idle')
-  const alive = useRef(true)
   const pending = useRef(false)
   const editorScroll = useRef<ScrollView>(null)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  // The list remembers the last position, but only the currently visible preview may append.
+  const preview = open && !choosing ? selection : undefined
+  const activePreview = useRef<typeof preview>(undefined)
+  useLayoutEffect(() => {
+    activePreview.current = preview
+    return () => { activePreview.current = undefined }
+  }, [preview])
+  const selectedText = preview?.text ?? ''
+  const start = page * PASSAGES_PER_PAGE
   const pieces = useMemo(() => {
     const parts: string[] = []
     for (const paragraph of source.availableText.split(/\n\s*\n/)) {
@@ -54,19 +63,23 @@ function SourceExcerptPicker({ source }: { source: SourceExcerptInput }) {
   }, [source.availableText])
   const valid = !!selectedText.trim() && selectedText.length <= 4000 && source.availableText.includes(selectedText)
   async function add() {
-    if (!valid || pending.current || !alive.current) return
+    if (!preview || activePreview.current !== preview || !valid || pending.current) return
     pending.current = true
     setStatus('busy')
     try {
       await appendToConversationComposerDraft(source.conversationId, formatConversationSourceExcerpt({ ...source, selectedText }))
-      if (alive.current) { setStatus('added'); setOpen(false) }
-    } catch { if (alive.current) setStatus('failed') }
+      if (activePreview.current === preview) {
+        activePreview.current = undefined
+        setStatus('added')
+        setOpen(false)
+      }
+    } catch { if (activePreview.current === preview) setStatus('failed') }
     finally { pending.current = false }
   }
   if (!pieces.length) return null
   return <View style={{ gap: 6 }}>
     <IsleButton compact label={t('source.excerpt.choose')} onPress={() => {
-      setSelectedText(''); setPage(0); setChoosing(true); setStatus('idle'); setOpen(true)
+      setSelection(undefined); setPage(0); setChoosing(true); setStatus('idle'); setOpen(true)
     }} />
     {status === 'added' ? <Text accessibilityLiveRegion="polite" style={[typography.caption, { color: colors.textSecondary }]}>{t('source.excerpt.added')}</Text> : null}
     {open ? <Modal visible transparent animationType={motion === 'full' ? 'fade' : 'none'} onRequestClose={() => {
@@ -85,26 +98,33 @@ function SourceExcerptPicker({ source }: { source: SourceExcerptInput }) {
           <ScrollView ref={editorScroll} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 12, paddingBottom: 16 }}>
             {choosing ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('source.excerpt.hint')}</Text> : null}
             <Text style={[typography.label, { color: colors.text }]}>{source.title}</Text>
-            {choosing ? <>{pieces.slice(page * 8, page * 8 + 8).map((part, index) => <IslePressable key={`${page}-${index}`}
-              accessibilityRole="button" accessibilityLabel={t('source.excerpt.passage', { index: page * 8 + index + 1 })}
-              accessibilityState={{ selected: part === selectedText, disabled: status === 'busy' }} disabled={status === 'busy'}
-              testID={`source-excerpt-passage-${index}`} onPress={() => { setSelectedText(part); setChoosing(false) }}
-              style={{ minHeight: 44, padding: 12, borderWidth: 1, borderRadius: colors.ui.radius.field,
-                borderColor: part === selectedText ? colors.ui.semantic.control.focus : colors.border }}>
-              <Text numberOfLines={4} style={[typography.body, { color: colors.text }]}>{part}</Text>
-            </IslePressable>)}
-            {pieces.length > 8 ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <IsleButton compact label={t('agentTasks.previousPage')} disabled={page === 0 || status === 'busy'} onPress={() => setPage(value => value - 1)} />
-              <IsleButton compact label={t('agentTasks.nextPage')} disabled={(page + 1) * 8 >= pieces.length || status === 'busy'} onPress={() => setPage(value => value + 1)} />
+            {!preview ? <>{pieces.slice(start, start + PASSAGES_PER_PAGE).map((part, offset) => {
+              const index = start + offset
+              const selected = selection?.index === index
+              const sample = Array.from(part.trim()).slice(0, 96).join('')
+              return <IslePressable key={index} accessibilityRole="button"
+                accessibilityLabel={t('source.excerpt.passage', { index: index + 1 }) + ' · ' + sample}
+                accessibilityState={{ selected, disabled: status === 'busy' }} disabled={status === 'busy'}
+                testID={`source-excerpt-passage-${offset}`} onPress={() => { setSelection({ index, text: part }); setChoosing(false) }}
+                style={{ minHeight: 44, padding: 12, borderWidth: 1, borderRadius: colors.ui.radius.field,
+                  flexDirection: 'row', gap: 10, borderColor: selected ? colors.ui.semantic.control.focus : colors.border }}>
+                <Text style={[typography.label, { color: colors.textSecondary }]}>{index + 1}</Text>
+                <Text numberOfLines={4} style={[typography.body, { flex: 1, color: colors.text }]}>{part}</Text>
+              </IslePressable>
+            })}
+            {pieces.length > PASSAGES_PER_PAGE ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <IsleButton compact label={t('agentTasks.previousPage')} disabled={page === 0 || status === 'busy'} onPress={() => setPage(page - 1)} />
+              <IsleButton compact label={t('agentTasks.nextPage')} disabled={start + PASSAGES_PER_PAGE >= pieces.length || status === 'busy'} onPress={() => setPage(page + 1)} />
             </View> : null}</> : <>
-            <IsleButton compact label={t('source.excerpt.chooseAnother')} disabled={status === 'busy'} onPress={() => setChoosing(true)} />
+            <IsleButton compact label={t('source.excerpt.chooseAnother')} disabled={status === 'busy'} onPress={() => { setChoosing(true); setStatus('idle') }} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' }}>
               <Text style={[typography.label, { color: colors.textSecondary }]}>{t('source.excerpt.selection')}</Text>
               <Text style={[typography.caption, { color: colors.textTertiary }]}>{selectedText.length.toLocaleString()} / 4,000</Text>
             </View>
             <TextInput testID="source-excerpt-selection" multiline value={selectedText} editable={status !== 'busy'} maxLength={4000}
               onFocus={() => editorScroll.current?.scrollToEnd({ animated: motion === 'full' })}
-              onChangeText={setSelectedText} accessibilityLabel={t('source.excerpt.selection')} placeholder={t('source.excerpt.selection')}
+              onChangeText={text => { setSelection({ ...preview, text }); setStatus('idle') }}
+              accessibilityLabel={t('source.excerpt.selection')} placeholder={t('source.excerpt.selection')}
               placeholderTextColor={colors.textTertiary} style={[typography.body, { color: colors.text, minHeight: 132, padding: 12,
                 borderWidth: 1, borderColor: colors.border, borderRadius: colors.ui.radius.field, textAlignVertical: 'top' }]} />
             </>}

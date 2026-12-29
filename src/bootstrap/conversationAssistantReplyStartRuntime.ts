@@ -1,9 +1,15 @@
 import { createAssistantConversationReplyStartRuntime } from '@/modules/assistant-runtime'
-import { filterSendableAttachments, resolveConversationContextSettings, resolveConversationSceneSettings, selectConversationRequestMessages } from '@/modules/conversations'
+import {
+  filterSendableAttachments,
+  mergeConversationAdmission,
+  resolveConversationContextSettings,
+  resolveConversationSceneSettings,
+  selectConversationRequestMessages,
+} from '@/modules/conversations'
 import { conversationAssistantContextAcquisitionRuntime } from '@/bootstrap/conversationAssistantContextAcquisitionRuntime'
 import { projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { conversationAssistantPlainChatHandoffRuntime } from '@/bootstrap/conversationAssistantPlainChatHandoffRuntime'
-import { conversationAssistantProviderAdmissionRuntime } from '@/bootstrap/conversationAssistantProviderAdmissionRuntime'
+import { conversationAssistantProviderAdmissionRuntime, stopConversationAdmission } from '@/bootstrap/conversationAssistantProviderAdmissionRuntime'
 import {
   allocateConversationAssistantRunId,
   conversationAssistantDurableExecutionRuntime,
@@ -19,6 +25,7 @@ import {
   conversationAssistantWorkspaceWritebackHandoffRuntime,
 } from '@/bootstrap/tavernWorkspace'
 import { st } from '@/i18n/service'
+import { getActiveStream } from '@/services/chatStreamLifecycle'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { BoundConversation, Conversation } from '@/types/chatContracts'
@@ -48,24 +55,31 @@ export const conversationAssistantReplyStartRuntime =
       })
     },
     replySessionRuntime: conversationAssistantReplySessionRuntime,
+    cancelSupersededSession({ conversation, message, requestController }) {
+      const active = getActiveStream(conversation.id)
+      if (active?.controller !== requestController || active.messageId !== message.id) {
+        requestController.abort()
+        return
+      }
+      const current = useChatStore.getState().conversations.find(item => item.id === conversation.id)
+      const answer = current?.messages.findLast(item => item.id === message.id && item.role === 'assistant')
+      const request = conversation.messages.findLast(item => item.role === 'user')
+      if (answer?.status === 'streaming' && request && current?.messages.findLast(item => item.role === 'user') === request) return
+
+      stopConversationAdmission({ conversationId: conversation.id, assistantMessageId: message.id, signal: requestController.signal })
+      requestController.abort()
+    },
     providerAdmissionRuntime: conversationAssistantProviderAdmissionRuntime,
-    async persistAdmissionConversation({ conversation, assistantMessageId }): Promise<void | false> {
-      // Admission normalizes provider-owned conversation fields, while a
-      // concurrent stop/recovery command may have already terminalized the
-      // placeholder in the live store. Persist the admitted identity with
-      // the latest message projection so an older streaming snapshot cannot
-      // overwrite cancellation or recovery state in the queued mutation.
+    async persistAdmissionConversation({ conversationId, assistantMessageId, admissionInput, conversation }): Promise<void | false> {
+      // Messages and answer selections are one live projection, including after a stop.
       const latestConversation = useChatStore
         .getState()
         .conversations
-        .find((item) => item.id === conversation.id)
+        .find((item) => item.id === conversationId)
       if (!latestConversation?.messages.some(message => message.id === assistantMessageId && message.role === 'assistant')) return false
-      return saveConversationRecord({
-        ...conversation,
-        title: latestConversation.title,
-        messages: latestConversation.messages,
-        updatedAt: latestConversation.updatedAt,
-      })
+      return saveConversationRecord(admissionInput
+        ? mergeConversationAdmission(latestConversation, admissionInput, conversation)
+        : latestConversation)
     },
     projectAdmissionPersistenceFailure({
       conversationId,

@@ -1,5 +1,7 @@
+import { snapshotPlainData } from '@/core'
 import {
   isUsefulMemoryCandidate,
+  MEMORY_CANDIDATE_BATCH_SIZE,
   normalizeMemoryCandidateKey,
   normalizeMemoryCandidateText,
 } from '../domain/memoryCandidatePolicy'
@@ -37,26 +39,38 @@ export interface MemoryCandidatePersistenceUseCase {
 export function createMemoryCandidatePersistenceUseCase(
   repository: MemoryCandidateRepository,
 ): MemoryCandidatePersistenceUseCase {
+  // Detached replies share a user scope. Queue only their read/insert phase, not model generation.
+  const writes = new Map<string, Promise<void>>()
   return {
     async persist(input) {
+      const { cancellationSignal: signal, ...request } = input
+      throwIfAborted(signal)
+      const { conversationId, scope: requestedScope, candidates } = snapshotPlainData(request)
+      const scope: KnowledgeMemoryScope = requestedScope ?? (conversationId.trim()
+        ? { kind: 'conversation', id: conversationId.trim() }
+        : { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
+      const scopeKey = `${scope.kind}:${scope.id.trim()}`
+      const previous = writes.get(scopeKey)
+      let release!: () => void
+      const done = new Promise<void>(resolve => { release = resolve })
+      // A cancelled waiter may finish before its predecessor. Keep the predecessor in the chain.
+      const tail = previous ? previous.then(() => done) : done
+      writes.set(scopeKey, tail)
+      void tail.then(() => { if (writes.get(scopeKey) === tail) writes.delete(scopeKey) })
       try {
-        throwIfAborted(input.cancellationSignal)
-        const conversationId = input.conversationId.trim()
-        const scope: KnowledgeMemoryScope = input.scope ?? (conversationId
-          ? { kind: 'conversation', id: conversationId }
-          : { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
+        if (previous) await waitForPreviousWrite(previous, signal)
+        throwIfAborted(signal)
         const existing = new Set(
-          (await repository.listAll({ signal: input.cancellationSignal, scope }))
+          (await repository.listAll({ signal, scope }))
             .map((item) => normalizeMemoryCandidateKey(item.content))
             .filter(Boolean),
         )
+        throwIfAborted(signal)
         const added: string[] = []
-        for (const candidate of mergeCandidates(input.candidates)) {
-          throwIfAborted(input.cancellationSignal)
-          const key = normalizeMemoryCandidateKey(candidate.content)
-          if (!key || existing.has(key)) continue
+        for (const candidate of mergeCandidates(candidates, existing)) {
+          throwIfAborted(signal)
           const pendingCandidate = {
-            conversationId: input.conversationId,
+            conversationId,
             content: candidate.content,
             ...(candidate.subject === undefined ? {} : { subject: candidate.subject }),
             ...(candidate.key === undefined ? {} : { key: candidate.key }),
@@ -64,23 +78,36 @@ export function createMemoryCandidatePersistenceUseCase(
             sourceKind: candidate.sourceKind,
             sourceDetail: candidate.sourceDetail,
             confidence: candidate.confidence,
-            ...(input.scope === undefined ? {} : { scope: input.scope }),
+            ...(requestedScope === undefined ? {} : { scope: requestedScope }),
             ...(candidate.sourceMessageIds === undefined ? {} : { sourceMessageIds: candidate.sourceMessageIds }),
             ...(candidate.sensitivity === undefined ? {} : { sensitivity: candidate.sensitivity }),
           }
-          const memory = await repository.addPending(pendingCandidate, { signal: input.cancellationSignal })
-          throwIfAborted(input.cancellationSignal)
+          const memory = await repository.addPending(pendingCandidate, { signal })
+          throwIfAborted(signal)
           if (!memory) continue
-          existing.add(key)
           added.push(memory.content)
         }
         return added
       } catch (error) {
-        if (input.cancellationSignal?.aborted) throw createMemoryPersistenceAbortError(input.cancellationSignal.reason)
+        throwIfAborted(signal)
         throw error
+      } finally {
+        release()
       }
     },
   }
+}
+
+function waitForPreviousWrite(previous: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return previous
+  return new Promise<void>((resolve, reject) => {
+    const cancel = () => reject(createMemoryPersistenceAbortError(signal.reason))
+    signal.addEventListener('abort', cancel, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    })
+  })
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -95,28 +122,31 @@ function createMemoryPersistenceAbortError(reason: unknown): Error {
   return error
 }
 
-function mergeCandidates(candidates: readonly MemoryCandidateInput[]): MemoryCandidateInput[] {
+function mergeCandidates(
+  candidates: readonly MemoryCandidateInput[],
+  savedKeys: ReadonlySet<string>,
+): MemoryCandidateInput[] {
   const byKey = new Map<string, MemoryCandidateInput>()
   for (const candidate of candidates) {
     const content = normalizeMemoryCandidateText(candidate.content)
     if (!isUsefulMemoryCandidate(content)) continue
     const key = normalizeMemoryCandidateKey(content)
-    if (!key) continue
-    const normalized = { ...candidate, content }
+    if (!key || savedKeys.has(key)) continue
     const existing = byKey.get(key)
     if (!existing) {
-      byKey.set(key, normalized)
+      // Later duplicates can still strengthen an admitted candidate or add sources.
+      if (byKey.size < MEMORY_CANDIDATE_BATCH_SIZE) byKey.set(key, { ...candidate, content })
       continue
     }
-    const stronger = normalized.confidence > existing.confidence ? normalized : existing
+    const stronger = candidate.confidence > existing.confidence ? { ...candidate, content } : existing
     const mergedSourceMessageIds = Array.from(new Set([
       ...(existing.sourceMessageIds ?? []),
-      ...(normalized.sourceMessageIds ?? []),
+      ...(candidate.sourceMessageIds ?? []),
     ]))
     byKey.set(key, {
       ...stronger,
       ...(mergedSourceMessageIds.length ? { sourceMessageIds: mergedSourceMessageIds } : {}),
     })
   }
-  return Array.from(byKey.values()).slice(0, 5)
+  return Array.from(byKey.values())
 }

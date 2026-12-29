@@ -4,7 +4,8 @@ import type {
   ConversationComposerDraftRecord,
   ConversationComposerDraftDocument,
 } from '@/modules/conversations'
-import { ConversationComposerDraftConflictError, ConversationComposerDraftWriteGuard, normalizeConversationComposerDraftKey } from '@/modules/conversations'
+import { composerDraftConversationId, composerDraftKeyForConversation, ConversationComposerDraftConflictError,
+  ConversationComposerDraftWriteGuard, normalizeConversationComposerDraftKey } from '@/modules/conversations'
 import type { Attachment } from '@/types/chatContracts'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { draftDocumentSelections, hasTemporaryDraftAttachments, isTemporaryDraftAttachment, restoreDraftDocumentSelections } from './conversationDraftDocuments'
@@ -51,6 +52,7 @@ type DetachedDraft = ConversationDraftRecovery & { content: string; base: Conver
 const draftRecovery = new Map<string, ConversationDraftRecovery>()
 let stopDetachedDraftUnloadWarning: (() => void) | undefined
 let releaseTemporaryDraftUpdateBlocker: (() => void) | undefined
+let hasTemporaryEditorInput = false
 let detachedDraftsForReset: Map<string, DetachedDraft> | undefined
 const pendingColdAppends = new WeakMap<ConversationDraftRecovery, { count: number; retire: boolean }>()
 const deferredDraftListeners = new Set<(key: string) => void>()
@@ -84,7 +86,15 @@ function canWarnOnWebUnload(): boolean {
   return typeof window !== 'undefined' && typeof window.addEventListener === 'function'
 }
 
+export function setTemporaryEditorInput(hasInput: boolean): void {
+  if (hasTemporaryEditorInput === hasInput) return
+  hasTemporaryEditorInput = hasInput
+  syncTemporaryDraftUpdateBlocker()
+  syncDetachedDraftUnloadWarning()
+}
+
 function hasUnsavedDetachedDraft(): boolean {
+  if (hasTemporaryEditorInput) return true
   // A queued caption is durable, but its local files may wait behind another draft.
   for (const scope of deferredDraftScopes.values()) if (scope.temporary.size) return true
   for (const key of draftRecovery.keys()) if (readConversationDraftRecovery(key)?.warnOnWebUnload) return true
@@ -92,10 +102,10 @@ function hasUnsavedDetachedDraft(): boolean {
 }
 
 function syncTemporaryDraftUpdateBlocker(): void {
-  const hasTemporaryDraft = [...deferredDraftScopes.values()].some(scope => scope.temporary.size > 0)
+  const hasTemporaryDraft = hasTemporaryEditorInput || [...deferredDraftScopes.values()].some(scope => scope.temporary.size > 0)
     || [...draftRecovery.values()].some(recovery => hasTemporaryDraftAttachments(recovery.attachments))
   if (hasTemporaryDraft) {
-    releaseTemporaryDraftUpdateBlocker ??= appUpdateActivity.acquireBlocker('temporary-chat-attachment-recovery')
+    releaseTemporaryDraftUpdateBlocker ??= appUpdateActivity.acquireBlocker('temporary-chat-draft-recovery')
   } else {
     releaseTemporaryDraftUpdateBlocker?.()
     releaseTemporaryDraftUpdateBlocker = undefined
@@ -158,11 +168,16 @@ export function settleConversationDraftRecovery(key: string, recovery: Conversat
   else removeConversationDraftRecovery(key)
 }
 
-subscribeConversationEditorInvalidation(ids => {
+subscribeConversationEditorInvalidation((ids, reason) => {
   // A failed autosave may outlive its mounted editor. Verify its base before replaying it.
-  for (const key of ids) {
-    if (key === '__setup__') continue
+  for (const id of ids) {
+    const key = composerDraftKeyForConversation(id)
     detachedDraftsForReset?.delete(key)
+    if (reason === 'discard') {
+      deferredDraftScopes.delete(key)
+      removeConversationDraftRecovery(key)
+      continue
+    }
     const pending = draftRecovery.get(key)
     if (pending?.content !== undefined && pending.submissionId === undefined && !pending.requireMatchingBase) {
       retainConversationDraftRecovery(key, { ...pending, requireMatchingBase: true })
@@ -178,17 +193,26 @@ export function registerConversationDraftAppender(key: string, append: (text: st
   return () => { receivers.delete(append); if (!receivers.size) draftAppenders.delete(key) }
 }
 
-export async function appendToConversationComposerDraft(rawKey: string, text: string): Promise<void> {
+export async function appendToConversationComposerDraft(conversationId: string, text: string): Promise<void> {
   if (resetStatus.pending) throw new Error('draft_reset_in_progress')
-  const key = normalizeConversationComposerDraftKey(rawKey)
+  const key = normalizeConversationComposerDraftKey(composerDraftKeyForConversation(conversationId))
   if (!key) throw new TypeError('invalid_draft_key')
   if (appendToMountedDraft(key, text)) return
   const owner = requirePersistence()
   const epoch = resetEpoch
   if (!owner.append) throw new Error('draft_append_unavailable')
-  // load waits for earlier writes. An editor may mount while that barrier is pending.
-  const saved = await loadConversationComposerDraft(key)
-  if (owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
+  // A temporary branch can disappear without a history deletion while this read waits.
+  let discarded = false
+  const unsubscribe = subscribeConversationEditorInvalidation((ids, reason) => {
+    if (reason === 'discard' && ids.has(conversationId)) discarded = true
+  })
+  let saved: ConversationComposerDraftRecord | null
+  try {
+    saved = await loadConversationComposerDraft(key)
+  } finally {
+    unsubscribe()
+  }
+  if (discarded || owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
   if (resetStatus.pending) throw new Error('draft_reset_in_progress')
   const retirement = deferredDraftScopes.get(key)?.retirement
   if (retirement && !retirement.reopened) throw new Error('draft_owner_changed')
@@ -259,6 +283,7 @@ export function releaseConversationComposerDraftPersistence(
 ): void {
   if (persistence === boundPersistence) {
     persistence = undefined
+    hasTemporaryEditorInput = false
     syncDetachedDraftUnloadWarning()
     detachedDraftsForReset?.clear()
     deferredDraftScopes.clear()
@@ -524,13 +549,14 @@ function retireDeferredDrafts(key: string): void {
 
 subscribeConversationRecordRemoval(event => {
   if (event.kind === 'deleted') {
-    const key = normalizeConversationComposerDraftKey(event.conversationId)
+    const key = normalizeConversationComposerDraftKey(composerDraftKeyForConversation(event.conversationId))
     if (key) retireDeferredDrafts(key)
     return
   }
   const retained = new Set(event.conversationIds)
   for (const key of deferredDraftScopes.keys()) {
-    if (key !== '__setup__' && !retained.has(key)) retireDeferredDrafts(key)
+    const id = composerDraftConversationId(key)
+    if (id !== undefined && !retained.has(id)) retireDeferredDrafts(key)
   }
 })
 
@@ -540,23 +566,23 @@ export function subscribeDeferredConversationComposerDrafts(listener: (key: stri
 }
 
 export async function deferConversationComposerDraft(
-  rawKey: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean,
+  conversationId: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean,
 ): Promise<boolean> {
-  return !!await parkConversationComposerDraft(rawKey, submissionId, content, attachments, isCurrent, false)
+  return !!await parkConversationComposerDraft(conversationId, submissionId, content, attachments, isCurrent, false)
 }
 
 /** Keep a durable recovery copy reserved while the same turn can still auto-dispatch in this process. */
 export async function holdQueuedConversationComposerDraft(
-  rawKey: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean,
+  conversationId: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean,
 ): Promise<((committed?: boolean) => void) | undefined> {
-  const parked = await parkConversationComposerDraft(rawKey, submissionId, content, attachments, isCurrent, true)
+  const parked = await parkConversationComposerDraft(conversationId, submissionId, content, attachments, isCurrent, true)
   return parked?.release
 }
 
 async function parkConversationComposerDraft(
-  rawKey: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean, held: boolean,
+  conversationId: string, submissionId: string, content: string, attachments: Attachment[], isCurrent: () => boolean, held: boolean,
 ) {
-  const key = normalizeConversationComposerDraftKey(rawKey)
+  const key = normalizeConversationComposerDraftKey(composerDraftKeyForConversation(conversationId))
   const owner = persistence
   if (!key || !owner?.defer || resetStatus.pending || !isCurrent()) return
   const scope = deferredDraftScope(key)
@@ -603,7 +629,8 @@ async function parkConversationComposerDraft(
 // A replacement can omit a parked draft that was written by a previous process.
 // Check that such cold records still belong to a canonical conversation before use.
 async function hasDeferredDraftConversation(key: string): Promise<boolean> {
-  return key === '__setup__' || !isConversationStorePersistenceBound() || !!await loadConversationRecord(key)
+  const id = composerDraftConversationId(key)
+  return id === undefined || !isConversationStorePersistenceBound() || !!await loadConversationRecord(id)
 }
 
 export async function loadDeferredConversationComposerDraft(rawKey: string): Promise<ConversationComposerDraftRecord | null> {
@@ -713,7 +740,8 @@ export async function loadConversationComposerDraft(
         // Portable restore writes the canonical repository directly, without a replacement event.
         if (!isConversationStorePersistenceBound() || isConversationStoreRestoreBlocked()) return null
         cleaned = await retirement.cleanup
-        const exists = !!await loadConversationRecord(key)
+        const id = composerDraftConversationId(key)
+        const exists = id !== undefined && !!await loadConversationRecord(id)
         if (owner !== persistence) throw new Error('draft_owner_changed')
         if (epoch !== readEpoch) continue
         if (!exists || restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()) return null

@@ -7,7 +7,7 @@ const path = require('node:path')
 const { isDeepStrictEqual } = require('node:util')
 const { sha256, inside } = require('./dependency-advisory-audit')
 const { NATIVE_SCHEMA, validateNativeReceipt } = require('./provider-performance-baseline')
-const { measureNativeInterval, summarizeNativeMeasurements } = require('./provider-native-performance-measurements')
+const { measureNativeInterval, summarizeNativeMeasurements, summarizeHeapEndpoints } = require('./provider-native-performance-measurements')
 const { LAUNCH_FILE, validatePerformanceLaunch } = require('./native-performance-launch')
 
 const PAIRED_SCOPE = 'same-android-launch-with-visible-stream'
@@ -51,10 +51,16 @@ function buildPairedNativeReceipt(directory) {
         sampleId: sample.sampleId, runId: sample.runId, streamSampleId: stream.sampleId } })
     }
   }
+  const scenarios = summarizeNativeMeasurements(observations)
+  for (const scenario of scenarios) {
+    if (scenario.id !== 'usage-load' && scenario.id !== 'stream-refresh') continue
+    const samples = observations.filter(item => item.sample.scenario === scenario.id).map(item => item.sample)
+    scenario.hermesHeapEndpoints = summarizeHeapEndpoints(samples)
+  }
   const receipt = { schema: NATIVE_SCHEMA, measurementScope: PAIRED_SCOPE, nativeQualified: false,
     source: first.source, device: first.device, fixtures: { history: first.history, usage: first.usage },
     conditions: { ...first.conditions, streamEventsFrom: 'same-launch-stream-refresh' },
-    scenarios: summarizeNativeMeasurements(observations), evidence: launches.map(launch => launch.evidence) }
+    scenarios, evidence: launches.map(launch => launch.evidence) }
   const contract = validateNativeReceipt(receipt)
   assert(contract.validContract, contract.issues.join('; '))
   return receipt
@@ -73,8 +79,9 @@ function validatePairedNativeReceipt(receipt, directory) {
     for (const field of ['evidence', 'source', 'device', 'fixtures', 'conditions', 'scenarios']) {
       assert(isDeepStrictEqual(receipt[field], expected[field]), 'Paired ' + field + ' does not match raw launches')
     }
-    result.metrics = expected.scenarios.map(({ id, count, p50Ms, p95Ms, peakMemoryBytes, memoryObservation }) =>
-      ({ id, count, p50Ms, p95Ms, maxObservedMemoryBytes: peakMemoryBytes, memoryObservation }))
+    result.metrics = expected.scenarios.map(({ id, count, p50Ms, p95Ms, peakMemoryBytes, memoryObservation, hermesHeapEndpoints }) =>
+      ({ id, count, p50Ms, p95Ms, maxObservedMemoryBytes: peakMemoryBytes, memoryObservation,
+        ...(hermesHeapEndpoints && { hermesHeapEndpoints }) }))
   } catch (error) { result.issues.push(error.message) }
   result.validContract = !result.issues.length
   result.measurementAssociationVerified = result.validContract

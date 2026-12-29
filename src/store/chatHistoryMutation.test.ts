@@ -743,6 +743,30 @@ it.each([
   }
 })
 
+it.each(['structured', 'ordinary'] as const)('acknowledges a saved %s turn without dispatching it for a newer question', async mode => {
+  const chat = useChatStore.getState
+  const conversation = chat().getCurrent()!
+  const writing = deferred<void>(), release = deferred<void>()
+  jest.mocked(persistence.saveRecord).mockImplementationOnce(async value => {
+    writing.resolve()
+    await release.promise
+    database.set(value.id, value)
+  })
+  const onUserMessageCommitted = jest.fn()
+  const sending = sendConversationMessage({ conversation, content: 'Earlier request', draftSubmissionId: 'first',
+    onUserMessageCommitted, requestedOutput: mode === 'structured' ? 'work-artifact' : 'reply' })
+  await writing.promise
+  const later = chat().addMessage(conversation.id, {
+    id: 'second', role: 'user', content: 'Different question', timestamp: 2, status: 'done',
+  })
+  release.resolve()
+  await expect(sending).rejects.toThrow('conversation_answer_target_changed')
+  await later
+  expect(onUserMessageCommitted.mock.calls).toEqual([['first']])
+  expect(dispatchConversationMessageRuntime).not.toHaveBeenCalled()
+  expect((await loadConversationRecord(conversation.id))?.messages.slice(-2).map(item => item.id)).toEqual(['first', 'second'])
+})
+
 it.each(['structured', 'ordinary'] as const)('uses edited history for a %s reply queued behind a held user save', async mode => {
   const chat = useChatStore.getState
   const conversation: Conversation = { ...chat().getCurrent()!, messages: [

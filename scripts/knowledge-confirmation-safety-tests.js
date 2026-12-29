@@ -466,6 +466,43 @@ check('cancelled status acknowledgement rolls back the persisted update', async 
   assert.equal((await repository.listDocuments())[0].status, 'error')
 })
 
+check('repeated extraction queues the next preference without touching previous review decisions', async ({ repository }) => {
+  const extraction = createMemoryExtractionUseCase(createMemoryCandidatePersistenceUseCase(repository))
+  const input = {
+    conversationId: 'ordinary', memoryEnabled: true, sourceDetails: { deterministic: 'rules', model: 'model' },
+    messages: ['简洁回答', '逐项解释', '短段落', '举例说明', '中英对照', '先给结论'].map((value, index) => ({
+      id: `turn-${index}`, role: 'user', status: 'done', content: `我喜欢${value}。`,
+    })),
+  }
+  const first = await extraction.extract({ ...input, messages: input.messages.slice(0, 5) })
+  assert.equal(first.length, 5)
+  const [accepted, rejected] = await repository.listMemories()
+  await repository.updateMemoryStatus(accepted.id, 'active', { expectedMemory: accepted, expectedActiveMemory: null })
+  await repository.updateMemoryStatus(rejected.id, 'disabled', { expectedMemory: rejected })
+  const before = await repository.listMemories()
+  assert.deepEqual(await extraction.extract(input), ['用户偏好：先给结论'])
+  assert.deepEqual(await extraction.extract(input), [])
+  const after = await repository.listMemories()
+  const added = after.find(item => item.content === '用户偏好：先给结论')
+  assert.equal(added.status, 'pending')
+  assert.deepEqual(added.sourceMessageIds, ['turn-5'])
+  assert.deepEqual(after.filter(item => item.id !== added.id), before)
+})
+
+check('simultaneous replies in different chats queue a shared preference only once', async ({ repository }) => {
+  const extraction = createMemoryExtractionUseCase(createMemoryCandidatePersistenceUseCase(repository))
+  const extract = conversationId => extraction.extract({
+    conversationId, memoryEnabled: true, sourceDetails: { deterministic: 'rules', model: 'model' },
+    messages: [{ id: `turn-${conversationId}`, role: 'user', status: 'done', content: '我喜欢表格对比。' }],
+  })
+  const added = await Promise.all([extract('first'), extract('second')])
+  assert.deepEqual(added.flat(), ['用户偏好：表格对比'])
+  const records = await repository.listMemories()
+  assert.equal(records.length, 1)
+  assert.equal(records[0].status, 'pending')
+  assert.deepEqual(records[0].sourceMessageIds, [`turn-${records[0].conversationId}`])
+})
+
 check('self-test memory extraction and search preserve identical user memories and their hit times', async ({ repository }) => {
   const extraction = createMemoryExtractionUseCase(createMemoryCandidatePersistenceUseCase(repository))
   const input = {

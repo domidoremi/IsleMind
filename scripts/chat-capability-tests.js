@@ -371,7 +371,10 @@ function assertChatPresentationCatalog() {
     assert.ok(composerSource.includes(`disabled={pickingAttachment || !isMultimodalEntryAvailable('${entry}')}`),
       `Composer disables the ${entry} picker while busy or blocked by Chat multimodal policy`)
   }
-  assert.ok(composerSource.includes("!recording && !isMultimodalEntryAvailable('voice')"), 'Composer disables voice affordances through Chat multimodal policy')
+  assert.match(composerSource, /const voiceControlDisabled = !recording && \([^)]*!isMultimodalEntryAvailable\('voice'\)/,
+    'Composer blocks unavailable voice input without blocking the recording stop action')
+  assert.equal(composerSource.match(/disabled=\{voiceControlDisabled\}/g)?.length, 2,
+    'Both Composer voice affordances use the shared capability gate')
   assert.ok(composerSource.includes('hasBlockedAttachment'), 'Composer blocks sending draft attachments that become unsupported after a mode/model change')
 
   const multimodalCopyKeys = [

@@ -4,15 +4,23 @@ import { AppState, type AppStateStatus } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
-import type { AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, createExecutionResources,
+  createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
+import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
+import { getAgentTaskScheduleImportRetry } from './agentTaskScheduleImportRecovery'
 import * as scheduling from './agentTaskScheduling'
+import { createAssistantExecutionHost } from './assistantExecutionHost'
 
 // The composition uses its injected public launcher. These tests execute real
 // plan/claim SQLite owners and driver, not a model, native host or user data.
 jest.mock('./agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
+jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
 jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
+jest.mock('./portableDataPayload', () => ({ portableDataPayloadRuntime: {} }))
+jest.mock('@/platform/native/expoPortableDataTransfer', () => ({ createExpoPortableDataTransferPort: () => ({}) }))
 
 const firstDueAt = Date.UTC(2027, 0, 30, 12, 15)
 const plan: AgentTaskExecutionPlanInput = {
@@ -36,7 +44,7 @@ function run(id: string, status: AssistantRun['status']): AssistantRun {
     agentDefinition: { id: plan.agentId, revision: plan.agentRevision } as AssistantRun['agentDefinition'] }
 }
 
-function fixture() {
+function fixture(prepareManualStart?: () => void) {
   const native = new DatabaseSync(':memory:')
   let latestReadGate: { entered: () => void; promise: Promise<void> } | undefined
   const parameters = (values: readonly SqliteValue[]) => values.map(value => typeof value === 'boolean' ? Number(value) : value)
@@ -76,6 +84,8 @@ function fixture() {
   }
   const provider = { get: jest.fn(async () => database) }
   const runs = new Map<string, AssistantRun>()
+  const listRunControlStates = jest.fn<ReturnType<AgentTaskRuntime['listRunControlStates']>, Parameters<AgentTaskRuntime['listRunControlStates']>>(
+    async ids => ids.flatMap(id => runs.get(id) ?? []))
   const listeners = new Set<AssistantRunProjection>()
   const get = jest.fn<ReturnType<AgentTaskRuntime['get']>, Parameters<AgentTaskRuntime['get']>>(async id => runs.get(id))
   const start = jest.fn<ReturnType<AgentTaskRuntime['start']>, Parameters<AgentTaskRuntime['start']>>(async (_input, scheduled) => {
@@ -93,7 +103,8 @@ function fixture() {
   const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
-  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
+  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe, listRunControlStates }, prepareManualStart,
+    getImportRetry: getAgentTaskScheduleImportRetry,
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
       const timer = { callback, delayMs, cancelled: false }
@@ -113,7 +124,7 @@ function fixture() {
     await flush()
   }
   return {
-    native, database, provider, runtime, owner, get, start, subscribe, listeners, onError, timers, time, runs, emit,
+    native, database, provider, runtime, owner, get, start, subscribe, listRunControlStates, listeners, onError, timers, time, runs, emit,
     holdLatestRead: (gate: typeof latestReadGate) => { latestReadGate = gate },
     rows: () => database.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
       'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
@@ -133,6 +144,83 @@ function fixture() {
   }
 }
 
+test('removal publishes a lost commit receipt without recreating intent or starting the driver', async () => {
+  const f = fixture(), failure = new Error('Synthetic lost removal commit receipt'), changed = jest.fn()
+  try {
+    const { enabled: _enabled, ...input } = plan
+    const saved = await f.runtime.create(input)
+    const unsubscribe = f.runtime.subscribe(changed)
+    const committed: SqliteDatabase = { ...f.database, async transaction(work) {
+      await f.database.transaction(work)
+      throw failure
+    } }
+    f.provider.get.mockResolvedValueOnce(committed)
+    await expect(f.runtime.remove(saved.id, saved.revision)).rejects.toBe(failure)
+    await flush()
+    unsubscribe()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    await expect(f.runtime.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(f.runtime.create(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers).toEqual([])
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['once', 'daily', 'weekly'] as const)('a lost %s creation reply remains removed until an explicit fresh identity is submitted', async repeat => {
+  const f = fixture(), failure = new Error('Synthetic lost creation commit reply')
+  try {
+    const { enabled: _enabled, ...input } = { ...plan, repeat }
+    await f.runtime.list({ conversationId: plan.conversationId })
+    const committed: SqliteDatabase = { ...f.database, async transaction(work) {
+      await f.database.transaction(work)
+      throw failure
+    } }
+    f.provider.get.mockResolvedValueOnce(committed)
+    await expect(f.runtime.create(input)).rejects.toBe(failure)
+    const [saved] = await f.runtime.list({ conversationId: plan.conversationId })
+    expect(saved).toMatchObject(input)
+    await f.runtime.remove(saved.id, saved.revision)
+    const anotherOwner = f.owner()
+    await expect(anotherOwner.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    await expect(anotherOwner.create(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    expect(await anotherOwner.list({ conversationId: plan.conversationId })).toEqual([])
+    const fresh = { ...input, id: anotherOwner.newPlanId() }
+    expect(fresh.id).not.toBe(input.id)
+    await expect(anotherOwner.create(fresh)).resolves.toMatchObject({ ...fresh, revision: 1, nextDueAt: input.firstDueAt })
+    expect(await anotherOwner.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    await expect(f.runtime.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    expect(f.start).not.toHaveBeenCalled(); expect(f.timers).toEqual([])
+  } finally { await f.close() }
+})
+
+test('reset drains a same-turn plan removal and rejects new removals until tombstones are cleared', async () => {
+  const f = fixture(), entered = deferred(), release = deferred(), pending: Promise<unknown>[] = []
+  try {
+    const { enabled: _enabled, ...input } = plan
+    const saved = await f.runtime.create(input)
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const removing = f.runtime.remove(saved.id, saved.revision)
+    pending.push(removing)
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    pending.push(reset)
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.remove(saved.id, saved.revision)).rejects.toThrow('agent_task_schedule_mutation_suspended')
+    release.resolve()
+    await removing
+    await reset
+    expect(clearing).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(await f.runtime.create(input)).toMatchObject({ id: saved.id, revision: 1 })
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { release.resolve(); await Promise.allSettled(pending); await f.close() }
+})
+
 test('creates no database work before startup and never launches or arms a timer while backgrounded', async () => {
   const f = fixture()
   try {
@@ -151,14 +239,45 @@ test('creates no database work before startup and never launches or arms a timer
   } finally { await f.close() }
 })
 
-test('a clock rollback during preparation defers the same run until the foreground timer reaches its due time again', async () => {
+test.each([1, 2])('returns the whole due batch immediately after %i background interruptions during first preparation', async interruptions => {
   const f = fixture()
   try {
-    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    for (const repeat of ['once', 'daily', 'weekly'] as const) {
+      await f.runtime.plans.save({ ...plan, id: 'plan-' + repeat, repeat }, undefined, { now: f.time.now })
+    }
     f.time.now = firstDueAt
+    for (let i = 0; i < interruptions; i++) {
+      f.start.mockImplementationOnce(async (_input, scheduled) => {
+        if (!scheduled) throw new Error('Expected schedule admission')
+        await f.runtime.setForeground(false)
+        await scheduled.assertCurrent()
+        return run(scheduled.runId, 'running')
+      })
+      if (i === 0) await f.runtime.start(true)
+      else await f.runtime.setForeground(true)
+      expect(f.start).toHaveBeenCalledTimes(i + 1)
+      expect(f.runs.size).toBe(0)
+    }
+    const pending = await f.rows()
+    expect(pending.map(row => row.state)).toEqual(['claimed', 'claimed', 'claimed'])
+    await f.runtime.setForeground(true)
+    expect(await f.rows()).toEqual(pending.map(row => ({ ...row, state: 'accepted' })))
+    expect([...f.runs.keys()].sort()).toEqual(pending.map(row => row.runId).sort())
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(interruptions + 3)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['once', 'daily', 'weekly'] as const)('%s clock rollback during preparation defers the same run without losing the next date', async repeat => {
+  const f = fixture()
+  try {
+    const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = repeat === 'once' ? firstDueAt : firstDueAt + period + 1
     f.start.mockImplementationOnce(async (_input, scheduled) => {
       if (!scheduled) throw new Error('Expected schedule admission')
-      f.time.now -= 60_000
+      f.time.now = firstDueAt - 60_000
       await scheduled.assertCurrent()
       return run(scheduled.runId, 'running')
     })
@@ -167,10 +286,25 @@ test('a clock rollback during preparation defers the same run until the foregrou
     expect(deferred).toMatchObject({ state: 'claimed', reason: null })
     expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
     expect(f.runs.size).toBe(0)
+    expect((await f.runtime.plans.get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null : firstDueAt + period)
     await f.wake()
     expect(f.time.now).toBe(firstDueAt)
     expect(await f.rows()).toEqual([{ ...deferred, state: 'accepted' }])
     expect([...f.runs.keys()]).toEqual([deferred.runId])
+    await f.emit(run(deferred.runId, 'succeeded'), 'run.succeeded')
+    f.runtime.stop()
+    const next = f.owner()
+    f.time.now = firstDueAt + period - 1
+    await next.start(true)
+    expect(f.runs.size).toBe(1)
+    if (repeat === 'once') expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+    else {
+      await f.wake()
+      expect(f.time.now).toBe(firstDueAt + period)
+      await next.refresh()
+      expect(f.runs.size).toBe(2)
+      expect(await f.rows()).toMatchObject([{ runId: deferred.runId, state: 'succeeded' }, { state: 'running' }])
+    }
     expect(f.onError).not.toHaveBeenCalled()
   } finally { await f.close() }
 })
@@ -250,6 +384,81 @@ test.each(['daily', 'weekly'] as const)('%s skips missed occurrences, waits for 
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('explicit review finds a late %s result without replaying the missing run', async repeat => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [original] = await f.rows()
+    f.runtime.stop()
+    f.runs.delete(original.runId)
+    const next = f.owner(), recovery = next.observationRecovery
+    await next.start(true)
+    const latest = async () => (await next.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' }))[0]
+    const { claim } = await latest()
+    expect(claim).toMatchObject({ id: original.id, runId: original.runId, state: 'needs-review' })
+    expect(recovery.needed()).toBe(false)
+    f.get.mockClear()
+    await recovery.retry([claim])
+    expect((await latest()).reason).toBe('missing-run')
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+    expect(f.get).toHaveBeenCalledTimes(1)
+
+    // The record becomes visible without a projection event. Inspection alone
+    // must neither poll the Harness nor unconditionally run the scheduler.
+    f.runs.set(original.runId, run(original.runId, 'failed'))
+    const pending = await latest()
+    await recovery.retry()
+    await recovery.retry([{ ...pending.claim, runId: 'other-run' }])
+    expect((await latest()).reason).toBe('missing-run')
+    expect(f.get).toHaveBeenCalledTimes(1)
+    await recovery.retry([pending.claim])
+    expect(f.get.mock.calls).toEqual([[original.runId], [original.runId]])
+    expect(await latest()).toMatchObject({ reason: null, claim: { id: original.id, runId: original.runId, state: 'failed' } })
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(repeat === 'once' ? 0 : 1)
+    await recovery.retry([pending.claim])
+    expect(f.get).toHaveBeenCalledTimes(2)
+    expect(await f.rows()).toHaveLength(1)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['background', 'stopped', 'aborted', 'reset'] as const)('a %s page review cannot request a tick after its identity read', async interruption => {
+  const f = fixture(), entered = deferred(), release = deferred(), controller = new AbortController()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [original] = await f.rows()
+    f.runs.delete(original.runId)
+    await f.runtime.refresh()
+    const [{ claim }] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(claim.state).toBe('needs-review')
+    f.runs.set(original.runId, run(original.runId, 'succeeded'))
+    f.get.mockClear()
+    f.holdLatestRead({ entered: entered.resolve, promise: release.promise })
+    const review = f.runtime.observationRecovery.retry([claim], controller.signal)
+    await entered.promise
+    let reset: Promise<void> | undefined
+    const aborted = new Error('Page no longer focused')
+    if (interruption === 'background') await f.runtime.setForeground(false)
+    if (interruption === 'stopped') f.runtime.stop()
+    if (interruption === 'aborted') controller.abort(aborted)
+    if (interruption === 'reset') reset = f.runtime.withSuspended(f.runtime.clearData)
+    release.resolve()
+    if (interruption === 'aborted') await expect(review).rejects.toBe(aborted)
+    else await review
+    await reset
+    expect(f.get).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+    if (interruption === 'reset') expect(await f.rows()).toEqual([])
+    else expect(await f.rows()).toMatchObject([{ state: 'needs-review', runId: original.runId }])
+  } finally { release.resolve(); await f.close() }
+})
+
 test('filters stream fragments, provider events, ordinary Chat and child runs but observes Agent root terminal events', async () => {
   const f = fixture()
   try {
@@ -274,7 +483,8 @@ test('filters stream fragments, provider events, ordinary Chat and child runs bu
   } finally { await f.close() }
 })
 
-test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays stale after a failed startup read until root recovery', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true].map(peer => ({ repeat, peer }))))(
+  '$repeat interrupted success stays stale until root recovery after a failed startup read (peer lease: $peer)', async ({ repeat, peer }) => {
   const f = fixture(), failure = new Error('Synthetic run lookup failed on restart')
   try {
     await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
@@ -303,17 +513,29 @@ test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays st
     expect(f.get).toHaveBeenCalledTimes(1)
     expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
 
-    // Returning before lease expiry can re-arm the driver without obtaining
-    // a fresh run observation. The row must not look current during that gap.
+    if (peer) {
+      // The failed reader yielded its lease. A different owner can now take
+      // it, and the root must still show a pending result until that lease ends.
+      const plans = createSqliteAgentTaskExecutionPlanRepository(f.provider)
+      const claims = createSqliteAgentTaskScheduleStore(f.provider, await plans.schedulePlans(), {
+        ownerId: 'peer', leaseMs: 100, ids: { next: prefix => prefix + '-peer' },
+      })
+      expect(await claims.claimUnsettled({ now: f.time.now, limit: 1 })).toMatchObject([{ id: first.id, runId: first.runId }])
+    }
     await next.start(true)
     await flush()
-    expect(changes).toEqual([true, false])
-    expect(await next.listLatestOccurrences({ planIds: [plan.id] })).toMatchObject([
-      { observationPending: true, claim: { runId: first.runId, state: 'running' } },
-    ])
-    expect(f.get).toHaveBeenCalledTimes(1)
-    expect(f.start).toHaveBeenCalledTimes(1)
-    await f.wake()
+    if (peer) {
+      expect(changes).toEqual([true, false])
+      expect(await next.listLatestOccurrences({ planIds: [plan.id] })).toMatchObject([
+        { observationPending: true, claim: { runId: first.runId, state: 'running' } },
+      ])
+      expect(f.get).toHaveBeenCalledTimes(1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      await f.wake()
+    } else {
+      expect(changes).toEqual(repeat === 'once' ? [true, false] : [true, false, false])
+      expect(f.get).toHaveBeenCalledTimes(2)
+    }
     expect((await next.listLatestOccurrences({ planIds: [plan.id] }))[0].observationPending).toBeUndefined()
     const rows = await f.rows()
     expect(rows[0]).toMatchObject({ runId: first.runId, state: 'succeeded' })
@@ -323,6 +545,121 @@ test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays st
     expect(f.start).toHaveBeenCalledTimes(rows.length)
     unsubscribe()
   } finally { await f.close() }
+})
+
+test.each(['event', 'timer'])('one failed %s refresh reports once across coalesced run events and still rejects explicit callers', async source => {
+  const f = fixture(), failure = new Error('Synthetic schedule observation failed')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    f.provider.get.mockClear().mockRejectedValueOnce(failure)
+    const activity = run('another-agent', 'running')
+    const wake = source === 'timer' ? f.wake() : undefined
+    const created = f.emit(activity, 'run.created')
+    const started = f.emit(activity, 'run.started')
+    await Promise.all([wake, created, started, expect(f.runtime.refresh()).rejects.toBe(failure)])
+    expect(f.provider.get).toHaveBeenCalledTimes(1)
+    expect(f.onError.mock.calls).toEqual([[failure]])
+    expect(changes).toEqual([true])
+
+    // The same cause on a later worker is a new failure, not a duplicate.
+    f.provider.get.mockRejectedValueOnce(failure)
+    await f.emit(activity, 'run.paused')
+    expect(f.onError.mock.calls).toEqual([[failure], [failure]])
+    expect(changes).toEqual([true, true])
+    await f.emit(activity, 'run.resumed')
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(source === 'timer' ? 1 : 0)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('run events sharing a worker across background return leave failure feedback to the current root', async () => {
+  const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
+  try {
+    await f.runtime.start(true)
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    const activity = run('another-agent', 'running')
+    const created = f.emit(activity, 'run.created')
+    const hidden = f.runtime.setForeground(false)
+    f.provider.get.mockRejectedValueOnce(failure)
+    const returning = f.runtime.setForeground(true)
+    const started = f.emit(activity, 'run.started')
+    await Promise.all([created, hidden, started, expect(returning).rejects.toBe(failure)])
+    expect(f.onError).not.toHaveBeenCalled()
+    expect(changes).toEqual([true])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test.each(['start', 'return', 'retry'])('a foreground failure during an interrupted %s belongs only to the latest return', async origin => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const failure = new Error('Synthetic latest foreground read failure')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(origin === 'retry')
+    if (origin === 'retry') {
+      f.provider.get.mockRejectedValueOnce(new Error('Synthetic timer read failed'))
+      await f.wake()
+      expect(f.runtime.observationRecovery.needed()).toBe(true)
+      expect(f.onError).toHaveBeenCalledTimes(1)
+      f.onError.mockClear()
+    }
+    f.time.now = firstDueAt
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const previous = origin === 'retry' ? f.runtime.observationRecovery.retry()
+      : origin === 'start' ? f.runtime.start(true) : f.runtime.setForeground(true)
+    await entered.promise
+    await f.runtime.setForeground(false)
+    f.provider.get.mockRejectedValueOnce(failure)
+    const returning = f.runtime.setForeground(true)
+    release.resolve()
+    const results = await Promise.allSettled([previous, returning])
+    expect(results).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'rejected', reason: failure }])
+    expect(f.runtime.shouldRetryStart()).toBe(false)
+    expect(changes).toEqual([true])
+    expect(f.start).not.toHaveBeenCalled()
+    if (origin === 'retry') await f.runtime.observationRecovery.retry()
+    else await f.emit(run('another-agent', 'running'), 'run.started')
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    expect(f.onError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally { release.resolve(); await f.close() }
+})
+
+test('a settled foreground phase excludes earlier ticks, in-flight work and failed returns', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const phase = f.runtime.getSettledForegroundPhase
+  try {
+    expect(phase()).toBeUndefined()
+    expect(f.provider.get).not.toHaveBeenCalled()
+    await f.runtime.start(true)
+    expect(phase()).toBe('idle')
+    await f.runtime.setForeground(false)
+    expect(phase()).toBeUndefined()
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const returning = f.runtime.setForeground(true)
+    await entered.promise
+    expect(phase()).toBeUndefined()
+    release.resolve()
+    await returning
+    expect(phase()).toBe('scheduled')
+    await f.runtime.setForeground(false)
+    const failure = new Error('Synthetic observation failure')
+    f.provider.get.mockRejectedValueOnce(failure)
+    await expect(f.runtime.setForeground(true)).rejects.toBe(failure)
+    expect(phase()).toBeUndefined()
+    expect(f.runtime.observationRecovery.needed()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
 })
 
 test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
@@ -345,9 +682,142 @@ test('a missed foreground observation notifies the mounted page and cannot be re
     expect(f.timers).toHaveLength(0)
     await f.runtime.setForeground(true)
     await flush()
-    expect(changes).toEqual([true, false])
+    // The new claim and the completed tick both reflect foreground recovery.
+    expect(changes).toEqual([true, false, false])
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()
+  } finally { await f.close() }
+})
+
+test('a foreground retry keeps the unobserved tail of a recovery batch stale without replaying it', async () => {
+  const f = fixture(), failure = new Error('Synthetic recovery read failed')
+  const planIds = Array.from({ length: 9 }, (_, index) => 'plan-' + index)
+  const latest = () => f.runtime.listLatestOccurrences({ planIds, order: 'plan-revision' })
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.wake()
+    await f.runtime.refresh()
+    await f.wake()
+    expect((await latest()).filter(row => row.claim.state === 'running' && !row.observationPending)).toHaveLength(9)
+
+    await f.runtime.setForeground(false)
+    for (const id of f.runs.keys()) f.runs.set(id, run(id, 'succeeded'))
+    f.provider.get.mockRejectedValueOnce(failure)
+    await expect(f.runtime.setForeground(true)).rejects.toBe(failure)
+    expect(f.runtime.observationRecovery.needed()).toBe(true)
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    const firstBatch = await latest()
+    expect(firstBatch.filter(row => row.claim.state === 'succeeded' && !row.observationPending)).toHaveLength(8)
+    expect(firstBatch.filter(row => row.claim.state === 'running')).toMatchObject([{ observationPending: true }])
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([0])
+
+    await f.wake()
+    expect((await latest()).filter(row => row.claim.state === 'succeeded' && !row.observationPending)).toHaveLength(9)
+    expect(f.start).toHaveBeenCalledTimes(9)
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+  } finally { await f.close() }
+})
+
+test('a foreground return invalidates the mounted page before reading the recovery cohort, then publishes the result', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const planIds = [plan.id, 'plan-b']
+  const latest = () => f.runtime.listLatestOccurrences({ planIds })
+  let returning: Promise<void> | undefined
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [first, second] = await latest()
+    await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
+    const pages: Awaited<ReturnType<typeof latest>>[] = []
+    const pendingReview = jest.fn()
+    const unsubscribe = f.runtime.subscribe(async () => { pages.push(await latest()) }, pendingReview)
+    await f.runtime.setForeground(false)
+    expect(pendingReview).not.toHaveBeenCalled()
+    f.runs.set(second.claim.runId, run(second.claim.runId, 'failed'))
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    returning = f.runtime.setForeground(true)
+    const duplicate = f.runtime.setForeground(true)
+    await entered.promise
+    await flush()
+    expect(pendingReview).toHaveBeenCalledTimes(1)
+    expect(pages).toEqual([])
+    const [settled, pending] = await latest()
+    expect(settled.claim.state).toBe('succeeded')
+    expect(settled.observationPending).toBeUndefined()
+    expect(pending).toMatchObject({ claim: { state: 'running' }, observationPending: true })
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    release.resolve()
+    await Promise.all([returning, duplicate])
+    await flush()
+    const [, recovered] = await latest()
+    expect(recovered.claim.state).toBe('failed')
+    expect(recovered.observationPending).toBeUndefined()
+    expect(pages.at(-1)).toEqual([settled, recovered])
+    unsubscribe()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(pendingReview).toHaveBeenCalledTimes(1)
+    expect(f.start).toHaveBeenCalledTimes(2)
+  } finally {
+    release.resolve()
+    try { await returning } finally { await f.close() }
+  }
+})
+
+test.each([
+  { command: 'create', committed: true },
+  { command: 'create', committed: false },
+  { command: 'save', committed: true },
+  { command: 'enable', committed: true },
+  { command: 'enable', committed: false },
+])('a $command receipt error schedules only the durable plan (committed: $committed)', async ({ command, committed }) => {
+  const f = fixture(), failure = new Error('Plan transaction unconfirmed')
+  try {
+    const options = { now: f.time.now }
+    if (command !== 'create') await f.runtime.plans.save({ ...plan, enabled: false }, undefined, options)
+    await f.runtime.start(true)
+    expect(f.timers).toHaveLength(0)
+    const transaction = f.database.transaction
+    f.database.transaction = async work => {
+      f.database.transaction = transaction
+      await transaction(async executor => {
+        const result = await work(executor)
+        if (!committed) throw failure
+        return result
+      })
+      throw failure
+    }
+    const { enabled: _enabled, ...input } = plan
+    const change = command === 'create' ? f.runtime.create(input)
+      : command === 'save' ? f.runtime.plans.save(plan, 1, options) : f.runtime.setEnabled(plan.id, 1, true)
+    await expect(change).rejects.toBe(failure)
+    await flush()
+    const stored = await f.runtime.plans.get(plan.id)
+    if (command === 'create') {
+      const changed = jest.fn(), unsubscribe = f.runtime.subscribe(changed)
+      const timerCount = f.timers.length
+      expect(await f.runtime.findCreated(input)).toEqual(stored)
+      await flush()
+      expect(changed).not.toHaveBeenCalled()
+      expect(f.timers).toHaveLength(timerCount)
+      expect(await f.runtime.plans.get(plan.id)).toEqual(stored)
+      unsubscribe()
+    }
+    if (command === 'create' && !committed) expect(stored).toBeNull()
+    else expect(stored).toMatchObject({ enabled: committed, nextDueAt: firstDueAt })
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual(committed ? [60_000] : [])
+    expect(f.start).not.toHaveBeenCalled()
+    if (committed) {
+      await f.wake()
+      expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+      expect(f.start).toHaveBeenCalledTimes(1)
+    }
+    expect(f.onError).not.toHaveBeenCalled()
   } finally { await f.close() }
 })
 
@@ -387,6 +857,128 @@ test('the reset participant clears the same plan/claim database while suspended 
     expect(f.runs.get(claim.runId)?.status).toBe('running')
     expect(f.start).toHaveBeenCalledTimes(1)
   } finally { await f.close() }
+})
+
+test('the foreground root can reload after an import failure when the task page retries a saved plan', async () => {
+  const f = fixture(), failure = new Error('Synthetic schedule module unavailable')
+  const load = jest.fn(() => ({ agentTaskScheduling: f.runtime })).mockImplementationOnce(() => { throw failure })
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const report = jest.mocked(reportAgentTaskScheduleFailure).mockClear()
+  const previousState = AppState.currentState
+  try {
+    AppState.currentState = 'active'
+    jest.doMock('./agentTaskScheduling', load)
+    // Bootstrap binds data commands before the hydrated root can offer a retry.
+    const { initializePortableDataApplication } = await import('./portableDataApplication')
+    initializePortableDataApplication()
+    expect(load).not.toHaveBeenCalled()
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    await flush()
+    expect(report.mock.calls).toEqual([[failure]])
+    // The route loads the same module independently of the hydrated root.
+    const { agentTaskScheduling: page } = await import('./agentTaskScheduling')
+    const { enabled: _enabled, ...input } = plan
+    await page.create(input)
+    expect(await page.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    expect(f.timers).toHaveLength(0)
+    expect(f.subscribe).not.toHaveBeenCalled()
+    expect(page.observationRecovery.needed()).toBe(true)
+    await Promise.all([page.observationRecovery.retry(), page.observationRecovery.retry()])
+    expect(page.observationRecovery.needed()).toBe(false)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(f.timers).toHaveLength(1)
+    expect(f.start).not.toHaveBeenCalled()
+    await f.wake()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    await root.unmount()
+  } finally {
+    jest.dontMock('./agentTaskScheduling')
+    AppState.currentState = previousState
+    events.mockRestore()
+    await f.close()
+  }
+})
+
+test('only an explicit retry through the foreground root recovers a failed startup and dispatches once', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const report = jest.mocked(reportAgentTaskScheduleFailure).mockClear()
+  const previousState = AppState.currentState
+  const first = new Error('Synthetic startup failure'), second = new Error('Still unavailable')
+  try {
+    AppState.currentState = 'active'
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.provider.get.mockRejectedValueOnce(first)
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    expect(await f.runtime.listLatestOccurrences({ planIds: [plan.id] })).toEqual([])
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(report.mock.calls).toEqual([[first]])
+
+    f.provider.get.mockRejectedValueOnce(second)
+    await recovery.retry()
+    await flush()
+    expect(report.mock.calls).toEqual([[first], [second]])
+    expect(recovery.needed()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+    await Promise.all([recovery.retry(), recovery.retry()])
+    expect(recovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    expect(f.onError).not.toHaveBeenCalled()
+    await root.unmount()
+  } finally {
+    AppState.currentState = previousState
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
+test('manual startup recovery cannot bypass background, reset or root teardown', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const start = jest.spyOn(f.runtime, 'start')
+  try {
+    f.provider.get.mockRejectedValueOnce(new Error('Synthetic startup failure'))
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    change('background')
+    await recovery.retry()
+    expect(recovery.needed()).toBe(true)
+    expect(start).toHaveBeenCalledTimes(1)
+    f.provider.get.mockRejectedValueOnce(new Error('Synthetic return failure'))
+    change('active')
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    await expect(f.runtime.withSuspended(async () => {
+      await recovery.retry()
+      throw new Error('Synthetic partial clear')
+    })).rejects.toThrow('Synthetic partial clear')
+    await recovery.retry()
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    await root.unmount()
+    await recovery.retry()
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(f.provider.get).toHaveBeenCalledTimes(2)
+    expect(f.listeners.size).toBe(0)
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
 })
 
 test('a real foreground return during clear retries failed startup only after release and runs the next plan once', async () => {
@@ -465,6 +1057,104 @@ test('the mounted root retries a failed post-clear restart on foreground return 
     runtime.restore()
     await f.close()
   }
+})
+
+test.each(['usage', 'providers'] as const)('a failed %s reset preflight leaves an enabled deadline armed exactly once', async source => {
+  const f = fixture(), failure = source === 'usage' ? new PortableUsagePreservationError() : new Error('Unreadable provider inventory')
+  const clear = jest.fn(async () => {}), reportFailure = jest.fn()
+  const reset = createPortableDataResetRuntime({ runGuarded: f.runtime.withSuspended,
+    async prepare() { throw failure }, participants: [{ id: 'plans', clear }], reportFailure })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    const result = reset.clearAllData()
+    if (source === 'usage') await expect(result).rejects.toBe(failure)
+    else await expect(result).rejects.toThrow('Application data could not be cleared completely.')
+    expect(reportFailure).toHaveBeenCalledWith(failure)
+    expect(clear).not.toHaveBeenCalled()
+    expect(f.runtime.hasFailedReset()).toBe(false)
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
+    await f.wake()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'running' }])
+  } finally { await f.close() }
+})
+
+test('a partial clear marks readable run results stale until a successful reset, even after manual refresh', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery, failure = new Error('Synthetic partial clear')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.refresh()
+    const [row] = await f.rows()
+    expect(row.state).toBe('running')
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(recovery.needed()) })
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    await f.emit(run(row.runId, 'succeeded'), 'run.succeeded')
+    const [last] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(last.claim).toMatchObject({ runId: row.runId, state: 'running' })
+    expect(last.observationPending).toBeUndefined()
+    expect(changes).toEqual([true])
+    await recovery.retry()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(recovery.needed()).toBe(true)
+    expect(await f.rows()).toEqual([row])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.timers.every(timer => timer.cancelled)).toBe(true)
+
+    await f.runtime.withSuspended(() => f.runtime.clearData())
+    await flush()
+    expect(changes.at(-1)).toBe(false)
+    expect(await f.rows()).toEqual([])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('a failed initialization drain publishes stale status after releasing reads without running reset work', async () => {
+  const f = fixture(), failure = new Error('Synthetic scheduling initialization failure')
+  const clear = jest.fn(async () => {})
+  try {
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      await f.runtime.list({ conversationId: plan.conversationId })
+      changes.push(f.runtime.observationRecovery.needed())
+    })
+    f.provider.get.mockRejectedValueOnce(failure)
+    const starting = f.runtime.start(true)
+    const clearing = f.runtime.withSuspended(clear)
+    await Promise.all([expect(starting).rejects.toBe(failure), expect(clearing).rejects.toBe(failure)])
+    await flush()
+    expect(clear).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+    expect(changes).toEqual([true])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('a failed reset preflight cannot lift an earlier partial-clear fence', async () => {
+  const f = fixture(), failure = new PortableUsagePreservationError()
+  const reset = createPortableDataResetRuntime({ runGuarded: f.runtime.withSuspended,
+    prepare: jest.fn<Promise<void>, []>().mockResolvedValueOnce(undefined).mockRejectedValue(failure),
+    participants: [{ id: 'records', async clear() { throw failure } }], reportFailure: jest.fn() })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    // A participant raising the same error must never be mistaken for a preflight failure.
+    await expect(reset.clearAllData()).rejects.toThrow('Application data could not be cleared completely.')
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    await expect(reset.clearAllData()).rejects.toBe(failure)
+    f.time.now = firstDueAt
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers.every(timer => timer.cancelled)).toBe(true)
+  } finally { await f.close() }
 })
 
 test.each([
@@ -601,11 +1291,32 @@ test('stable creation and latest-result inspection share the same single driver 
     expect(first.claim.state).toBe('accepted')
     const repeat = await f.runtime.create(input)
     expect(repeat.nextDueAt).toBeNull()
+    expect(await f.runtime.findCreated(input)).toEqual(repeat)
     await flush()
     expect(f.start).toHaveBeenCalledTimes(1)
     await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
     const [latest] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
     expect(latest.claim).toMatchObject({ runId: first.claim.runId, state: 'succeeded' })
+  } finally { await f.close() }
+})
+
+test('one visible batch only marks the matching open run as stopping while claims await reconciliation', async () => {
+  const f = fixture(), planIds = ['pending', 'settled', 'missing'], { signal } = new AbortController()
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.setForeground(false)
+    const [pending, settled, missing] = await f.runtime.listLatestOccurrences({ planIds })
+    f.runs.set(pending.claim.runId, { ...run(pending.claim.runId, 'running'), cancellationRequestedAt: 0 })
+    f.runs.set(settled.claim.runId, { ...run(settled.claim.runId, 'cancelled'), cancellationRequestedAt: 0 })
+    f.runs.delete(missing.claim.runId)
+    f.listRunControlStates.mockClear()
+    expect(await f.runtime.listLatestOccurrences({ planIds, signal })).toEqual([
+      { ...pending, cancellationPending: true }, settled, missing,
+    ])
+    expect(f.listRunControlStates.mock.calls).toEqual([[[pending.claim.runId, settled.claim.runId, missing.claim.runId], signal]])
+    expect(f.start).toHaveBeenCalledTimes(3)
   } finally { await f.close() }
 })
 
@@ -630,28 +1341,31 @@ test('a read that initializes schedule storage is physically drained before rese
   } finally { release.resolve(); await f.close() }
 })
 
-test('the first UI plan list initializes within the reset barrier, without starting scheduling', async () => {
+test.each(['source', 'global'] as const)('the first %s UI plan list initializes within the reset barrier, without starting scheduling', async scope => {
   const f = fixture(), entered = deferred(), release = deferred()
   try {
+    const read = () => scope === 'source' ? f.runtime.list({ conversationId: plan.conversationId }) : f.runtime.listAll({})
     f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
-    const reading = f.runtime.list({ conversationId: plan.conversationId })
+    const reading = read()
     await entered.promise
     let clearing = false
     const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
     await flush()
     expect(clearing).toBe(false)
-    await expect(f.runtime.list({ conversationId: plan.conversationId })).rejects.toThrow('suspended')
+    await expect(read()).rejects.toThrow('suspended')
+    const { enabled: _enabled, ...input } = plan
+    await expect(f.runtime.findCreated(input)).rejects.toThrow('suspended')
     release.resolve()
     const [rows] = await Promise.all([reading, reset])
     expect(rows).toEqual([])
     expect(clearing).toBe(true)
-    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(await read()).toEqual([])
     expect(f.start).not.toHaveBeenCalled(); expect(f.subscribe).not.toHaveBeenCalled()
   } finally { release.resolve(); await f.close() }
 })
 
-test('successful reset publishes after the read barrier releases so an open UI observes cleared plans', async () => {
-  const f = fixture()
+test.each(['successful', 'partial'])('%s reset publishes after the read barrier releases so an open UI observes cleared plans', async outcome => {
+  const f = fixture(), failure = new Error('Another reset participant failed')
   try {
     await f.runtime.plans.save(plan, undefined, { now: f.time.now })
     await flush()
@@ -659,9 +1373,18 @@ test('successful reset publishes after the read barrier releases so an open UI o
     const unsubscribe = f.runtime.subscribe(async () => {
       pages.push((await f.runtime.list({ conversationId: plan.conversationId })).map(row => row.id))
     })
-    const value = await f.runtime.withSuspended(async () => { await f.runtime.clearData(); return 'reset-result' })
-    expect(value).toBe('reset-result')
+    const reset = f.runtime.withSuspended(async () => {
+      await f.runtime.clearData()
+      await expect(f.runtime.withSuspended(async () => {})).rejects.toThrow('suspension_in_progress')
+      await flush()
+      expect(pages).toEqual([])
+      if (outcome === 'partial') throw failure
+      return 'reset-result'
+    })
+    if (outcome === 'partial') await expect(reset).rejects.toBe(failure)
+    else await expect(reset).resolves.toBe('reset-result')
     await flush()
+    expect(f.runtime.hasFailedReset()).toBe(outcome === 'partial')
     expect(pages).toEqual([[]])
     expect(f.onError).not.toHaveBeenCalled(); expect(f.start).not.toHaveBeenCalled()
     unsubscribe()
@@ -698,6 +1421,155 @@ test.each([
   } finally { await f.close() }
 })
 
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['claimed', 'expired-dispatching'] as const).map(stage => ({ repeat, stage }))))(
+  '$repeat root publishes a repaired $stage preparation refusal without replay after foreground return and owner restart', async ({ repeat, stage }) => {
+    const f = fixture(), error = new Error('Synthetic preparation receipt storage failure')
+    const snapshots: Awaited<ReturnType<typeof f.runtime.listLatestOccurrences>>[number][] = []
+    let unsubscribe = () => {}
+    try {
+      await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+      f.time.now = firstDueAt
+      let writeFailed = false
+      f.start.mockImplementationOnce(async (_input, scheduled) => {
+        if (!scheduled) throw new Error('Expected schedule admission')
+        if (stage === 'expired-dispatching') await scheduled.assertCurrent()
+        f.provider.get.mockImplementationOnce(async () => {
+          writeFailed = true
+          if (stage === 'expired-dispatching') {
+            f.time.now = firstDueAt + 100
+            await f.runtime.setForeground(false)
+          }
+          throw error
+        })
+        throw new Error('Synthetic refusal before run creation')
+      })
+      unsubscribe = f.runtime.subscribe(async () => {
+        snapshots.push(...await f.runtime.listLatestOccurrences({ planIds: [plan.id] }))
+      })
+      await f.runtime.start(true)
+      await flush()
+      expect(writeFailed).toBe(true)
+      const [failed] = await f.rows()
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.runs.size).toBe(0)
+      expect(f.runtime.shouldRetryStart()).toBe(false)
+      if (stage === 'expired-dispatching') {
+        expect(f.timers.filter(timer => !timer.cancelled)).toEqual([])
+        await f.runtime.setForeground(true)
+        await flush()
+      }
+      expect(snapshots).toContainEqual(expect.objectContaining({
+        claim: expect.objectContaining({ runId: failed.runId, state: 'failed' }), reason: 'preparation-failed',
+      }))
+
+      unsubscribe()
+      f.runtime.stop()
+      const restarted = f.owner()
+      await restarted.start(true)
+      await restarted.refresh()
+      expect(await restarted.listLatestOccurrences({ planIds: [plan.id] })).toEqual([
+        expect.objectContaining({ claim: expect.objectContaining({ runId: failed.runId, state: 'failed' }), reason: 'preparation-failed' }),
+      ])
+      expect(await f.rows()).toEqual([failed])
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.runs.size).toBe(0)
+      expect(f.onError).not.toHaveBeenCalled()
+      expect((await restarted.plans.get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null
+        : firstDueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+      expect(restarted.getSettledForegroundPhase()).toBe(repeat === 'once' ? 'idle' : 'scheduled')
+    } finally { unsubscribe(); await f.close() }
+  },
+)
+
+test('publishes every advanced cursor while the first newly claimed task is still preparing', async () => {
+  const f = fixture(), preparing = deferred(), release = deferred()
+  const launch = f.start.getMockImplementation()!
+  let starting: Promise<void> | undefined
+  try {
+    const repeats = ['once', 'daily', 'weekly'] as const
+    for (const [index, repeat] of repeats.entries()) {
+      await f.runtime.plans.save({ ...plan, id: 'plan-' + index, repeat }, undefined, { now: f.time.now })
+    }
+    const [shown] = await f.runtime.list({ conversationId: plan.conversationId })
+    expect(shown).toMatchObject({ repeat: 'once', nextDueAt: firstDueAt })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      preparing.resolve()
+      await release.promise
+      return launch(...args)
+    })
+    const pages: (number | null)[][] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      const rows = await f.runtime.list({ conversationId: plan.conversationId })
+      pages.push(rows.map(row => row.nextDueAt))
+    })
+    starting = f.runtime.start(true)
+    await preparing.promise
+    await flush()
+    expect(await f.rows()).toMatchObject(repeats.map(() => ({ state: 'claimed' })))
+    expect(pages).toEqual([[null, firstDueAt + 86_400_000, firstDueAt + 7 * 86_400_000]])
+    expect(f.runtime.getSettledForegroundPhase()).toBeUndefined()
+    await expect(f.runtime.setEnabled(shown.id, shown.revision, false))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    unsubscribe()
+    release.resolve()
+    await starting
+    expect(f.start).toHaveBeenCalledTimes(3)
+    expect(await f.rows()).toMatchObject(repeats.map(() => ({ state: 'accepted' })))
+    expect(f.get).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    try { await starting } finally { await f.close() }
+  }
+})
+
+test.each(['failed', 'accepted'] as const)('publishes the first %s occurrence while the same batch is still preparing the second', async state => {
+  const f = fixture(), preparing = deferred(), release = deferred()
+  const launch = f.start.getMockImplementation()!
+  const planIds = [plan.id, 'plan-b']
+  const latest = () => f.runtime.listLatestOccurrences({ planIds, order: 'plan-revision' })
+  let starting: Promise<void> | undefined
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      if (state === 'failed') throw new Error('Synthetic failure before admission')
+      return launch(...args)
+    }).mockImplementationOnce(async (...args) => {
+      preparing.resolve()
+      await release.promise
+      return launch(...args)
+    })
+    const pages: Awaited<ReturnType<typeof latest>>[] = []
+    const unsubscribe = f.runtime.subscribe(async () => { pages.push(await latest()) })
+    starting = f.runtime.start(true)
+    await preparing.promise
+    await flush()
+    const current = await latest()
+    expect(current).toMatchObject([
+      { claim: { state }, reason: state === 'failed' ? 'preparation-failed' : null },
+      { claim: { state: 'claimed' }, observationPending: true },
+    ])
+    expect(pages).toHaveLength(2)
+    expect(pages[0].map(row => row.claim.state)).toEqual(['claimed', 'claimed'])
+    expect(pages[1]).toEqual(current)
+    expect(f.runtime.getSettledForegroundPhase()).toBeUndefined()
+    release.resolve()
+    await starting
+    await flush()
+    expect(pages.at(-1)?.[1].claim).toMatchObject({ state: 'accepted', runId: current[1].claim.runId })
+    expect(f.start.mock.calls.map(([, binding]) => binding?.runId)).toEqual(current.map(row => row.claim.runId))
+    expect(f.onError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally {
+    release.resolve()
+    try { await starting } finally { await f.close() }
+  }
+})
+
 test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-admission write failure observes the fixed run without a second launch', async repeat => {
   const f = fixture(), error = new Error('Synthetic post-admission claim write failure')
   const launch = f.start.getMockImplementation()!
@@ -718,9 +1590,7 @@ test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-ad
     await f.runtime.setForeground(true)
     expect((await f.rows())[0].state).toBe('dispatching')
 
-    // The hydrated Root can explicitly re-arm a failed initial start on the
-    // next foreground return. Lease expiry still fences durable observation.
-    f.time.now += 101
+    // Explicit re-arm must observe the fixed run without a lease-length wait.
     await f.runtime.start(true)
     expect((await f.rows())[0]).toMatchObject({ runId: pending.runId, state: 'running' })
     expect(f.start).toHaveBeenCalledTimes(1)
@@ -729,6 +1599,31 @@ test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-ad
     expect((await f.rows())[0]).toMatchObject({ runId: pending.runId, state: 'succeeded' })
     await f.runtime.refresh()
     expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})
+
+test('re-arming after a failed acknowledgement immediately runs only the unstarted tail of the batch', async () => {
+  const f = fixture(), failure = new Error('Synthetic acknowledgement write failure')
+  const launch = f.start.getMockImplementation()!
+  try {
+    for (const id of ['plan-a', 'plan-b']) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      const accepted = await launch(...args)
+      f.provider.get.mockRejectedValueOnce(failure)
+      return accepted
+    })
+    await expect(f.runtime.start(true)).rejects.toBe(failure)
+    const [uncertain, tail] = await f.rows()
+    expect(uncertain.state).toBe('dispatching')
+    expect(tail.state).toBe('claimed')
+    expect([...f.runs.keys()]).toEqual([uncertain.runId])
+
+    await f.runtime.start(true)
+    expect(await f.rows()).toEqual([{ ...uncertain, state: 'running' }, { ...tail, state: 'accepted' }])
+    await f.runtime.refresh()
+    expect((await f.rows()).map(row => row.state)).toEqual(['running', 'running'])
+    expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual([uncertain.runId, tail.runId])
   } finally { await f.close() }
 })
 
@@ -742,11 +1637,73 @@ test('feedback observer failure cannot fail durable admission or create a retry 
     await expect(f.runtime.start(true)).resolves.toBeUndefined()
     await flush()
     expect((await f.rows())[0].state).toBe('accepted')
-    expect(f.onError).toHaveBeenCalledTimes(1)
-    expect(f.onError).toHaveBeenCalledWith(error)
+    // One failure for the new claim, another for the completed tick.
+    expect(f.onError.mock.calls).toEqual([[error], [error]])
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()
   } finally { await f.close() }
+})
+
+function pressureFixture() {
+  const resources = createExecutionResources()
+  const host = createAssistantExecutionHost({ resources, pause: async () => undefined, port: {
+    isAvailable: () => true,
+    getState: async () => ({ available: true, reason: 'ready', androidApiLevel: 37, elapsedRealtimeMs: 1000,
+      leaseTtlMs: 15000, renewIntervalMs: 5000, foregroundServiceRunning: false, wakeLockHeld: false,
+      runningCriticalCallbacksReliable: false, leases: [], controls: [], lastControlSequence: 0,
+      pressure: { sequence: 1, level: 'critical', source: 'low_memory', androidTrimLevel: 0,
+        cacheTrimOnly: false, observedAtElapsedMs: 500 } }),
+    acquire: jest.fn(), renew: jest.fn(), release: jest.fn(),
+    subscribeControl: () => () => {}, subscribeMemoryPressure: () => () => {},
+  } })
+  const f = fixture(() => host.prepareUserResume())
+  f.start.mockImplementation(async () => {
+    resources.assertAdmission()
+    return run('manual-retry', 'running')
+  })
+  return { ...f, host, resources }
+}
+
+test('an explicit foreground start rechecks pressure without resuming a previously paused run', async () => {
+  const f = pressureFixture(), id = asAssistantRunId('previous')
+  const finish = f.host.executionStarted({ runId: id, rootRunId: id })
+  try {
+    await f.host.persisted({ id, status: 'running', sequence: 1, waiting: false, pendingSteeringCount: 0 })
+    f.host.start()
+    await flush()
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    await f.host.persisted({ id, status: 'paused', sequence: 2, waiting: true, pendingSteeringCount: 0 })
+    finish()
+    await expect(f.runtime.startTask({ conversationId: plan.conversationId, agentId: plan.agentId,
+      text: plan.text, background: true })).resolves.toMatchObject({ id: 'manual-retry' })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(() => f.host.assertAdmission('manual-retry')).not.toThrow()
+    expect(() => f.host.assertAdmission(id)).toThrow('memory_pressure')
+  } finally { finish(); f.host.stop(); await f.close() }
+})
+
+test('hidden, reset-rejected and automatic starts cannot clear memory pressure', async () => {
+  const f = pressureFixture()
+  const input = { conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text }
+  try {
+    f.host.start()
+    await flush()
+    f.host.setVisible(false)
+    await expect(f.runtime.startTask(input)).rejects.toThrow('visible Activity')
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    f.host.setVisible(true)
+    await f.runtime.withSuspended(async () => {
+      await expect(f.runtime.startTask(input)).rejects.toThrow('agent_task_schedule_mutation_suspended')
+    })
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: 'preparation-failed' }])
+  } finally { f.host.stop(); await f.close() }
 })
 
 test('manual start forwards the complete public input and admission receipt without starting the scheduler', async () => {

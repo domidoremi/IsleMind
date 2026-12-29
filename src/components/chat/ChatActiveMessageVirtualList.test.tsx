@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react-native'
+import { act, render, renderHook } from '@testing-library/react-native'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import en from '@/i18n/resources/en.json'
@@ -8,9 +8,12 @@ import { ChatActiveMessageVirtualList, type ChatActiveMessageVirtualListProps } 
 import { resolveChatMessageFocus } from './chatMessageFocus'
 import { useChatActiveMessageFeedState } from './chatActiveMessageFeedState'
 import { LONG_MESSAGE_LIST_ANIMATION_THRESHOLD } from './chatWorkspaceConstants'
+import { speakText, stopSpeaking } from '@/services/speech'
+import { useChatMessageSpeech } from './useChatMessageSpeech'
 
 const mockRowRenders = new Map<string, number>()
 
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}), stopSpeaking: jest.fn() }))
 jest.mock('@/modules/conversations', () => ({
   ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
   ...jest.requireActual('@/modules/conversations/application/conversationAnswerVersions'),
@@ -58,6 +61,7 @@ function fixture(): ChatActiveMessageVirtualListProps {
     answerVersionSelections: { 'first-answer': 'selected-answer' },
   }
   const noop = jest.fn()
+  const owner = new AbortController().signal
   return {
     conversation, display: projectConversationDisplay(conversation), provider: undefined, multimodalPolicy: {}, memoryStatus: {},
     modeEmptyTitle: '', modeEmptyDescription: '', viewportHeight: 600,
@@ -65,7 +69,7 @@ function fixture(): ChatActiveMessageVirtualListProps {
     messageListLayout: { readingColumnMaxWidth: 600, horizontalPadding: 12 },
     listRef: { current: null }, dialog: {}, onApplyStarter: noop, refreshSkills: noop,
     deleteMessage: noop, openAgentWorkflowSettings: noop, goProviders: noop, goMemoryReview: noop,
-    getMessageActionSignal: () => new AbortController().signal,
+    getMessageActionSignal: () => owner,
     setComposerPanel: noop, activeActionMessageId: null, setActiveActionMessageId: noop,
     repairAgentEvidenceFromMessage: noop, confirmActionFromMessage: noop,
     feedState: {
@@ -76,7 +80,61 @@ function fixture(): ChatActiveMessageVirtualListProps {
   } as unknown as ChatActiveMessageVirtualListProps
 }
 
-beforeEach(() => mockRowRenders.clear())
+beforeEach(() => {
+  mockRowRenders.clear()
+  jest.clearAllMocks()
+})
+
+it.each([
+  ['delete', 'last-answer'], ['trim', 'last-answer'], ['switch version', 'selected-answer'],
+  ['fold retry', 'running'], ['select messages', 'last-answer'],
+  ['delete preview', 'stopped-answer', 'selected-answer'], ['select preview then switch back', 'first-answer', 'selected-answer'],
+] as const)(
+  'stops only the owning workspace reading when its controls disappear after recycling: %s', async (change, id, rowId: string = id) => {
+    const props = fixture()
+    const owner = props.getMessageActionSignal()
+    let conversation = props.conversation
+    if (change === 'fold retry') {
+      const retry = message(id, { status: 'streaming' })
+      conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, retry, 'last-answer') }
+    }
+    const tree = () => <ChatActiveMessageVirtualList {...props} conversation={conversation} display={projectConversationDisplay(conversation)} />
+    const view = await render(tree())
+    const fail = jest.fn()
+    const reader = await renderHook(() => useChatMessageSpeech(conversation.id, id, props.getMessageActionSignal, undefined, fail, rowId))
+    await act(() => reader.result.current.onSpeak(id))
+    await reader.unmount()
+    try {
+      const other = await render(<ChatActiveMessageVirtualList {...fixture()} feedState={{ ...props.feedState, multiSelectActive: true }} />)
+      await other.unmount()
+      conversation = { ...conversation, messages: [...conversation.messages, message('unrelated')] }
+      await view.rerender(tree())
+      expect(stopSpeaking).not.toHaveBeenCalled()
+      if (change === 'switch version') conversation = selectConversationAnswerVersion(conversation, 'first-answer')
+      else if (change === 'select preview then switch back') {
+        conversation = selectConversationAnswerVersion(conversation, id)
+        await view.rerender(tree())
+        expect(stopSpeaking).not.toHaveBeenCalled()
+        conversation = selectConversationAnswerVersion(conversation, 'selected-answer')
+      } else if (change === 'fold retry') {
+        conversation = { ...conversation, messages: conversation.messages.map(item => item.id === id ? { ...item, status: 'cancelled' as const } : item) }
+      } else if (change === 'select messages') props.feedState = { ...props.feedState, multiSelectActive: true }
+      else {
+        const retained = change === 'trim' ? conversation.messages.slice(0, 4) : conversation.messages.filter(item => item.id !== id)
+        conversation = { ...conversation, ...retainConversationMessages(conversation, retained) }
+      }
+      await view.rerender(tree())
+      await view.rerender(tree())
+      expect(stopSpeaking).toHaveBeenCalledTimes(1)
+      await act(() => jest.mocked(speakText).mock.calls[0][3]?.(new Error('Late playback error')))
+      expect(fail).not.toHaveBeenCalled()
+      expect(owner.aborted).toBe(false)
+    } finally {
+      await act(() => jest.mocked(speakText).mock.calls[0][4]?.())
+      await view.unmount()
+    }
+  },
+)
 
 it('seeds at the displayed tail and keeps that seed when the same conversation grows', async () => {
   const props = fixture()
@@ -157,7 +215,7 @@ it.each([false, true])('uses displayed rows for announcements and motion across 
       messageSelectionController: { selectedMessageIds: new Set(), rewindingMessageIds: new Set(), selectedMessageSignature: '',
         multiSelectActive: false, editUserMessage: noop, quoteMessage: noop, startMessageMultiSelect: noop, toggleSelectedMessage: noop,
         clearMessageSelection: noop, copyConversationLink: noop, copySelectedMessages: noop,
-        deleteSelectedMessages: noop, exportSelectedMessages: noop, selectedMessages: [],
+        deleteSelectedMessages: noop, exportSelectedMessages: noop, exportPending: false, selectedMessages: [],
       } as Parameters<typeof useChatActiveMessageFeedState>[0]['messageSelectionController'],
     })
     return <ChatActiveMessageVirtualList {...props} conversation={conversation} display={display} feedState={feedState} />

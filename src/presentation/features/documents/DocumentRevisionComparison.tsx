@@ -6,11 +6,22 @@ import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { DocumentContextToggle } from './DocumentEditorTools'
+import { documentDateLabel } from './documentDatePresentation'
 import type { DocumentSourceTab } from './documentEditorViewState'
 import { describeRevisionChange, documentRevisionChanges } from './documentRevisionChanges'
 
 type Versions = { before: string; proposed: string }
-type Comparison = Versions & { source?: DocumentSourceTab; titles?: Versions }
+type Comparison = Versions & { titles?: Versions } & (
+  | { source?: DocumentSourceTab }
+  | { source: 'saved'; savedAt: number }
+)
+
+const versionLabels = {
+  origin: ['documents.originTitle', 'documents.body'],
+  review: ['documents.review.title', 'documents.body'],
+  saved: ['common.saved', 'documents.unsaved'],
+  proposed: ['documents.revision.before', 'documents.revision.proposed'],
+} as const
 
 // Only the highlighted excerpt uses markers. The selectable originals stay exact.
 const whitespace: Record<string, string> = { ' ': '·', '\t': '⇥', '\r': '␍', '\n': '↵' }
@@ -28,15 +39,17 @@ export function DocumentRevisionComparison(props: Comparison) {
   if (props.before === props.proposed && !props.titles) {
     return props.source ? null : <Text>{t('chat.workspaceReviewUnitCount', { count: 0 })}</Text>
   }
+  const [beforeLabel, afterLabel] = versionLabels[props.source ?? 'proposed']
   return <>
-    <DocumentContextToggle testID="document-compare" label={t('skills.personalTemplates.compare.name')}
+    <DocumentContextToggle testID="document-compare" label={t(beforeLabel) + ' → ' + t(afterLabel)}
       open={open} onPress={() => setSnapshot(current => current ? undefined : props)} />
     {open ? <ChangeReader {...snapshot} /> : null}
   </>
 }
 
-function ChangeReader({ before, proposed, source, titles }: Comparison) {
-  const { t } = useTranslation()
+function ChangeReader(props: Comparison) {
+  const { before, proposed, source, titles } = props
+  const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const changes = useMemo(() => {
     const body = documentRevisionChanges(before, proposed)
@@ -47,9 +60,10 @@ function ChangeReader({ before, proposed, source, titles }: Comparison) {
   const index = Math.min(page, changes.length - 1)
   const change = useMemo(() => describeRevisionChange(changes[index]), [changes, index])
   const title = titles && index === 0
-  const previousLabel = source === 'origin' ? t('documents.originTitle') : source === 'review'
-    ? t('documents.review.title') + (title ? ' · ' + t('documents.documentTitle') : '') : t('documents.revision.before')
-  const nextLabel = source ? t(title ? 'documents.documentTitle' : 'documents.body') : t('documents.revision.proposed')
+  const [beforeLabel, afterLabel] = versionLabels[source ?? 'proposed']
+  const field = t(title ? 'documents.documentTitle' : 'documents.body')
+  const previousLabel = t(beforeLabel) + ((source === 'review' && title) || source === 'saved' ? ' · ' + field : '')
+  const nextLabel = source === 'saved' ? t(afterLabel) + ' · ' + field : source ? field : t(afterLabel)
   function move(event: GestureResponderEvent, next: number) {
     // The pressed control becomes disabled at an edge. Keep keyboard focus in the pager.
     if (next === 0 || next === changes.length - 1) reveal.focusAfterKeyboardReveal(event, String(next))
@@ -57,6 +71,9 @@ function ChangeReader({ before, proposed, source, titles }: Comparison) {
   }
   return <View testID="document-changes" style={{ minWidth: 0, gap: 12, padding: 12,
     backgroundColor: colors.ui.semantic.surface.muted, borderRadius: colors.ui.radius.panel }}>
+    {source === 'saved' ? <Text style={{ color: colors.textSecondary }}>
+      {t('documents.updated', { time: documentDateLabel(props.savedAt, i18n.language) })}
+    </Text> : null}
     {changes.length > 1 ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
       <IsleButton compact label={t('routing.previous')} disabled={index === 0} onPress={event => move(event, index - 1)} style={{ minHeight: 44 }} />
       <Text {...(reveal.targetId === String(index) ? { ref: reveal.targetRef, tabIndex: -1 as const } : undefined)}

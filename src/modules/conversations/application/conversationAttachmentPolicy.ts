@@ -1,4 +1,4 @@
-import type { Attachment } from '@/types/chatContracts'
+import type { Attachment, Message } from '@/types/chatContracts'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot } from '../domain/conversationTextAttachments'
 
 export function attachmentHasPayload(
@@ -11,6 +11,21 @@ export function filterSendableAttachments(
   attachments: Attachment[] | undefined,
 ): Attachment[] {
   return (attachments ?? []).filter(attachmentHasPayload)
+}
+
+export class ConversationAttachmentUnavailableError extends Error {
+  constructor() {
+    super('conversation_attachment_unavailable')
+    this.name = 'ConversationAttachmentUnavailableError'
+  }
+}
+
+/** Only the last submitted question supplies files; saved documents use their captured text. */
+export function assertReplyAttachmentsAvailable(messages: readonly Message[]): void {
+  const question = messages.findLast(item => item.role === 'user' && item.status !== 'sending' && item.status !== 'streaming')
+  if (question?.attachments?.some(item => !item.textSnapshot && !attachmentHasPayload(item))) {
+    throw new ConversationAttachmentUnavailableError()
+  }
 }
 
 function sanitizeAttachmentForPersistence(attachment: Attachment): Attachment {

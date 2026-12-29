@@ -23,6 +23,7 @@ Chats and settings stay on your device by default. When you use an online model,
 ## Capabilities at a glance
 
 - **Chat and files** – Keep separate conversations, attach documents, save drafts, and pick up where you left off.
+- **Hand off work** – Check structured artifacts against quality gates, then use copyable handoffs or continuation prompts to pick up the task.
 - **Find useful information** – Search imported documents and personal notes, and view the sources behind answers.
 - **Choose your AI** – Connect an AI service, pick a model, and check whether it is available.
 - **Get help with tasks** – Use web search, speech, and device tools. Sensitive actions ask for your approval.
@@ -44,22 +45,19 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.386.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.452.md)
 
 | Identity | Version | Android version code |
 | --- | --- | --- |
 | APK qualification candidate in update metadata | `1.1.2` | `127` |
-| Current source | `1.1.386` | `511` |
+| Current source | `1.1.452` | `577` |
 
 The update metadata records no publication date or assets for this APK candidate. Check the [v1.1.2 release page](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2) for release details; the source version does not identify an available APK.
 
 ### What’s new in the source
 
-- If you cancel leaving in another document, new edits in the editor you return to are saved for recovery again. Returning alone won’t restore a discarded draft.
-- If task scheduling failed to start and you return to the app during a data reset, scheduling retries once the reset succeeds.
-- Android performance checks group cold and warm starts, streaming chat updates and usage screen loads by launch. They recalculate latency and memory samples from raw records and reject mixed or incomplete runs.
-- If chats or documents slated for replacement change after the preview, a full restore now stops and asks you to select the backup again. Older backups without documents still leave local documents untouched.
-- Slow batches can now record the results of tasks that already ran, so recurring tasks can continue without relaunching the same run.
+- When a scheduled task can’t find its source conversation, the schedule explains why the task didn’t start and how to recreate the schedule.
+- If the pre-launch check finds that the conversation’s tools or knowledge sources changed during preparation, the scheduled task won’t start with the old settings.
 
 ## Documentation
 

@@ -28,15 +28,17 @@ export function useAgentReceiptPage<Page>(
       if (!active) return
       if (reading) { again = true; return }
       reading = true
+      // A notification can replace the cursor. Keep the last page visible,
+      // but don't offer older records or retry until the queued read settles.
+      update({ loading: true, failed: false })
       do {
         again = false
         try { update({ page: await read(), failed: false }) }
-        catch { update({ failed: true }) }
+        catch { if (!again) update({ failed: true }) }
       } while (again && active)
       reading = false
       update({ loading: false })
     }
-    update({ loading: true, failed: false })
     const unsubscribe = subscribe(() => { void load() })
     void load()
     return () => { active = false; unsubscribe() }

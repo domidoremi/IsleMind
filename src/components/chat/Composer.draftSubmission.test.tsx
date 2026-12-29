@@ -264,6 +264,82 @@ it('keeps a source excerpt appended before the workspace path selection commits'
   }
 })
 
+it.each(['accepted', 'rejected'] as const)('waits for an external append before sending the reviewed draft: %s', async outcome => {
+  const key = 'append-before-send'
+  const { restart, finishRead, storage } = delayDraftRead(key, 'Original draft', [])
+  const persistence = restart()
+  const onSend = jest.fn((_text: string) => outcome === 'rejected' ? false as const : undefined)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  bindConversationComposerDraftPersistence(persistence)
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    expect(send()).toBeEnabled()
+    await act(async () => {
+      await appendToConversationComposerDraft(key, '> Selected source')
+      expect(input()).toHaveProp('value', 'Original draft')
+      await fireEvent.press(send())
+    })
+    const appended = 'Original draft\n\n> Selected source'
+    expect(onSend).not.toHaveBeenCalled()
+    expect(storage.write.mock.calls.some(([value]) => value.drafts.some(draft => draft.submissionId))).toBe(false)
+    expect(input()).toHaveProp('value', appended)
+    await fireEvent.press(send())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toBe(appended)
+    expect(input()).toHaveProp('value', outcome === 'accepted' ? '' : appended)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    const reopened = await restart().load(key)
+    expect(reopened?.content).toBe(outcome === 'accepted' ? undefined : appended)
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['command', 'copy'] as const)('uses an external append before the %s action commits', async action => {
+  const key = 'append-before-action'
+  const original = action === 'command' ? 'Draft /No' : 'Draft line\n'.repeat(7) + 'Last line'
+  const { restart, finishRead } = delayDraftRead(key, original, [])
+  const persistence = restart()
+  const run = jest.fn()
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  bindConversationComposerDraftPersistence(persistence)
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()}
+      commands={[{ id: 'notes', label: 'Notes', run }]} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const button = action === 'command' ? screen.getByRole('button', { name: 'Notes' }) : await openDraftCopyToolbar(screen)
+    await act(async () => {
+      await appendToConversationComposerDraft(key, '> Selected source')
+      expect(input()).toHaveProp('value', original)
+      await fireEvent.press(button)
+    })
+    const appended = original + '\n\n> Selected source'
+    expect(run).not.toHaveBeenCalled()
+    if (action === 'copy') expect(copy).toHaveBeenCalledWith(appended)
+    expect(input()).toHaveProp('value', appended)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: appended })
+  } finally {
+    await view?.unmount()
+    copy.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it.each(['command', 'reference'] as const)('ignores a stale %s when native input has already changed', async kind => {
   const run = jest.fn()
   const onReferenceSelected = jest.fn()
@@ -459,6 +535,101 @@ it.each(['transcript first', 'excerpt first'] as const)('keeps speech and a sour
   }
 })
 
+it.each(['excerpt', 'speech', 'speech and excerpt'] as const)('keeps an uncommitted %s through successive IME events', async source => {
+  const key = 'ime-during-append'
+  const { restart, finishRead } = delayDraftRead(key, '前n后', [])
+  const persistence = restart()
+  let finishTranscript!: (text: string) => void
+  const transcript = new Promise<string>(resolve => { finishTranscript = resolve })
+  const onSend = jest.fn()
+  mockUseActualVoiceInput = source !== 'excerpt'
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(transcript)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const type = async (text: string, cursor: number, eventCount: number) => {
+      await fireEvent(input(), 'change', { nativeEvent: { text, selection: { start: cursor, end: cursor }, eventCount } })
+      await fireEvent.changeText(input(), text)
+    }
+    if (source !== 'excerpt') {
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+      await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+      await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    }
+    await act(async () => {
+      finishTranscript('Spoken next')
+      await transcript
+      if (source !== 'speech') await appendToConversationComposerDraft(key, '> Selected source')
+      await type('前ni后', 3, 1)
+      await type('前你后', 2, 2)
+      expect(input()).toHaveProp('value', '前n后')
+    })
+    const suffix = (source === 'excerpt' ? '' : '\nSpoken next') + (source === 'speech' ? '' : '\n\n> Selected source')
+    expect(onSend).not.toHaveBeenCalled()
+    expect(input()).toHaveProp('value', '前你后' + suffix)
+    expect(input()).toHaveProp('selection', { start: 2, end: 2 })
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', '前n后' + suffix)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerRedo' }))
+    expect(input()).toHaveProp('value', '前你后' + suffix)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: '前你后' + suffix })
+  } finally {
+    await act(async () => { finishTranscript(''); await transcript })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['same text', 'edit', 'over limit'] as const)('allows review, deletion and sending after replacing a draft with an excerpt: %s', async scenario => {
+  const key = 'edit-before-append-commit'
+  const excerpt = '> Excerpt'
+  const { restart, finishRead } = delayDraftRead(key, excerpt, [])
+  const persistence = restart()
+  const onSend = jest.fn()
+  const typed = scenario === 'over limit' ? 'x'.repeat(CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH - excerpt.length - 1)
+    : scenario === 'edit' ? 'Revised' : ''
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', excerpt)
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    await act(async () => {
+      await fireEvent.changeText(input(), '')
+      await appendToConversationComposerDraft(key, excerpt)
+      if (typed) await fireEvent.changeText(input(), typed)
+      await fireEvent.press(send())
+    })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(input()).toHaveProp('value', typed ? typed + '\n\n' + excerpt : excerpt)
+    if (scenario === 'over limit') expect(send()).toBeDisabled()
+    if (typed) await fireEvent.changeText(input(), typed)
+    await fireEvent.press(send())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toBe(typed || excerpt)
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it.each(['finish', 'cancel', 'existing chat'] as const)('protects voice input during the first send: %s', async outcome => {
   const key = outcome === 'existing chat' ? 'voice-existing' : '__setup__'
   const { restart, finishRead } = delayDraftRead(key, 'Typed first', [])
@@ -522,9 +693,64 @@ it.each(['finish', 'cancel', 'existing chat'] as const)('protects voice input du
   }
 })
 
-it('does not start a recording while the first send is being saved and allows it after rejection', async () => {
-  const key = '__setup__'
-  const { restart, finishRead } = delayDraftRead(key, 'Retry this message', [])
+it.each(['saved document', 'streaming choice'] as const)('keeps a completed transcript when leaving a draft after trying to send with a %s', async mode => {
+  const key = 'voice-before-retained-send'
+  const streaming = mode === 'streaming choice'
+  const documents = streaming ? [] : [{ id: 'saved-document:note', documentId: 'note', name: 'Saved note.txt' }]
+  const { restart, finishRead } = delayDraftRead(key, 'Typed first', documents)
+  const persistence = restart()
+  let finishTranscript!: (text: string) => void
+  const transcript = new Promise<string>(resolve => { finishTranscript = resolve })
+  let accept!: () => void
+  const admission = new Promise<void>(resolve => { accept = resolve })
+  const send = jest.fn(() => admission)
+  mockUseActualVoiceInput = true
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(transcript)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={send} streaming={streaming}
+      onSendWhileStreaming={streaming ? send : undefined} onStop={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const submit = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const sendClick = submit().props.onClick
+    const recordClick = screen.getByRole('button', { name: 'chat.voiceInput' }).props.onClick
+    await act(() => {
+      recordClick({ nativeEvent: {} })
+      sendClick({ nativeEvent: {} })
+    })
+    expect(submit()).toBeDisabled()
+    expect(submit()).toHaveProp('accessibilityHint', 'chat.finishVoiceInputBeforeSend')
+    await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    expect(submit()).toBeDisabled()
+    await fireEvent.press(submit())
+    await act(async () => { finishTranscript('Spoken next'); await transcript })
+    expect(screen.getByText('chat.voiceAddedToDraft')).toBeTruthy()
+    expect(submit()).toBeEnabled()
+    await screen.unmount()
+    view = undefined
+    await act(async () => { accept(); await admission })
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: 'Typed first\nSpoken next', ...(streaming ? {} : { documents }) })
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    await act(finishRead)
+    await act(async () => { finishTranscript(''); accept(); await Promise.all([transcript, admission]) })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['first send', 'saved document', 'streaming choice'] as const)('blocks new recordings during a pending %s and allows them after rejection', async mode => {
+  const key = mode === 'first send' ? '__setup__' : 'record-after-rejection'
+  const streaming = mode === 'streaming choice'
+  const documents = mode === 'saved document' ? [{ id: 'saved-document:note', documentId: 'note', name: 'Saved note.txt' }] : []
+  const { restart, finishRead } = delayDraftRead(key, 'Retry this message', documents)
   const persistence = restart()
   let rejectSend!: () => void
   const pending = new Promise<false>(resolve => { rejectSend = () => resolve(false) })
@@ -533,7 +759,8 @@ it('does not start a recording while the first send is being saved and allows it
   bindConversationComposerDraftPersistence(persistence)
   let view: Awaited<ReturnType<typeof render>> | undefined
   try {
-    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend}
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} streaming={streaming}
+      onSendWhileStreaming={streaming ? onSend : undefined}
       viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
     await act(finishRead)
     const record = () => screen.getByRole('button', { name: 'chat.voiceInput' })
@@ -3561,7 +3788,7 @@ it.each(['staying in the editor', 'reopening the draft'] as const)(
   },
 )
 
-it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in a reopened message edit: %s', async action => {
+it.each(['remove', 'reselect', 'still in memory', 'reading', 'cancelled', 'failed'] as const)('handles the file in a reopened message edit: %s', async action => {
   const file: Attachment = { id: 'file', type: 'pdf', name: 'Notes.pdf', uri: 'file:///notes.pdf', mimeType: 'application/pdf', size: 4, base64: 'JVBERg==' }
   const snapshot: Attachment = { id: 'saved-document:note', type: 'text', name: 'Note', uri: '', mimeType: 'text/plain', size: 4,
     textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'note', revision: 'v1', text: 'Body', title: 'Note', updatedAt: 1 } }
@@ -3582,6 +3809,17 @@ it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in
       safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
     const screen = view = await render(composer())
     const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const checkStop = async () => {
+      await screen.rerender(composer(true))
+      const stop = screen.getByRole('button', { name: 'chat.stopGenerating' })
+      expect(stop).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
+      await fireEvent.press(stop)
+      expect(onStop).toHaveBeenCalledTimes(1)
+      onStop.mockClear()
+      expect(onSend).not.toHaveBeenCalled()
+      await screen.rerender(composer())
+      expect(send()).toBeDisabled()
+    }
     const replacement = { ...file, id: 'picked-again' }
     if (action !== 'still in memory') {
       expect(send()).toBeDisabled()
@@ -3596,22 +3834,43 @@ it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in
         expect(screen.getByRole('button', { name: 'Remove attachment Notes.pdf' })).toBeVisible()
         expect(send()).toBeDisabled()
       } else {
-        await screen.rerender(composer(true))
-        const stop = screen.getByRole('button', { name: 'chat.stopGenerating' })
-        expect(stop).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
-        await fireEvent.press(stop)
-        expect(onStop).toHaveBeenCalledTimes(1)
-        expect(onSend).not.toHaveBeenCalled()
-        await screen.rerender(composer())
-        expect(send()).toBeDisabled()
+        await checkStop()
       }
       await fireEvent.press(screen.getByRole('button', { name: 'Remove attachment Notes.pdf · chat.attachmentUnavailable' }))
+    }
+    if (action === 'reading' || action === 'cancelled' || action === 'failed') {
+      const pending = Promise.withResolvers<Attachment | null>()
+      jest.mocked(pickDocument).mockReturnValueOnce(pending.promise)
+      const choose = screen.getByRole('button', { name: 'chat.attachFile' })
+      const sendClick = send().props.onClick
+      try {
+        await act(() => {
+          choose.props.onClick({ nativeEvent: {} })
+          if (action === 'reading') sendClick({ nativeEvent: {} })
+        })
+        expect(onSend).not.toHaveBeenCalled()
+        expect(send()).toBeDisabled()
+        expect(send()).toHaveProp('accessibilityHint', 'chat.attachmentPickerPending')
+        await fireEvent.press(send())
+        expect(onSend).not.toHaveBeenCalled()
+        if (action === 'reading') await checkStop()
+      } finally {
+        await act(async () => {
+          if (action === 'failed') pending.reject(new Error('Could not read file'))
+          else pending.resolve(action === 'reading' ? replacement : null)
+        })
+      }
+      expect(onSend).not.toHaveBeenCalled()
     }
     expect(screen.queryByText('chat.composerReselectAttachments')).toBeNull()
     expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', message.content)
     expect(send()).toBeEnabled()
     await fireEvent.press(send())
-    expect(onSend).toHaveBeenCalledWith(message.content, action === 'still in memory' ? live : action === 'reselect' ? [snapshot, replacement] : [snapshot])
+    const reselected = action === 'reselect' || action === 'reading'
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith(message.content, action === 'still in memory' ? live : reselected ? [snapshot, replacement] : [snapshot])
+    expect(screen.queryByText(file.name)).toBeNull()
+    expect(send()).toBeDisabled()
   } finally {
     mockTranslateAttachmentNames = false
     await view?.unmount()
@@ -4378,6 +4637,83 @@ it.each([
     }
   },
 )
+
+it.each(['blocked', 'rejected after leaving', 'committed after leaving', 'accepted', 'reset'] as const)(
+  'keeps a later Home draft separate while the first send is %s', async outcome => {
+    const key = '__setup__'
+    const text = 'Read the sign.'
+    const photo: Attachment = { id: 'sign', type: 'image', uri: 'file:///sign.png', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+    const { restart, storage, finishRead } = delayDraftRead(key, text, [])
+    const persistence = restart()
+    const writing = Promise.withResolvers<void>()
+    const write = storage.write.getMockImplementation()!
+    storage.write.mockImplementationOnce(async value => { await writing.promise; await write(value) })
+    const dispatch = Promise.withResolvers<false | void>()
+    const onSend = jest.fn<Promise<false | void>, [string, Attachment[], string?, (() => void)?]>().mockResolvedValue(undefined)
+      .mockReturnValueOnce(dispatch.promise)
+    const workspace = createRef<ReturnType<typeof useChatWorkspaceDraftSession>>()
+    function Home() {
+      const session = useChatWorkspaceDraftSession(null)
+      useImperativeHandle(workspace, () => session)
+      return <ChatWorkspaceDraftContext.Provider value={session}>
+        <Composer draftPersistenceKey={key} onSend={onSend} utilitiesOpen initialDraft={session.quickStartDraft?.content}
+          initialAttachments={session.quickStartDraft?.attachments} initialDraftKey={session.quickStartDraft?.key}
+          restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty} viewportHeight={800} horizontalPadding={12}
+          safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+      </ChatWorkspaceDraftContext.Provider>
+    }
+    bindConversationComposerDraftPersistence(persistence)
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      let screen = view = await render(<Home />)
+      await act(finishRead)
+      const input = () => screen.getByLabelText('chat.inputAccessibility')
+      const send = () => fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+      jest.mocked(pickImage).mockResolvedValueOnce(photo)
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.attachImage' }))
+      await send()
+      expect(onSend).not.toHaveBeenCalled()
+      await fireEvent.changeText(input(), 'Next question')
+      await act(() => writing.resolve())
+      expect(onSend.mock.calls[0]?.slice(0, 3)).toEqual([text, [photo], expect.stringMatching(/^composer-/)])
+      const leaving = outcome.endsWith('after leaving')
+      if (leaving) {
+        await screen.unmount()
+        view = undefined
+        await expect(restart().load(key)).resolves.toMatchObject({ content: 'Next question' })
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        if (outcome === 'committed after leaving') {
+          await act(() => onSend.mock.calls[0][3]?.())
+          expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+        }
+      }
+      if (outcome === 'reset') await act(async () => { await persistence.clear(); notifyConversationComposerDraftReset() })
+      await act(async () => {
+        if (leaving) dispatch.reject(new Error('fixture: failed to send or start reply'))
+        else dispatch.resolve(outcome === 'accepted' ? undefined : false)
+        await dispatch.promise.catch(() => {})
+      })
+      if (leaving) screen = view = await render(<Home />)
+      expect(input()).toHaveProp('value', outcome === 'reset' ? '' : 'Next question')
+      expect(screen.queryByText(photo.name)).toBeNull()
+      const recover = outcome === 'blocked' || outcome === 'rejected after leaving'
+      expect(workspace.current?.drafts).toHaveLength(recover ? 1 : 0)
+      if (recover) {
+        expect(screen.getByTestId('composer-waiting-draft')).toBeVisible()
+        await fireEvent.changeText(input(), '')
+        expect(input()).toHaveProp('value', text)
+        expect(screen.getByText(photo.name)).toBeVisible()
+        expect(workspace.current?.drafts).toHaveLength(0)
+      }
+      expect(onSend).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(() => { writing.resolve(); dispatch.resolve(false) })
+      await act(finishRead)
+      await view?.unmount()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+    }
+  })
 
 it.each(['configuration block', 'send rejection', 'navigation before cancellation'] as const)(
   'preserves the saved Home draft until its send is admitted: %s', async outcome => {

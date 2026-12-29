@@ -2,6 +2,15 @@ import { normalizeDocumentTitleForSearch, type DocumentSummary } from '@/modules
 import type { DocumentLibrarySort } from './useDocumentLibraryViewState'
 import { documentDateLabel } from './documentDatePresentation'
 
+/** Keep the original title in the editor. Only the browser's suggested name is normalized. */
+export function documentMarkdownFilename(title: string): string {
+  const stem = title.trim().normalize('NFC').replace(/(?:\.md)+$/i, '')
+    .replace(/[^\p{L}\p{N}\p{M}_.-]+/gu, '-').replace(/^[.-]+/, '')
+    .slice(0, 80).replace(/[\uD800-\uDBFF]$/, '').replace(/[.-]+$/, '')
+  const reserved = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(stem)
+  return (reserved ? '_' : '') + (stem || 'document') + '.md'
+}
+
 /** Use the full catalog so the label is independent of filtering and row order. */
 export function describeSameTitleDocuments(documents: readonly DocumentSummary[], language: string, numberLabel: (number: number) => string) {
   const byTitle = new Map<string, DocumentSummary[]>()
