@@ -4,6 +4,7 @@ import { agentDefinitionDigest, freezeAgentDefinition, type AgentDefinition } fr
 import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assistant-runtime'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
+import type { AgentTaskBindingFailure } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { SkillDefinition } from '@/types/skillContracts'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -38,7 +39,7 @@ export interface AgentTaskScheduledStartOptions {
    * all preparation and cancellation fences. It grants no execution authority. */
   readonly onAdmissionStarted?: () => void
   /** The launcher or Harness confirmed failure before creating this run. Settle, never replay. */
-  readonly onPreparationRejected?: (reason?: 'agent-unavailable') => void
+  readonly onPreparationRejected?: (reason?: AgentTaskBindingFailure) => void
 }
 
 function rejectAgentBinding(scheduled: AgentTaskScheduledStartOptions | undefined, message: string): never {
@@ -55,9 +56,13 @@ const snapshots = createContextSnapshotAssembler({ clock: systemClock,
   ids: { next: (prefix) => `${prefix}-${Crypto.randomUUID()}` },
   repository: createSqliteContextSnapshotRepository(createExpoSqliteDatabaseProvider()) })
 
-async function executionBinding(conversationId: string, definition: AgentDefinition) {
-  const conversation = await conversationPersistence.loadRecord(conversationId)
-  if (!conversation) throw new Error('Conversation is unavailable')
+async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
+  const conversation = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
+  throwIfAborted(scheduled?.signal)
+  if (!conversation) {
+    scheduled?.onPreparationRejected?.('conversation-unavailable')
+    throw new Error('Conversation is unavailable')
+  }
   const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
   assertAgentModelBinding(provider, freezeAgentDefinition(definition))
@@ -78,8 +83,8 @@ function agentResolver(conversationId: string): AssistantAgentResolver {
   }
 }
 
-async function prepareTask(conversationId: string, definition: AgentDefinition, text: string) {
-  const binding = await executionBinding(conversationId, definition)
+async function prepareTask(conversationId: string, definition: AgentDefinition, text: string, scheduled?: AgentTaskScheduledStartOptions) {
+  const binding = await executionBinding(conversationId, definition, scheduled)
   const { provider, settings } = binding
   const skills = await readApplicationDataRecord<SkillDefinition[]>('SKILLS') ?? []
   const selectedSkills = definition.skillIds.map((id) => {
@@ -145,7 +150,7 @@ export const agentTaskRuntime = {
     if (scheduled?.agentDefinitionDigest !== undefined && agentDefinitionDigest(definition) !== scheduled.agentDefinitionDigest) {
       rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
     }
-    const prepared = await prepareTask(input.conversationId, definition, text)
+    const prepared = await prepareTask(input.conversationId, definition, text, scheduled)
     throwIfAborted(scheduled?.signal)
     const { runtime, request, context } = prepared
     let session = prepared.session

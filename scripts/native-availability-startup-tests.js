@@ -18,7 +18,10 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   const source = fs.readFileSync(file, 'utf8')
   const staged = instrumentQualificationAdmittedStarts(source)
   assert.throws(() => instrumentQualificationAdmittedStarts(staged))
-  assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('scheduled?:', 'other?:')))
+  assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('async start(input:', 'async other(input:')), /start anchor/)
+  assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('}, scheduled?:', '}, other?:')), /start anchor/)
+  const duplicate = source.replace(/^  async start.*$/m, '$&\n$&')
+  assert.throws(() => instrumentQualificationAdmittedStarts(duplicate), /start anchor/)
   const code = new vm.Script(transformTypeScriptModule(staged, file))
   function launch(at = 1000, currentState = 'active') {
     const exports = {}, imports = {

@@ -211,12 +211,12 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
     expect(await f.dueAt()).toBe(1_000)
     expect(await store.claimDue({ now: 1_000, limit: 1 })).toHaveLength(1)
     expect(await f.database.getFirst('SELECT COUNT(*) AS count FROM platform_schema_migrations WHERE scope = ?',
-      ['agent-task-schedules'])).toEqual({ count: 4 })
+      ['agent-task-schedules'])).toEqual({ count: 5 })
   } finally { f.dispose() }
 })
 
 test.each([
-  { scope: 'agent-task-schedules', version: 5, kind: 'claim' },
+  { scope: 'agent-task-schedules', version: 6, kind: 'claim' },
   { scope: 'agent-task-execution-plans', version: 4, kind: 'plan' },
 ])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
   const f = fixture()
@@ -794,7 +794,7 @@ test('only the original preparation can settle its unchanged claim after expiry'
   } finally { f.dispose() }
 })
 
-test.each([undefined, 'agent-unavailable'] as const)('a recovered preparation failure (%s) commits with skipped-date correction or rolls back both', async reason => {
+test.each([undefined, 'agent-unavailable', 'conversation-unavailable'] as const)('a recovered preparation failure (%s) commits with skipped-date correction or rolls back both', async reason => {
   const f = fixture()
   try {
     await f.seed()
@@ -1509,7 +1509,7 @@ test.each([
   } finally { f.dispose() }
 })
 
-test.each([1, 2, 3])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
+test.each([1, 2, 3, 4])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
   const f = fixture()
   try {
     await f.seed('plan', 1_000, 100)
@@ -1531,6 +1531,7 @@ test.each([1, 2, 3])('upgrading version %i preserves claims, leases, revisions a
       { version: 2, name: 'latest-occurrence-per-plan' },
       { version: 3, name: 'latest-occurrence-per-plan-revision' },
       { version: 4, name: 'scheduled-agent-failure-reason' },
+      { version: 5, name: 'scheduled-conversation-failure-reason' },
     ])
     const columns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_plan)')
     expect(columns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
@@ -1541,7 +1542,7 @@ test.each([1, 2, 3])('upgrading version %i preserves claims, leases, revisions a
       ['planId', 0], ['planRevision', 1], ['dueAt', 1], ['id', 1],
     ])
     await observer.listLatestOccurrences({ planIds: ['plan'] })
-    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(4)
+    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(5)
     expect(f.plans.advance).toHaveBeenCalledTimes(1)
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }

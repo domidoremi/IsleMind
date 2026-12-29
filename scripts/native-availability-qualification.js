@@ -117,9 +117,13 @@ function instrumentQualificationStartupActivity(source) {
 // Install in the disposable offline source before bootstrap. A replay can
 // fail in preparation and never create an observable Harness journal entry.
 function instrumentQualificationAdmittedStarts(source) {
-  const runtime = 'export const agentTaskRuntime = {', start = 'scheduled?: AgentTaskScheduledStartOptions) {'
+  const runtime = 'export const agentTaskRuntime = {'
   assert.equal(source.split(runtime).length, 2, 'Qualification Agent runtime anchor changed')
-  assert.equal(source.split(start).length, 2, 'Qualification Agent start anchor changed')
+  // Preparation helpers also receive scheduling options. Count only public start calls.
+  const starts = source.match(/^  async start\(input: [^\r\n]+, scheduled\?: AgentTaskScheduledStartOptions\) \{$/gm)
+  assert.equal(starts?.length, 1, 'Qualification Agent start anchor changed')
+  const [start] = starts
+  assert(source.indexOf(start) > source.indexOf(runtime), 'Expected Agent start inside the runtime')
   assert(!source.includes('stage9AdmittedStarts'), 'Expected an uninstrumented Agent runtime')
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   return source.replace(runtime, ['let stage9AdmittedStarts = 0',

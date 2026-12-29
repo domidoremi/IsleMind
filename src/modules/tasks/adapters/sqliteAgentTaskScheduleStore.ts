@@ -159,6 +159,9 @@ export function createSqliteAgentTaskScheduleStore(
       } }, { scope: CLAIM_SCOPE, version: 4,
       name: 'scheduled-agent-failure-reason', async up() {
         // Older readers reject agent-unavailable. Fence downgrades without rewriting receipts.
+      } }, { scope: CLAIM_SCOPE, version: 5,
+      name: 'scheduled-conversation-failure-reason', async up() {
+        // Older readers reject conversation-unavailable. Existing claims keep their original reason.
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value

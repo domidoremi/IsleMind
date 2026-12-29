@@ -21,8 +21,9 @@ export interface AgentTaskSchedulerClaim {
   readonly state: AgentTaskSchedulerClaimState
 }
 
-export const AGENT_TASK_PREPARATION_FAILURES = ['preparation-failed', 'agent-unavailable'] as const
+export const AGENT_TASK_PREPARATION_FAILURES = ['preparation-failed', 'agent-unavailable', 'conversation-unavailable'] as const
 export type AgentTaskPreparationFailure = typeof AGENT_TASK_PREPARATION_FAILURES[number]
+export type AgentTaskBindingFailure = Exclude<AgentTaskPreparationFailure, 'preparation-failed'>
 
 export interface AgentTaskSchedulerClaimUpdate {
   readonly state: AgentTaskSchedulerClaimState
@@ -147,7 +148,7 @@ export interface AgentTaskSchedulerRunsPort {
     /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'not-started' }
     /** The adapter or Harness confirmed failure before attempting run creation. */
-    | { readonly runId: string; readonly kind: 'preparation-failed'; readonly reason?: 'agent-unavailable' }
+    | { readonly runId: string; readonly kind: 'preparation-failed'; readonly reason?: AgentTaskBindingFailure }
   >
 }
 

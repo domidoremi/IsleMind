@@ -342,7 +342,7 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
-  it.each([undefined, 'agent-unavailable'] as const)('settles a preparation failure (%s) without an accepted run or a retry', async reason => {
+  it.each([undefined, 'agent-unavailable', 'conversation-unavailable'] as const)('settles a preparation failure (%s) without an accepted run or a retry', async reason => {
     const h = harness()
     h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId, reason })
     expect(await h.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 0, conflicts: 0 })

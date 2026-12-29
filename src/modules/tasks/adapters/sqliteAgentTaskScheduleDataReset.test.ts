@@ -115,6 +115,7 @@ test('clears real repository plans and claims while preserving schema, migration
       { scope: 'agent-task-schedules', version: 2 },
       { scope: 'agent-task-schedules', version: 3, name: 'latest-occurrence-per-plan-revision' },
       { scope: 'agent-task-schedules', version: 4, name: 'scheduled-agent-failure-reason' },
+      { scope: 'agent-task-schedules', version: 5, name: 'scheduled-conversation-failure-reason' },
       { scope: 'unrelated-scope', version: 1 },
     ])
     expect(schema).toContainEqual(expect.objectContaining({ type: 'index', name: 'agent_task_schedule_latest_revision' }))

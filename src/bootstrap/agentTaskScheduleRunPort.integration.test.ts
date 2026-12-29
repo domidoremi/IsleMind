@@ -10,6 +10,7 @@ import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTa
   AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
+import { createSqliteConversationRepository } from '@/modules/conversations'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { createExpoAndroidAgentExecutionPort } from '@/platform/native/androidAgentExecution'
@@ -21,6 +22,7 @@ import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 import { executionResources, executionSqliteMaintenance, SqliteMaintenanceAdmissionError } from './executionResources'
 import { createConversationModelOperationSession, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
+import { conversationPersistence } from './conversationPersistence'
 
 let mockRuntime: AssistantRuntime
 let mockPersistence: ReturnType<typeof createSqliteAssistantRunPersistence>
@@ -516,6 +518,34 @@ test.each([
     const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
     expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
   } finally { await f.dispose() }
+}, 10_000)
+
+test.each(['once', 'daily', 'weekly'] as const)('a deleted source conversation settles only the due %s occurrence across restart', async repeat => {
+  const f = await fixture('succeeded', false, repeat)
+  const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
+  const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  try {
+    await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [] })
+    await conversations.remove(plan.conversationId)
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0 })
+    expect(createConversationModelOperationSession).not.toHaveBeenCalled()
+    const [original] = await f.claims()
+    expect(original).toMatchObject({ state: 'failed', reason: 'conversation-unavailable' })
+    await f.reopen()
+    const restarted = await f.coordinator('after-conversation-removal')
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    const [feedback] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+    expect(feedback.reason).toBe('conversation-unavailable')
+    expect(await f.claims()).toEqual([original])
+    expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
+    expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual([])
+    expect(f.stream).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+  } finally { read.mockRestore(); await f.dispose() }
 }, 10_000)
 
 test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {

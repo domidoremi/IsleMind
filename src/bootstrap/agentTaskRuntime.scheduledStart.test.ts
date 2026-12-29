@@ -170,6 +170,30 @@ test.each(['absent', 'read failed'] as const)('only a successful lookup can conf
   expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
+test.each(['absent', 'read failed'] as const)('only a successful lookup can confirm a missing source conversation (%s)', async outcome => {
+  const onPreparationRejected = jest.fn(), scheduled = scheduledOptions({ onPreparationRejected })
+  if (outcome === 'absent') jest.mocked(conversationPersistence.loadRecord).mockResolvedValueOnce(undefined)
+  else jest.mocked(conversationPersistence.loadRecord).mockRejectedValueOnce(new Error('Conversation is unavailable'))
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('Conversation is unavailable')
+  expect(onPreparationRejected.mock.calls).toEqual(outcome === 'absent' ? [['conversation-unavailable']] : [])
+  expect(mockHydrateProviderKey).not.toHaveBeenCalled()
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})
+
+test('an interrupted source lookup cannot confirm a missing conversation', async () => {
+  const controller = new AbortController(), onPreparationRejected = jest.fn()
+  const scheduled = scheduledOptions({ signal: controller.signal, onPreparationRejected })
+  jest.mocked(conversationPersistence.loadRecord).mockImplementationOnce(async () => {
+    controller.abort()
+    return undefined
+  })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(conversationPersistence.loadRecord).toHaveBeenCalledWith(input.conversationId, controller.signal)
+  expect(onPreparationRejected).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})
+
 test('a stale schedule cannot start with different instructions at the same Agent ID and revision', async () => {
   const scheduled = scheduledOptions({ agentDefinitionDigest: sha256Hex(encodeAgentDefinition(definition)) })
   jest.mocked(agentDefinitionManagement.get).mockResolvedValue({ ...definition, instructions: 'Replacement from restore' })

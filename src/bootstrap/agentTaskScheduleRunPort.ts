@@ -1,5 +1,5 @@
 import { asAssistantRunId, throwIfAborted, type Clock } from '@/core'
-import type { AgentTaskExecutionPlansPort, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
+import type { AgentTaskExecutionPlansPort, AgentTaskPreparationFailure, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
   SqliteAgentTaskScheduleStore } from '@/modules/tasks'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 
@@ -57,7 +57,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     dispatchAfterPreparation: true,
     async launch(input, { signal, beginDispatch }) {
       let admissionStarted = false
-      let rejection: 'agent-unavailable' | 'preparation-failed' | undefined
+      let rejection: AgentTaskPreparationFailure | undefined
       const state = beginDispatch ? 'claimed' : 'dispatching'
       try {
         const captured = await readBinding(input, state, signal)
@@ -87,7 +87,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
       } catch (error) {
         // A successful lookup proved the saved binding unusable. Preserve this
         // receipt even if the app backgrounded before the rejection reached us.
-        if (!admissionStarted && rejection === 'agent-unavailable') {
+        if (!admissionStarted && rejection && rejection !== 'preparation-failed') {
           return { runId: input.runId, kind: 'preparation-failed', reason: rejection }
         }
         // Only this invocation's observed boundary can prove preparation was
