@@ -225,6 +225,8 @@ async function verifyDependencyBackports() {
   assert.equal(JSON.parse(fs.readFileSync(path.join(minimatchRoot, 'package.json'), 'utf8')).version, '10.2.6')
   for (const branch of ['commonjs', 'esm']) {
     boundedPatternProbe(pathToFileURL(path.join(minimatchRoot, `dist/${branch}/index.js`)).href)
+    const matcher = await import(pathToFileURL(path.join(minimatchRoot, `dist/${branch}/index.js`)).href)
+    require('./minimatch-literal-compatibility.cjs').verifyMinimatchLiteralCompatibility(branch, matcher)
   }
   const legacyRoot = path.dirname(require.resolve('glob/package.json', {
     paths: [path.dirname(require.resolve('test-exclude'))],

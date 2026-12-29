@@ -1,8 +1,8 @@
 {
   "schema": "islemind.provider-maintenance.v1",
-  "reviewedAt": "2026-12-07",
+  "reviewedAt": "2026-12-29",
   "owner": "project-maintainer",
-  "nextReview": "2026-12-11",
+  "nextReview": "2027-01-05T00:00:00.000Z",
   "toolchain": {
     "node": "24.21.0",
     "bun": "1.4.2"
@@ -20,82 +20,183 @@
     {
       "id": "openai-responses",
       "url": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:44.000Z",
       "scope": "completed/failed/incomplete streaming terminal events",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Responses terminal streaming events; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+      "sha256": "68ed8050ff28771583c90754f5e8f745aa660066f2796b1f6bb7ff20c8996a55",
+      "observations": [
+        "The actual event reference describes response.completed, response.failed, and response.incomplete separately; examples carry the corresponding completed, failed, and incomplete response status.",
+        "The incomplete example includes max_output_tokens. The current reference also documents steered incomplete responses followed by a successor response.created."
+      ],
+      "limitations": [
+        "This narrow check does not verify a complete WebSocket or steering implementation.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "anthropic-streaming",
       "url": "https://platform.claude.com/docs/en/build-with-claude/streaming",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:44.148Z",
       "scope": "message_stop, error and usage lifecycle",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "message_stop, stream errors, and cumulative usage; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://platform.claude.com/docs/en/build-with-claude/streaming",
+      "sha256": "eb68e9cf51a92793db80acc854914030173983abce1c2a9df95dc28e699b35ee",
+      "observations": [
+        "The message-flow body ends with a final message_stop event.",
+        "The body explicitly says usage token counts in message_delta are cumulative.",
+        "The Error events section documents SSE error events, including overloaded_error; SDK readers terminate and raise the error instead of returning that error event directly."
+      ],
+      "limitations": [
+        "The earlier automatic error/usage snippets matched navigation and were not used as evidence; these observations come from the actual body.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "google-streaming",
       "url": "https://ai.google.dev/api/generate-content",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:44.610Z",
       "scope": "finishReason and blocked responses",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Candidate finishReason and blocked-prompt feedback; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://aistudio.google.com/api-reference/generate-content",
+      "sha256": "05084ccd51ba3212bf3212652cfbc727305cfe021860b8ae52dd7bb42c06dafe",
+      "observations": [
+        "Candidate finishReason is empty while generation has not stopped; enumerated stop reasons include STOP, MAX_TOKENS, SAFETY, RECITATION, and blocked-content reasons.",
+        "promptFeedback.blockReason identifies a blocked prompt with no candidates and recommends rephrasing; candidate-level finish_reason and safety_ratings are a separate feedback path."
+      ],
+      "limitations": [
+        "An empty candidate list alone is not sufficient evidence of a successful completion.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "vertex-openai-parameters",
       "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:59:51.852Z",
       "scope": "max_completion_tokens is a max_tokens alias; reasoning_effort and response_format",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "English OpenAI compatibility parameter table; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://docs.cloud.google.com/gemini/platform/models/migrate/openai?hl=en",
+      "sha256": "747d272f9ee36011c4799dfe04c76aefa2fa6caab2118d6ffddb3cd3a081c10c",
+      "observations": [
+        "max_completion_tokens is explicitly an alias for max_tokens.",
+        "reasoning_effort low/medium/high maps to 1024/8192/24576 thinking tokens; reasoning_effort and extra_body.google.thinking_config cannot both be specified.",
+        "response_format maps json_object to application/json, text to text/plain, and supports json_schema with additional_properties; fully recursive schemas are not supported."
+      ],
+      "limitations": [
+        "The original hl=he snapshot was Hebrew. The hl=en URL was fetched and its English body was actually reviewed.",
+        "Only the listed parameter facets were checked; this is not a full provider-request compatibility audit.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "gpt-5-mini",
       "url": "https://developers.openai.com/api/docs/models/gpt-5-mini",
-      "reviewedAt": "2026-12-07",
-      "scope": "standard token rates and Deprecated label; no retirement date inferred",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "reviewedAt": "2026-12-29T18:02:23.299Z",
+      "scope": "Model-specific non-Batch standard token rates and current Shut down label; no shutdown date inferred",
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Shut-down lifecycle and non-Batch text-token pricing; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://developers.openai.com/api/docs/models/gpt-5-mini",
+      "sha256": "c6d6af88a3c7af2fe8c5885d2627d42112b2c51158b72c5e9f3917cdd568187b",
+      "observations": [
+        "The actual model and snapshot badges say Shut down; the Markdown source also says Status: Shut down.",
+        "The visible non-Batch text-token table is USD 0.25 input, 0.025 cached input, and 2.00 output per 1M tokens. In the raw HTML, the Batch API price switch is aria-checked=false and data-state=unchecked.",
+        "Only the existing model lifecycle warning and its verification date were corrected; the model entry, configuration compatibility, limits, capabilities, and historical pricing were retained."
+      ],
+      "limitations": [
+        "No shutdown date was identified, so none was invented.",
+        "A retained configuration is not a claim that the model is available.",
+        "The current aggregate pricing page omits this retired model; the model-specific HTML and Markdown are the pricing evidence.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "gpt-5-nano",
       "url": "https://developers.openai.com/api/docs/models/gpt-5-nano",
-      "reviewedAt": "2026-12-07",
-      "scope": "standard token rates and Deprecated label; no retirement date inferred",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "reviewedAt": "2026-12-29T18:02:24.107Z",
+      "scope": "Model-specific non-Batch standard token rates and current Shut down label; no shutdown date inferred",
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Shut-down lifecycle and non-Batch text-token pricing; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://developers.openai.com/api/docs/models/gpt-5-nano",
+      "sha256": "900aa6b98b4459e6914a16ff79a6b933fc2f59e6f0f462288d64910c4ccdf1c0",
+      "observations": [
+        "The actual model and snapshot badges say Shut down; the Markdown source also says Status: Shut down.",
+        "The visible non-Batch text-token table is USD 0.05 input, 0.005 cached input, and 0.40 output per 1M tokens. In the raw HTML, the Batch API price switch is aria-checked=false and data-state=unchecked.",
+        "Only the existing model lifecycle warning and its verification date were corrected; the model entry, configuration compatibility, limits, capabilities, and historical pricing were retained."
+      ],
+      "limitations": [
+        "No shutdown date was identified, so none was invented.",
+        "A retained configuration is not a claim that the model is available.",
+        "The current aggregate pricing page omits this retired model; the model-specific HTML and Markdown are the pricing evidence.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "registry-advisories",
       "url": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T18:05:56.929Z",
       "scope": "exact locked registry package versions; patches do not erase registry advisories",
-      "previousReviewedAt": "2026-11-09",
-      "revalidationScope": "Full exact-lock public npm bulk query at 2026-12-07T06:41:36.503Z; 5 advisory identities and 6 version matches; glob remains needs-review."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Exact-lock public npm bulk query revalidated on 2026-12-29; 4 advisory identities and 4 version matches remain under time-limited tooling exceptions reviewed through 2027-01-05. This is reviewed-exceptions-remain, not a clean-lock result."
     },
     {
       "id": "fireworks-reasoning",
       "url": "https://docs.fireworks.ai/api-reference/post-chatcompletions.md",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:43.830Z",
       "scope": "reasoning_effort accepted max value and supplier/model-specific validation; no new model support inferred",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Model-specific reasoning_effort max support; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://docs.fireworks.ai/api-reference/post-chatcompletions.md",
+      "sha256": "b3a7f6eda57367fdc4f5b93579c19db685365ae021e2b6966e8987de1e7c2d90",
+      "observations": [
+        "The schema includes max, but the body explicitly imposes model-specific validation and effort mappings.",
+        "Examples distinguish models that accept max from GPT-OSS Harmony, which supports only low/medium/high, and MiniMax M2, which also limits efforts to low/medium/high."
+      ],
+      "limitations": [
+        "The union schema is not evidence that every Fireworks model supports max; no model catalog was expanded.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "sambanova-structured-output",
       "url": "https://sambanova-systems.mintlify.dev/docs/api-reference/chat-completions/create-chat-based-completion.md",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:44.167Z",
       "scope": "OpenAPI 1.2.0 response_format JSON schema; conflicting stream terminal descriptions require actual wire evidence",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "OpenAPI response_format schema and contradictory stream completion prose; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://sambanova-systems.mintlify.dev/docs/api-reference/chat-completions/create-chat-based-completion.md",
+      "sha256": "b9c2948047a5280013d624c9e0e5506852ab4a78367eb76c69f195696c5534f9",
+      "observations": [
+        "response_format is a discriminated oneOf of ResponseFormatJSONSchema, ResponseFormatJSONObject, and ResponseFormatText; the JSON-schema branch requires type=json_schema and json_schema.",
+        "The HTTP 200 prose says the stream ends in response.completed, but the stream parameter description explicitly says data: [DONE].",
+        "ChatCompletionStreamResponse declares object=chat.completion.chunk and its examples use choices.finish_reason, including length, and optional final usage chunks."
+      ],
+      "limitations": [
+        "The documentation is internally inconsistent about the terminal wire signal. This review does not resolve that contradiction through a live call and does not change implementation based on the prose alone.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     },
     {
       "id": "xai-reasoning",
       "url": "https://docs.x.ai/developers/model-capabilities/text/reasoning",
-      "reviewedAt": "2026-12-07",
+      "reviewedAt": "2026-12-29T17:39:45.028Z",
       "scope": "model-specific effort levels; a generic compatible display label is not supplier request-control evidence",
-      "previousReviewedAt": "2026-10-31",
-      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
+      "previousReviewedAt": "2026-12-07",
+      "revalidationScope": "Model-bounded reasoning_effort behavior; named facet only, no supplier-wide qualification.",
+      "finalUrl": "https://docs.grok.com/developers/model-capabilities/text/reasoning",
+      "sha256": "cafb5ed8d40286788449387c67d065b6cdb462545152214bdeb7f82d34158c0d",
+      "observations": [
+        "The actual reasoning guide lists grok-4.7/4.6/4.5/4.3 support separately: 4.7/4.6 accept low/medium/high/xhigh, 4.5 low/medium/high, and 4.3 none/low/medium.",
+        "Among those current models only grok-4.3 accepts none; the others reject none with HTTP 400. Defaults also differ by model.",
+        "For grok-4.20-multi-agent, the same parameter controls agent count rather than reasoning depth."
+      ],
+      "limitations": [
+        "The current documented model list was not generalized to older Grok IDs or every xAI model; no model catalog was expanded.",
+        "Documentation-only review; no live model request, account-specific availability, or GitHub Actions run was performed."
+      ]
     }
   ],
   "findings": [
@@ -113,7 +214,7 @@
       "id": "F02",
       "status": "needs-review",
       "owner": "dependency-security-maintainer",
-      "change": "Compatible fixes and installed cross-spawn 7.1.1 regressions passed. Four exact-version exceptions retain their original 2026-12-11 expiry. The new glob advisory still matches 13.0.7/7.2.3; no exemption or clean-lock claim.",
+      "change": "Compatible fixes and installed cross-spawn 7.1.1 regressions passed. Four exact-version tooling exceptions were re-reviewed on 2026-12-29 with next review due 2027-01-05; their partial mitigations are not full fixes. The corrected upstream GHSA-c6wh-w8c3-cv3g range is >=14.0.0 <14.0.6 and does not match locked glob 13.0.7/7.2.3. The current scan is reviewed-exceptions-remain, not a clean-lock claim.",
       "tests": [
         "scripts/dependency-security-tests.js",
         "scripts/dependency-advisory-audit.js"
@@ -171,7 +272,7 @@
       "id": "F08",
       "status": "local-fixed",
       "owner": "catalog-usage-maintainer",
-      "change": "Mini/nano show the sourced Deprecated lifecycle without deleting saved configurations or inventing shutdown dates.",
+      "change": "Mini/nano show the current official Shut down lifecycle without deleting saved configurations, claiming availability, repricing historical costs or inventing shutdown dates.",
       "tests": [
         "src/modules/diagnostics/application/usagePricingCatalog.test.ts"
       ]
@@ -188,7 +289,7 @@
       "id": "G2",
       "status": "needs-review",
       "owner": "dependency-security-maintainer",
-      "acceptance": "Security behavior regressions pass, but the current exact-lock public scan is not accepted while glob remains unreviewed. Existing four exceptions and deadlines are unchanged."
+      "acceptance": "Security behavior regressions pass and the exact-lock public scan is accepted only as reviewed-exceptions-remain. Four partial tooling exceptions were re-reviewed on 2026-12-29 and require review by 2027-01-05. Permanent upstream remediation and broader runtime qualification remain incomplete; do not claim a clean lock."
     },
     {
       "id": "G3",
@@ -1732,7 +1833,7 @@
           "3.25.76"
         ],
         "severity": "high",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
         "owner": "dependency-security-maintainer",
         "scope": "mitigated-tooling-static-review",
         "expectedConsumers": [
@@ -1740,26 +1841,35 @@
           "eslint-plugin-react-hooks@7.1.1"
         ],
         "mitigation": "Retained v3 CJS/ESM patch caps invalid issues, rejects oversized constrained arrays early and bounds async array fan-out; tested through root and zod/v3 entrypoints.",
-        "limitations": "Only v3 array validation paths are mitigated; shipped v4 entrypoints and all collection types are outside this patch. Expo CLI 57.0.27 requires ^3.25.76; Zod 4.6.6 is a breaking parent migration. This remains a registry advisory, not a complete vulnerability fix.",
-        "nextAction": "Review a compatible upstream v3 backport or coordinated Expo/eslint parent upgrade, including shipped v4 and other collections.",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "limitations": "Partial mitigation only: shipped v4 entrypoints and non-array collections are not fixed. Expo CLI 57.0.27 consumes ^3.25.76; newer CLI 57.0.35 removes its direct Zod dependency but changes glob to ^14.0.3. That migration exists but is not adopted because ordinary numeric ignore compatibility regresses. This is not a complete vulnerability fix.",
+        "nextAction": "During this short review window, evaluate an upstream v3 backport or coordinated CLI/eslint migration, including shipped v4 and non-array collections. Do not describe the patch as a full fix.",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "patch": {
           "file": "patches/zod@3.25.76.patch",
           "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
         },
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
         "previousReview": {
-          "reviewedAt": "2026-11-09T00:00:00+08:00",
-          "nextReview": "2026-11-14T00:00:00+08:00",
-          "expiresAt": "2026-11-14T00:00:00+08:00",
-          "versions": [
-            "3.25.76"
-          ],
-          "scope": "mitigated-tooling-static-review",
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
           "patch": {
             "file": "patches/zod@3.25.76.patch",
             "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
+          },
+          "previousReview": {
+            "reviewedAt": "2026-11-09T00:00:00+08:00",
+            "nextReview": "2026-11-14T00:00:00+08:00",
+            "expiresAt": "2026-11-14T00:00:00+08:00",
+            "versions": [
+              "3.25.76"
+            ],
+            "scope": "mitigated-tooling-static-review",
+            "patch": {
+              "file": "patches/zod@3.25.76.patch",
+              "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
+            }
           }
         }
       },
@@ -1770,7 +1880,7 @@
           "10.2.6"
         ],
         "severity": "moderate",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
         "owner": "dependency-security-maintainer",
         "scope": "mitigated-tooling-static-review",
         "expectedConsumers": [
@@ -1785,27 +1895,36 @@
           "test-exclude@6.0.0"
         ],
         "mitigation": "Retained upstream preprocessing limits in CJS/ESM; glob public exports now use the official raw modules and the patched external minimatch instead of stale embedded bundles.",
-        "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside >=7.0.0 <11.0.1. Tests cover preprocessing and ordinary matching, not every downstream bundle or APK/Web artifact.",
-        "nextAction": "Review consumer-supported minimatch 11 upgrade and retain preprocessing, matching and glob public-entry regressions before removing this backport.",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside this advisory range. Source review confirmed the existing shared preprocessing budget and second-pass cap in both modules; ordinary consumer and existing bounded regressions pass. No exact build-artifact or exhaustive pattern qualification.",
+        "nextAction": "Evaluate a parent-supported minimatch11/glob migration after numeric Ignore reparsing is fixed; preserve preprocessing budgets, ordinary matching and public/raw entry regressions.",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "patch": {
           "file": "patches/minimatch@10.2.6.patch",
-          "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+          "sha256": "d9289ba69f0883933d1c6e52d846c4b346ae79479e27a55ef8cb0311017bf30f"
         },
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
         "previousReview": {
-          "reviewedAt": "2026-11-09T00:00:00+08:00",
-          "nextReview": "2026-11-14T00:00:00+08:00",
-          "expiresAt": "2026-11-14T00:00:00+08:00",
-          "versions": [
-            "10.2.6"
-          ],
-          "scope": "mitigated-tooling-static-review",
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
           "patch": {
-            "version": "10.2.6",
             "file": "patches/minimatch@10.2.6.patch",
-            "sha256": "30ce4fc8296e8d017f546a9407136d20409eaa80f75ad27ac27a03ca2c28814a"
+            "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+          },
+          "previousReview": {
+            "reviewedAt": "2026-11-09T00:00:00+08:00",
+            "nextReview": "2026-11-14T00:00:00+08:00",
+            "expiresAt": "2026-11-14T00:00:00+08:00",
+            "versions": [
+              "10.2.6"
+            ],
+            "scope": "mitigated-tooling-static-review",
+            "patch": {
+              "version": "10.2.6",
+              "file": "patches/minimatch@10.2.6.patch",
+              "sha256": "30ce4fc8296e8d017f546a9407136d20409eaa80f75ad27ac27a03ca2c28814a"
+            }
           }
         }
       },
@@ -1816,7 +1935,7 @@
           "13.0.7"
         ],
         "severity": "moderate",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
         "owner": "dependency-security-maintainer",
         "scope": "mitigated-tooling-static-review",
         "expectedConsumers": [
@@ -1831,15 +1950,24 @@
           "test-exclude@6.0.0"
         ],
         "mitigation": "Backported the upstream 14.0.6 Ignore braceExpandMax default and option forwarding into CJS/ESM raw modules; public exports use those modules. Tests cover Ignore construction/add and actual sync/async walk budgets.",
-        "limitations": "Compatible source backport does not change the registry-affected version. All locked glob consumers are reviewed tooling paths; no exact emitted-artifact or arbitrary-pattern safety claim.",
-        "nextAction": "Review parent-supported glob 14.0.6+ upgrade; preserve ignore-budget and cancellation/stream-resume regressions.",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "limitations": "Registry-affected 13.0.7 remains. The Ignore brace budget is backported to both public/raw modules; no arbitrary-pattern or emitted-artifact safety claim. Parent-supported glob14/15 plus minimatch11 candidates fail ordinary numeric ignore file discovery.",
+        "nextAction": "Re-evaluate a parent-supported upgrade when numeric-range Ignore reparsing preserves exclusions; retain file discovery, cancellation and stream regressions. Keep the separate absolute-ignore advisory range correction distinct from this mitigation.",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "patch": {
           "file": "patches/glob@13.0.7.patch",
           "sha256": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde"
         },
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "patch": {
+            "file": "patches/glob@13.0.7.patch",
+            "sha256": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde"
+          }
+        }
       },
       {
         "id": "GHSA-c859-jr93-m5j4",
@@ -1848,7 +1976,7 @@
           "10.2.6"
         ],
         "severity": "moderate",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
         "owner": "dependency-security-maintainer",
         "scope": "mitigated-tooling-static-review",
         "expectedConsumers": [
@@ -1862,16 +1990,25 @@
           "glob@7.2.3",
           "test-exclude@6.0.0"
         ],
-        "mitigation": "Backported upstream 11.0.8 escape handling of leading # and ! to CJS/ESM, including Windows no-escape mode. Regression checks escaped literal positive/negative matches and the noext safe failure.",
-        "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
-        "nextAction": "Review consumer-supported minimatch 11.0.8+ upgrade; retain literal escaping and preprocessing compatibility regressions.",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "mitigation": "Completed upstream 784603e0 backport in CJS/ESM index, escape and unescape: leading comment/negation syntax, brace/backslash parity, Windows bracket-escaped braces and round trips. Ordinary 46-case literal compatibility matrix passes at all four public/raw glob/minimatch entries.",
+        "limitations": "Registry still flags 10.2.6. Ordinary literal/brace/legacy Windows compatibility is checked, not every glob expression, bundle, untrusted input or emitted artifact; Windows noext cannot express every negation literal.",
+        "nextAction": "Review a consumer-supported minimatch11 upgrade after glob numeric Ignore reparsing is fixed; retain index/escape/unescape parity, legacy Windows options and existing preprocessing regressions.",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "patch": {
           "file": "patches/minimatch@10.2.6.patch",
-          "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+          "sha256": "d9289ba69f0883933d1c6e52d846c4b346ae79479e27a55ef8cb0311017bf30f"
         },
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "patch": {
+            "file": "patches/minimatch@10.2.6.patch",
+            "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+          }
+        }
       }
     ],
     "advisoryDispositions": [
@@ -1902,10 +2039,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-qr28-fpjm-wq7f",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-gfr2-rv44-r23c",
@@ -1934,10 +2075,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-gfr2-rv44-r23c",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-vfgh-jcmw-g37q",
@@ -1966,10 +2111,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-vfgh-jcmw-g37q",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-pqg4-j6r4-53mv",
@@ -1998,10 +2147,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-pqg4-j6r4-53mv",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-86w9-cpqp-85rv",
@@ -2031,11 +2184,15 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-86w9-cpqp-85rv",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "limitations": "GitHub withdrew this advisory on 2026-12-01. The 2026-12-29 partial review advances node-forge from 1.4.4 to 1.5.0; seven separately reported registry advisories no longer match the installed version. Withdrawal of this identity is not an absence-of-other-vulnerabilities claim, and its original review deadline is not extended.",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "GitHub withdrew this advisory on 2026-12-01. The 2026-12-29 partial review advances node-forge from 1.4.4 to 1.5.0; seven separately reported registry advisories no longer match the installed version. Withdrawal of this identity is not an absence-of-other-vulnerabilities claim. The historical 2026-12-11 deadline is retained in previousReview; this scoped re-review sets nextReview to 2027-01-05 without claiming complete runtime qualification.",
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
-        "withdrawnAt": "2026-12-01T17:52:43Z"
+        "withdrawnAt": "2026-12-01T17:52:43Z",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-vc2v-76pw-4v95",
@@ -2064,10 +2221,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-vc2v-76pw-4v95",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-68fv-2mgg-jv7q",
@@ -2096,10 +2257,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-68fv-2mgg-jv7q",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-qhr7-859c-m2p7",
@@ -2131,10 +2296,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-6j4f-fj2g-mc7p",
@@ -2166,10 +2335,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-q2hr-2g5m-vwhr",
@@ -2201,10 +2374,14 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "No longer matched by this reviewed advisory after a compatible locked-version upgrade; not a claim that the package has no other vulnerabilities or that an existing release artifact was repaired.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-gcqx-w48m-w2h4",
@@ -2234,11 +2411,15 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-gcqx-w48m-w2h4",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "GitHub withdrew this advisory on 2026-11-16. Existing own-property-write patch and behavior regressions remain; withdrawal is not proof that every merge input is safe.",
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
-        "withdrawnAt": "2026-11-16T18:55:38Z"
+        "withdrawnAt": "2026-11-16T18:55:38Z",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-mrhx-c7xc-m3w5",
@@ -2269,15 +2450,19 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "affectedLockedVersions": [
           "3.25.76"
         ],
         "scope": "mitigated-tooling-static-review",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
-        "limitations": "Only v3 array validation paths are mitigated; shipped v4 entrypoints and all collection types are outside this patch. Expo CLI 57.0.27 requires ^3.25.76; Zod 4.6.6 is a breaking parent migration. This remains a registry advisory, not a complete vulnerability fix.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "expiresAt": "2027-01-05T00:00:00.000Z",
+        "limitations": "Partial mitigation only: shipped v4 entrypoints and non-array collections are not fixed. Expo CLI 57.0.27 consumes ^3.25.76; newer CLI 57.0.35 removes its direct Zod dependency but changes glob to ^14.0.3. That migration exists but is not adopted because ordinary numeric ignore compatibility regresses. This is not a complete vulnerability fix.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-3g3m-2fjr-6pw4",
@@ -2316,10 +2501,14 @@
           "scripts/dependency-backport-tests.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "limitations": "Official 13.0.7 is outside the updated cancellation advisory range. The separate glob ignore-pattern advisory remains a scoped backport exception.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-g3hv-75wg-m249",
@@ -2353,18 +2542,23 @@
         "regressionFiles": [
           "scripts/dependency-mitigation-regressions.cjs",
           "scripts/dependency-backport-tests.js",
-          "scripts/dependency-advisory-audit.js"
+          "scripts/dependency-advisory-audit.js",
+          "scripts/minimatch-literal-compatibility.cjs"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "affectedLockedVersions": [
           "10.2.6"
         ],
         "scope": "mitigated-tooling-static-review",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
-        "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside >=7.0.0 <11.0.1. Tests cover preprocessing and ordinary matching, not every downstream bundle or APK/Web artifact.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "expiresAt": "2027-01-05T00:00:00.000Z",
+        "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside this advisory range. Source review confirmed the existing shared preprocessing budget and second-pass cap in both modules; ordinary consumer and existing bounded regressions pass. No exact build-artifact or exhaustive pattern qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-qxr8-q827-836c",
@@ -2401,15 +2595,19 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-qxr8-q827-836c",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "affectedLockedVersions": [
           "13.0.7"
         ],
         "scope": "mitigated-tooling-static-review",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
-        "limitations": "Compatible source backport does not change the registry-affected version. All locked glob consumers are reviewed tooling paths; no exact emitted-artifact or arbitrary-pattern safety claim.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "expiresAt": "2027-01-05T00:00:00.000Z",
+        "limitations": "Registry-affected 13.0.7 remains. The Ignore brace budget is backported to both public/raw modules; no arbitrary-pattern or emitted-artifact safety claim. Parent-supported glob14/15 plus minimatch11 candidates fail ordinary numeric ignore file discovery.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-c859-jr93-m5j4",
@@ -2443,18 +2641,23 @@
         "regressionFiles": [
           "scripts/dependency-mitigation-regressions.cjs",
           "scripts/dependency-backport-tests.js",
-          "scripts/dependency-advisory-audit.js"
+          "scripts/dependency-advisory-audit.js",
+          "scripts/minimatch-literal-compatibility.cjs"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
-        "reviewedAt": "2026-12-04T00:00:00+09:00",
-        "nextReview": "2026-12-11T00:00:00+09:00",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
         "affectedLockedVersions": [
           "10.2.6"
         ],
         "scope": "mitigated-tooling-static-review",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
-        "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
-        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+        "expiresAt": "2027-01-05T00:00:00.000Z",
+        "limitations": "Registry still flags 10.2.6. Ordinary literal/brace/legacy Windows compatibility is checked, not every glob expression, bundle, untrusted input or emitted artifact; Windows noext cannot express every negation literal.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-04T00:00:00+09:00",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
       },
       {
         "id": "GHSA-w3gc-668g-rf8f",
@@ -2486,9 +2689,443 @@
           "scripts/dependency-advisory-audit.js"
         ],
         "advisoryUrl": "https://github.com/advisories/GHSA-w3gc-668g-rf8f",
-        "reviewedAt": "2026-12-07T06:12:33.943Z",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "limitations": "Source override and lock resolve 7.1.1. Tests used integrity-verified official source through a temporary resolver alias; installed project node_modules still has 7.1.0. No app, native or visual acceptance is claimed.",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Source override, lock and installed project node_modules resolve 7.1.1. Existing compatibility regressions ran against the installed package during the 2026-12-29 scoped re-review, without the earlier temporary resolver alias. No app, native or visual acceptance is claimed.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "previousReview": {
+          "reviewedAt": "2026-12-07T06:12:33.943Z",
+          "nextReview": "2026-12-11T00:00:00+09:00"
+        }
+      },
+      {
+        "id": "GHSA-4x64-245j-54h4",
+        "package": "css-what",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "6.2.2"
+        ],
+        "currentVersions": [
+          "8.1.0"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-4x64-245j-54h4",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-2xp8-p559-r942",
+        "package": "css-what",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "6.2.2"
+        ],
+        "currentVersions": [
+          "8.1.0"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-2xp8-p559-r942",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-9j36-46c5-8qff",
+        "package": "css-what",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "6.2.2"
+        ],
+        "currentVersions": [
+          "8.1.0"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-9j36-46c5-8qff",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-42h4-gpjh-8xhf",
+        "package": "domutils",
+        "severity": "high",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-qx47-vpjg-465w",
+        "package": "domutils",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-qx47-vpjg-465w",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-f3vc-4w2g-4762",
+        "package": "domutils",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-f3vc-4w2g-4762",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-5pwf-qwq7-cwxj",
+        "package": "domutils",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-5pwf-qwq7-cwxj",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-pvqx-4ghw-x6gp",
+        "package": "domutils",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-pvqx-4ghw-x6gp",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-67qx-9g9r-35qr",
+        "package": "domutils",
+        "severity": "high",
+        "original": false,
+        "previousVersions": [
+          "3.2.2"
+        ],
+        "currentVersions": [
+          "4.1.2"
+        ],
+        "status": "resolved-by-coordinated-upgrade",
+        "upgradeKind": "coordinated-major-adapter",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "react-native-svg 15.15.4 CSS AST adapter -> css-select 7.0.0 -> css-what 8.1.0 / domutils 4.1.2",
+        "lockedConsumers": [
+          "css-select@7.0.0"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual RN-Web SVG render and selector adapter tested; no browser/device end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/svg-css-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-67qx-9g9r-35qr",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Coordinated major engine upgrade with minimal SVG adapter patch, not an unchanged semver-compatible graph or full native-device qualification.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-wp8c-jm64-5g84",
+        "package": "parse5",
+        "severity": "high",
+        "original": false,
+        "previousVersions": [
+          "7.3.0"
+        ],
+        "currentVersions": [
+          "8.1.1"
+        ],
+        "status": "resolved-by-compatible-upgrade",
+        "upgradeKind": "verified-jsdom-parser-interop",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "jsdom 20.0.3 and @types/jsdom 20.0.1 -> parse5 8.1.1",
+        "lockedConsumers": [
+          "@types/jsdom@20.0.1",
+          "jsdom@20.0.3"
+        ],
+        "reachability": {
+          "native": "Node adapter checks do not certify native-device behavior or exact APK reachability.",
+          "web": "Actual jsdom adapter and CJS/native ESM interop checked; no browser end-to-end certification.",
+          "build": "Reviewed exact-lock consumer graph and registered patch; no pre-existing release artifact was changed."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/html-parser-compatibility.cjs",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-wp8c-jm64-5g84",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "limitations": "Node24 CJS require(ESM), native ESM and actual jsdom adapter verified; historical jsdom range overridden. Older runtimes and existing release artifacts are not qualified.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-c6wh-w8c3-cv3g",
+        "package": "glob",
+        "severity": "moderate",
+        "original": false,
+        "previousVersions": [
+          "13.0.7",
+          "7.2.3"
+        ],
+        "currentVersions": [
+          "13.0.7",
+          "7.2.3"
+        ],
+        "status": "not-affected-upstream-range-correction",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "Exact locked glob 7.2.3 and 13.0.7 are outside the corrected official introduced 14.0.0 range.",
+        "lockedConsumers": [
+          "@expo/cli@57.0.27",
+          "@expo/config-plugins@57.0.9",
+          "@expo/config@57.0.9",
+          "@expo/fingerprint@0.20.13",
+          "@expo/metro-config@57.0.12",
+          "@jest/reporters@29.7.0",
+          "jest-config@29.7.0",
+          "jest-runtime@29.7.0",
+          "test-exclude@6.0.0"
+        ],
+        "reachability": {
+          "native": "Applicability only; no native artifact safety certification.",
+          "web": "Applicability only; no web artifact safety certification.",
+          "build": "The current official range excludes both exact locked versions; independent glob Ignore budget exception remains."
+        },
+        "regressionFiles": [
+          "scripts/provider-maintenance-contracts.test.js",
+          "scripts/dependency-backport-tests.js",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+        "reviewedAt": "2026-12-29T18:11:38.870Z",
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "upstreamAffectedRange": ">=14.0.0 <14.0.6",
+        "upstreamWithdrawn": false,
+        "upstreamModified": "2026-12-21T16:26:59Z",
+        "officialSources": [
+          {
+            "id": "GHSA-c6wh-w8c3-cv3g",
+            "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+            "finalUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:07:40.825Z",
+            "sha256": "d54f0cf2b42c655500fa264565bd2f82a3d67edaf6ab78bd25521d835de1dba9"
+          },
+          {
+            "id": "GHSA-c6wh-w8c3-cv3g-osv",
+            "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+            "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+            "method": "GET",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:08:18.353Z",
+            "sha256": "626cec1808531fd3a349adf394f67a72b4ba9529d109d7c37df50baa3acb16f7"
+          },
+          {
+            "id": "glob-current-npm-advisory-bulk",
+            "url": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+            "finalUrl": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+            "method": "POST",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:08:18.713Z",
+            "sha256": "9a6d4d5429300eefa3591ce05ef90b8d067ff78ff32188f096d5d9196fb00a7b"
+          }
+        ],
+        "limitations": "The advisory is active, not withdrawn. Both currently locked glob versions are below the corrected upstream introduced version 14.0.0, so this advisory no longer applies to them under the current official range. This is not a local code-fix or upgrade claim. Only this advisory applicability was reviewed. No general package safety, emitted-artifact, live provider, or exploit verification is claimed.",
+        "previousReview": {
+          "id": "GHSA-c6wh-w8c3-cv3g",
+          "package": "glob",
+          "versions": [
+            "13.0.7",
+            "7.2.3"
+          ],
+          "severity": "moderate",
+          "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+          "owner": "dependency-security-maintainer",
+          "status": "needs-review",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "findings": "Fresh SDK57 parent-supported resolution changes 30 package entries including glob 14.0.8/minimatch 11.0.10 and xcode 4.0.0. The candidate is not adopted: all four glob public/raw CJS/ESM entrypoints leak numeric files for {0..99} and {0..999} ignores in both sync and async walks, while {0..98} passes. Locked 13.0.7 and legacy 7.2.3 pass the same permanent file regressions. Selected candidate Expo iOS/Metro relative exclusions, literal/root-anchored ignores, cancellation and paused streams pass; these do not qualify the full candidate graph or resolve the current glob advisory.",
+          "nextAction": "Re-evaluate a parent-supported candidate after numeric-range Ignore reparsing is fixed and the permanent file, legacy callback, cancellation and stream regressions pass; separately retain the absolute-ignore advisory review. Keep root versions and existing four exception deadlines unchanged."
+        },
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
       }
     ],
@@ -2754,6 +3391,284 @@
         "decision": "needs-review",
         "providerApiSourcesRevalidated": false,
         "limitations": "Four existing exceptions and the wider maintenance review are overdue. Ten newly matched advisory identities remain unresolved. No major parser or Expo/Jest parent migration is adopted in this partial change."
+      },
+      {
+        "id": "scoped-parser-and-tooling-revalidation-2026-12-29",
+        "reviewedAt": "2026-12-29T18:10:19.316Z",
+        "scope": "Scoped revalidation of nine public-document facets, exact locked consumers and existing tooling backports; coordinated SVG CSS and jsdom parser upgrades. No supplier-wide, live/native-device, release, or all-collection Zod qualification.",
+        "reviewer": "Codex; owner roles do not represent a human approval",
+        "previousExceptions": [
+          {
+            "id": "GHSA-mrhx-c7xc-m3w5",
+            "package": "zod",
+            "versions": [
+              "3.25.76"
+            ],
+            "severity": "high",
+            "reviewedAt": "2026-12-04T00:00:00+09:00",
+            "owner": "dependency-security-maintainer",
+            "scope": "mitigated-tooling-static-review",
+            "expectedConsumers": [
+              "@expo/cli@57.0.27",
+              "eslint-plugin-react-hooks@7.1.1"
+            ],
+            "mitigation": "Retained v3 CJS/ESM patch caps invalid issues, rejects oversized constrained arrays early and bounds async array fan-out; tested through root and zod/v3 entrypoints.",
+            "limitations": "Only v3 array validation paths are mitigated; shipped v4 entrypoints and all collection types are outside this patch. Expo CLI 57.0.27 requires ^3.25.76; Zod 4.6.6 is a breaking parent migration. This remains a registry advisory, not a complete vulnerability fix.",
+            "nextAction": "Review a compatible upstream v3 backport or coordinated Expo/eslint parent upgrade, including shipped v4 and other collections.",
+            "nextReview": "2026-12-11T00:00:00+09:00",
+            "expiresAt": "2026-12-11T00:00:00+09:00",
+            "patch": {
+              "file": "patches/zod@3.25.76.patch",
+              "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
+            },
+            "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+            "previousReview": {
+              "reviewedAt": "2026-11-09T00:00:00+08:00",
+              "nextReview": "2026-11-14T00:00:00+08:00",
+              "expiresAt": "2026-11-14T00:00:00+08:00",
+              "versions": [
+                "3.25.76"
+              ],
+              "scope": "mitigated-tooling-static-review",
+              "patch": {
+                "file": "patches/zod@3.25.76.patch",
+                "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
+              }
+            }
+          },
+          {
+            "id": "GHSA-g3hv-75wg-m249",
+            "package": "minimatch",
+            "versions": [
+              "10.2.6"
+            ],
+            "severity": "moderate",
+            "reviewedAt": "2026-12-04T00:00:00+09:00",
+            "owner": "dependency-security-maintainer",
+            "scope": "mitigated-tooling-static-review",
+            "expectedConsumers": [
+              "@eslint/config-array@0.21.2",
+              "@eslint/eslintrc@3.3.7",
+              "@expo/fingerprint@0.20.13",
+              "@typescript-eslint/typescript-estree@8.70.0",
+              "eslint-plugin-react@7.37.5",
+              "eslint@9.39.5",
+              "glob@13.0.7",
+              "glob@7.2.3",
+              "test-exclude@6.0.0"
+            ],
+            "mitigation": "Retained upstream preprocessing limits in CJS/ESM; glob public exports now use the official raw modules and the patched external minimatch instead of stale embedded bundles.",
+            "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside >=7.0.0 <11.0.1. Tests cover preprocessing and ordinary matching, not every downstream bundle or APK/Web artifact.",
+            "nextAction": "Review consumer-supported minimatch 11 upgrade and retain preprocessing, matching and glob public-entry regressions before removing this backport.",
+            "nextReview": "2026-12-11T00:00:00+09:00",
+            "expiresAt": "2026-12-11T00:00:00+09:00",
+            "patch": {
+              "file": "patches/minimatch@10.2.6.patch",
+              "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+            },
+            "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+            "previousReview": {
+              "reviewedAt": "2026-11-09T00:00:00+08:00",
+              "nextReview": "2026-11-14T00:00:00+08:00",
+              "expiresAt": "2026-11-14T00:00:00+08:00",
+              "versions": [
+                "10.2.6"
+              ],
+              "scope": "mitigated-tooling-static-review",
+              "patch": {
+                "version": "10.2.6",
+                "file": "patches/minimatch@10.2.6.patch",
+                "sha256": "30ce4fc8296e8d017f546a9407136d20409eaa80f75ad27ac27a03ca2c28814a"
+              }
+            }
+          },
+          {
+            "id": "GHSA-qxr8-q827-836c",
+            "package": "glob",
+            "versions": [
+              "13.0.7"
+            ],
+            "severity": "moderate",
+            "reviewedAt": "2026-12-04T00:00:00+09:00",
+            "owner": "dependency-security-maintainer",
+            "scope": "mitigated-tooling-static-review",
+            "expectedConsumers": [
+              "@expo/cli@57.0.27",
+              "@expo/config-plugins@57.0.9",
+              "@expo/config@57.0.9",
+              "@expo/fingerprint@0.20.13",
+              "@expo/metro-config@57.0.12",
+              "@jest/reporters@29.7.0",
+              "jest-config@29.7.0",
+              "jest-runtime@29.7.0",
+              "test-exclude@6.0.0"
+            ],
+            "mitigation": "Backported the upstream 14.0.6 Ignore braceExpandMax default and option forwarding into CJS/ESM raw modules; public exports use those modules. Tests cover Ignore construction/add and actual sync/async walk budgets.",
+            "limitations": "Compatible source backport does not change the registry-affected version. All locked glob consumers are reviewed tooling paths; no exact emitted-artifact or arbitrary-pattern safety claim.",
+            "nextAction": "Review parent-supported glob 14.0.6+ upgrade; preserve ignore-budget and cancellation/stream-resume regressions.",
+            "nextReview": "2026-12-11T00:00:00+09:00",
+            "expiresAt": "2026-12-11T00:00:00+09:00",
+            "patch": {
+              "file": "patches/glob@13.0.7.patch",
+              "sha256": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde"
+            },
+            "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+          },
+          {
+            "id": "GHSA-c859-jr93-m5j4",
+            "package": "minimatch",
+            "versions": [
+              "10.2.6"
+            ],
+            "severity": "moderate",
+            "reviewedAt": "2026-12-04T00:00:00+09:00",
+            "owner": "dependency-security-maintainer",
+            "scope": "mitigated-tooling-static-review",
+            "expectedConsumers": [
+              "@eslint/config-array@0.21.2",
+              "@eslint/eslintrc@3.3.7",
+              "@expo/fingerprint@0.20.13",
+              "@typescript-eslint/typescript-estree@8.70.0",
+              "eslint-plugin-react@7.37.5",
+              "eslint@9.39.5",
+              "glob@13.0.7",
+              "glob@7.2.3",
+              "test-exclude@6.0.0"
+            ],
+            "mitigation": "Backported upstream 11.0.8 escape handling of leading # and ! to CJS/ESM, including Windows no-escape mode. Regression checks escaped literal positive/negative matches and the noext safe failure.",
+            "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
+            "nextAction": "Review consumer-supported minimatch 11.0.8+ upgrade; retain literal escaping and preprocessing compatibility regressions.",
+            "nextReview": "2026-12-11T00:00:00+09:00",
+            "expiresAt": "2026-12-11T00:00:00+09:00",
+            "patch": {
+              "file": "patches/minimatch@10.2.6.patch",
+              "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+            },
+            "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+          }
+        ],
+        "sourceLockReview": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "documentation": "docs/release/provider-maintenance-2026-10-31.md",
+        "resolvedParserAdvisories": [
+          "GHSA-4x64-245j-54h4",
+          "GHSA-2xp8-p559-r942",
+          "GHSA-9j36-46c5-8qff",
+          "GHSA-42h4-gpjh-8xhf",
+          "GHSA-qx47-vpjg-465w",
+          "GHSA-f3vc-4w2g-4762",
+          "GHSA-5pwf-qwq7-cwxj",
+          "GHSA-pvqx-4ghw-x6gp",
+          "GHSA-67qx-9g9r-35qr",
+          "GHSA-wp8c-jm64-5g84"
+        ],
+        "registryMatchedAdvisories": 4,
+        "registryMatchedVersions": 4,
+        "nextReview": "2027-01-05T00:00:00.000Z",
+        "providerApiSourcesRevalidated": [
+          "openai-responses",
+          "anthropic-streaming",
+          "google-streaming",
+          "vertex-openai-parameters",
+          "gpt-5-mini",
+          "gpt-5-nano",
+          "fireworks-reasoning",
+          "sambanova-structured-output",
+          "xai-reasoning"
+        ],
+        "officialFixSources": [
+          "https://github.com/colinhacks/zod/pull/6475",
+          "https://github.com/colinhacks/zod/pull/6652",
+          "https://github.com/colinhacks/zod/commit/a0ebf970f2d752e5f58527cd2942ff48be4f46bd",
+          "https://github.com/isaacs/minimatch/commit/297b6c1a01f2410b3ba1ebed14ba222d0c3c1033",
+          "https://github.com/isaacs/minimatch/commit/77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8",
+          "https://github.com/isaacs/minimatch/commit/fd0b3ab9cbc5bf1aff1c99f1f46e413c2b3340da",
+          "https://github.com/isaacs/minimatch/releases/tag/v11.0.1",
+          "https://github.com/isaacs/node-glob/commit/17cb20749bc65a64ec44d40de2736cc587564866",
+          "https://github.com/isaacs/node-glob/releases/tag/v14.0.6",
+          "https://github.com/isaacs/minimatch/commit/784603e09641970d2ba2caf8c73a95d1015cc67d"
+        ],
+        "limitations": "Four partial/tooling mitigations remain; advisory range correction is not a package upgrade. No Actions, live-provider calls, package publication or native-device qualification.",
+        "advisoryRangeCorrection": {
+          "id": "GHSA-c6wh-w8c3-cv3g",
+          "sources": [
+            {
+              "id": "GHSA-c6wh-w8c3-cv3g",
+              "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+              "finalUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:07:40.825Z",
+              "sha256": "d54f0cf2b42c655500fa264565bd2f82a3d67edaf6ab78bd25521d835de1dba9"
+            },
+            {
+              "id": "GHSA-c6wh-w8c3-cv3g-osv",
+              "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+              "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+              "method": "GET",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.353Z",
+              "sha256": "626cec1808531fd3a349adf394f67a72b4ba9529d109d7c37df50baa3acb16f7"
+            },
+            {
+              "id": "glob-current-npm-advisory-bulk",
+              "url": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+              "finalUrl": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+              "method": "POST",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.713Z",
+              "sha256": "9a6d4d5429300eefa3591ce05ef90b8d067ff78ff32188f096d5d9196fb00a7b"
+            }
+          ],
+          "published": "2026-12-04T21:47:55Z",
+          "modified": "2026-12-21T16:26:59Z",
+          "webpageLastUpdated": "2026-12-21T16:27:01Z",
+          "withdrawnFieldPresent": false,
+          "withdrawn": null,
+          "affected": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "glob"
+              },
+              "ranges": [
+                {
+                  "type": "ECOSYSTEM",
+                  "events": [
+                    {
+                      "introduced": "14.0.0"
+                    },
+                    {
+                      "fixed": "14.0.6"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "npmRequest": {
+            "glob": [
+              "7.2.3",
+              "13.0.7",
+              "14.0.5",
+              "14.0.6"
+            ]
+          },
+          "npmVulnerableRange": ">=14.0.0 <14.0.6",
+          "npmAdvisoryId": 1253767,
+          "currentlyLockedVersions": [
+            "7.2.3",
+            "13.0.7"
+          ],
+          "conclusion": "The advisory is active, not withdrawn. Both currently locked glob versions are below the corrected upstream introduced version 14.0.0, so this advisory no longer applies to them under the current official range. This is not a local code-fix or upgrade claim.",
+          "recommendation": "It may leave unresolvedAdvisories with an explicit current-upstream-range-not-affected disposition and retained historical review. Do not classify it as withdrawn-upstream or resolved-by-compatible-upgrade. Preserve independent candidate compatibility findings and the four existing exceptions.",
+          "limitations": "Only this advisory applicability was reviewed. No general package safety, emitted-artifact, live provider, or exploit verification is claimed."
+        },
+        "consumerVerification": {
+          "svgAdapterStrictTypes": "passed; actual patched root sources",
+          "svgCjsEsm": "10 fixtures passed in each mode",
+          "metroAndroid": "Affected SVG dependency entry only; 773 source-map sources, 3183585 bytes, syntax and actual dependency inclusions passed.",
+          "metroWeb": "Affected SVG dependency entry only; 452 source-map sources, 2702813 bytes, syntax and actual dependency inclusions passed.",
+          "limitation": "Not full application entry, device, browser or Hermes runtime qualification; no APK or deployment."
+        }
       }
     ],
     "withdrawnAdvisories": [
@@ -2762,192 +3677,65 @@
     ],
     "resolvedFollowupAdvisories": [
       "GHSA-3g3m-2fjr-6pw4",
-      "GHSA-w3gc-668g-rf8f"
+      "GHSA-w3gc-668g-rf8f",
+      "GHSA-4x64-245j-54h4",
+      "GHSA-2xp8-p559-r942",
+      "GHSA-9j36-46c5-8qff",
+      "GHSA-42h4-gpjh-8xhf",
+      "GHSA-qx47-vpjg-465w",
+      "GHSA-f3vc-4w2g-4762",
+      "GHSA-5pwf-qwq7-cwxj",
+      "GHSA-pvqx-4ghw-x6gp",
+      "GHSA-67qx-9g9r-35qr",
+      "GHSA-wp8c-jm64-5g84"
     ],
-    "reviewedAt": "2026-12-04T00:00:00+09:00",
-    "nextReview": "2026-12-11T00:00:00+09:00",
+    "reviewedAt": "2026-12-29T18:10:19.316Z",
+    "nextReview": "2027-01-05T00:00:00.000Z",
     "currentRegistryReview": {
-      "checkedAt": "2026-12-29T14:29:51.920Z",
+      "checkedAt": "2026-12-29T18:05:56.929Z",
+      "evaluatedAt": "2026-12-29T18:10:19.316Z",
       "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
-      "lockSha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+      "lockSha256": "4abb553d0e9eee14ae486f43b18f89587cb81b6a2565fb3b4e8096cc83bd71c3",
       "lockedPackages": 985,
       "lockedVersions": 1085,
-      "decision": "needs-review",
-      "registryMatchedAdvisories": 14,
-      "registryMatchedVersions": 14,
-      "issues": [
-        "Expired, overdue, or invalid review dates: GHSA-mrhx-c7xc-m3w5:zod",
-        "Expired, overdue, or invalid review dates: GHSA-g3hv-75wg-m249:minimatch",
-        "Expired, overdue, or invalid review dates: GHSA-qxr8-q827-836c:glob",
-        "Expired, overdue, or invalid review dates: GHSA-c859-jr93-m5j4:minimatch",
-        "Unreviewed advisory/version/severity: GHSA-4x64-245j-54h4:css-what@6.2.2",
-        "Unreviewed advisory/version/severity: GHSA-2xp8-p559-r942:css-what@6.2.2",
-        "Unreviewed advisory/version/severity: GHSA-9j36-46c5-8qff:css-what@6.2.2",
-        "Unreviewed advisory/version/severity: GHSA-42h4-gpjh-8xhf:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-qx47-vpjg-465w:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-f3vc-4w2g-4762:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-5pwf-qwq7-cwxj:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-pvqx-4ghw-x6gp:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-67qx-9g9r-35qr:domutils@3.2.2",
-        "Unreviewed advisory/version/severity: GHSA-wp8c-jm64-5g84:parse5@7.3.0"
-      ]
+      "decision": "reviewed-exceptions-remain",
+      "registryMatchedAdvisories": 4,
+      "registryMatchedVersions": 4,
+      "issues": []
     },
-    "unresolvedAdvisories": [
-      {
-        "id": "GHSA-c6wh-w8c3-cv3g",
-        "package": "glob",
-        "versions": [
-          "13.0.7",
-          "7.2.3"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "nextReview": "2026-12-11T00:00:00+09:00",
-        "findings": "Fresh SDK57 parent-supported resolution changes 30 package entries including glob 14.0.8/minimatch 11.0.10 and xcode 4.0.0. The candidate is not adopted: all four glob public/raw CJS/ESM entrypoints leak numeric files for {0..99} and {0..999} ignores in both sync and async walks, while {0..98} passes. Locked 13.0.7 and legacy 7.2.3 pass the same permanent file regressions. Selected candidate Expo iOS/Metro relative exclusions, literal/root-anchored ignores, cancellation and paused streams pass; these do not qualify the full candidate graph or resolve the current glob advisory.",
-        "nextAction": "Re-evaluate a parent-supported candidate after numeric-range Ignore reparsing is fixed and the permanent file, legacy callback, cancellation and stream regressions pass; separately retain the absolute-ignore advisory review. Keep root versions and existing four exception deadlines unchanged."
-      },
-      {
-        "id": "GHSA-4x64-245j-54h4",
-        "package": "css-what",
-        "versions": [
-          "6.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-4x64-245j-54h4",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
-      },
-      {
-        "id": "GHSA-2xp8-p559-r942",
-        "package": "css-what",
-        "versions": [
-          "6.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-2xp8-p559-r942",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
-      },
-      {
-        "id": "GHSA-9j36-46c5-8qff",
-        "package": "css-what",
-        "versions": [
-          "6.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-9j36-46c5-8qff",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review a parent-supported react-native-svg/css-select migration. The installed react-native-svg CSS parser uses css-select 5 with a custom adapter; do not force its transitive dependencies across major or ESM boundaries."
-      },
-      {
-        "id": "GHSA-42h4-gpjh-8xhf",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "high",
-        "advisoryUrl": "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-qx47-vpjg-465w",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-qx47-vpjg-465w",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-f3vc-4w2g-4762",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-f3vc-4w2g-4762",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-5pwf-qwq7-cwxj",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-5pwf-qwq7-cwxj",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-pvqx-4ghw-x6gp",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "moderate",
-        "advisoryUrl": "https://github.com/advisories/GHSA-pvqx-4ghw-x6gp",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-67qx-9g9r-35qr",
-        "package": "domutils",
-        "versions": [
-          "3.2.2"
-        ],
-        "severity": "high",
-        "advisoryUrl": "https://github.com/advisories/GHSA-67qx-9g9r-35qr",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review together with react-native-svg/css-select and domhandler consumer compatibility. This dependency has a production SVG CSS path and must not receive a tooling-only exception."
-      },
-      {
-        "id": "GHSA-wp8c-jm64-5g84",
-        "package": "parse5",
-        "versions": [
-          "7.3.0"
-        ],
-        "severity": "high",
-        "advisoryUrl": "https://github.com/advisories/GHSA-wp8c-jm64-5g84",
-        "owner": "dependency-security-maintainer",
-        "status": "needs-review",
-        "detectedAt": "2026-12-29T14:29:51.920Z",
-        "findings": "The exact-lock registry scan still reports this version after the compatible node-forge and semver upgrades. No exception or deadline extension has been granted.",
-        "nextAction": "Review a supported Jest/jsdom parent migration before selecting parse5 8.1.1 or newer; do not force an ESM major override into jsdom 20."
+    "unresolvedAdvisories": [],
+    "previousReview": {
+      "reviewedAt": "2026-12-04T00:00:00+09:00",
+      "nextReview": "2026-12-11T00:00:00+09:00",
+      "currentRegistryReview": {
+        "checkedAt": "2026-12-29T14:29:51.920Z",
+        "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
+        "lockSha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+        "lockedPackages": 985,
+        "lockedVersions": 1085,
+        "decision": "needs-review",
+        "registryMatchedAdvisories": 14,
+        "registryMatchedVersions": 14,
+        "issues": [
+          "Expired, overdue, or invalid review dates: GHSA-mrhx-c7xc-m3w5:zod",
+          "Expired, overdue, or invalid review dates: GHSA-g3hv-75wg-m249:minimatch",
+          "Expired, overdue, or invalid review dates: GHSA-qxr8-q827-836c:glob",
+          "Expired, overdue, or invalid review dates: GHSA-c859-jr93-m5j4:minimatch",
+          "Unreviewed advisory/version/severity: GHSA-4x64-245j-54h4:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-2xp8-p559-r942:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-9j36-46c5-8qff:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-42h4-gpjh-8xhf:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-qx47-vpjg-465w:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-f3vc-4w2g-4762:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-5pwf-qwq7-cwxj:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-pvqx-4ghw-x6gp:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-67qx-9g9r-35qr:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-wp8c-jm64-5g84:parse5@7.3.0"
+        ]
       }
+    },
+    "notAffectedAdvisories": [
+      "GHSA-c6wh-w8c3-cv3g"
     ]
   },
   "reviewPolicy": {
@@ -3091,8 +3879,13 @@
   ],
   "documentation": "docs/release/provider-maintenance-2026-10-31.md",
   "previousReview": {
-    "reviewedAt": "2026-11-09",
-    "nextReview": "2026-11-14"
+    "reviewedAt": "2026-12-07",
+    "nextReview": "2026-12-11",
+    "reviewScope": "Scoped public-document, exact-lock consumer and offline runtime revalidation. Initial full review and affected reruns are distinguished; unresolved glob, historical performance and native/live coverage are not qualified.",
+    "previousReview": {
+      "reviewedAt": "2026-11-09",
+      "nextReview": "2026-11-14"
+    }
   },
-  "reviewScope": "Scoped public-document, exact-lock consumer and offline runtime revalidation. Initial full review and affected reruns are distinguished; unresolved glob, historical performance and native/live coverage are not qualified."
+  "reviewScope": "Scoped revalidation of nine public-document facets, exact locked consumers and existing tooling backports; coordinated SVG CSS and jsdom parser upgrades. No supplier-wide, live/native-device, release, or all-collection Zod qualification."
 }
