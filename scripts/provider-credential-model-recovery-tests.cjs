@@ -305,8 +305,13 @@ async function productionRecoveryFixture() {
       sameConversationReplacementSnapshot: (left, right) => JSON.stringify(left) === JSON.stringify(right) },
     '@/modules/knowledge': { KnowledgeSnapshotConflictError: conflict },
     '@/modules/data-management': { PortableImportRecoveryPendingError: conflict },
+    '@/modules/tasks': { readSqliteAgentTaskRevisionPins: () => {
+      throw new Error('Unexpected task revision read in credential recovery fixture')
+    } },
     '@/modules/diagnostics': { LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA: 'legacy', USAGE_PORTABLE_SNAPSHOT_SCHEMA: 'current',
-      parseUsagePortableSnapshot: noop, UsageRecordRepositoryDataError, UsageSnapshotConflictError: conflict },
+      parseUsagePortableSnapshot: noop, sameUsagePortableSnapshot: () => {
+        throw new Error('Unexpected usage snapshot comparison in credential recovery fixture')
+      }, UsageRecordRepositoryDataError, UsageSnapshotConflictError: conflict },
     '@/modules/providers': { providerDeploymentEndpointKey: () => '', retireProviderEndpointRetryState: noop },
     './conversationPersistence': { conversationPersistence: { loadReplacementSnapshot: async () => [] } },
     './knowledgeRepository': { knowledgeRepository: {}, replaceKnowledgeContextSnapshot: noop },
