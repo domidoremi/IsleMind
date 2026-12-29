@@ -1,13 +1,14 @@
 import { formatToolRequestIdentity, resolveUniqueToolManifest } from '@/modules/integrations'
 import { createWorkflowSkillPolicy } from '@/modules/tasks'
 import { clampTraceText, redactSensitiveText } from '@/core'
-import { listSkills, upsertSkill } from '@/bootstrap/conversationSkills'
+import { listSkills, renderSkillSystemPrompt, upsertSkill } from '@/bootstrap/conversationSkills'
 
 import { workflowDefinitionPolicy } from './workflowDefinitions'
 
 const workflowSkillPolicy = createWorkflowSkillPolicy({
   workflowDefinitionPolicy,
   persistence: { listSkills, upsertSkill },
+  renderSkillSystemPrompt,
   now: Date.now,
   redactSensitiveText,
   clampWorkflowOutput: clampTraceText,

@@ -167,6 +167,24 @@ const HANDOFF_LABELS: Record<WorkArtifactLanguage, {
   },
 }
 
+const CHECKED_ACTION_REVIEW = {
+  en: {
+    primaryNextStep: 'Review the results of the checked items',
+    qualitySummary: 'Some items are checked. No clear action remains.',
+    followUpPrompt: 'Review the available evidence for the checked items. Do not repeat them. Ask me before starting anything new.',
+  },
+  'zh-CN': {
+    primaryNextStep: '核对已勾选项的实际结果',
+    qualitySummary: '清单中有已勾选项，目前没有明确的待执行步骤。',
+    followUpPrompt: '请根据现有证据核对已勾选项的实际结果，不要重复执行。如需开始新任务，请先向我确认。',
+  },
+  ja: {
+    primaryNextStep: 'チェック済みの項目の結果を確認する',
+    qualitySummary: 'チェック済みの項目があります。次に実行する手順は明示されていません。',
+    followUpPrompt: '手元の根拠に基づき、チェック済みの項目の結果を確認してください。再実行しないでください。新しい作業を始める前に私に確認してください。',
+  },
+}
+
 export function validateWorkArtifactQuality(
   summary: WorkArtifactSummary,
   options: WorkArtifactQualityAuditOptions = {}
@@ -258,8 +276,9 @@ export function summarizeWorkArtifact(content: string): WorkArtifactSummary {
   let current: WorkArtifactSection | null = null
   let codeFence = ''
 
-  // Blank fenced examples without shifting the original line numbers.
+  // Blank derived notes and fenced examples without shifting source line numbers.
   const contentLines = content.split(/\r?\n/)
+  blankCopiedHandoffNotes(contentLines)
   contentLines.forEach((line, index) => {
     const fence = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
     const marker = fence?.[1]
@@ -300,12 +319,14 @@ export function summarizeWorkArtifact(content: string): WorkArtifactSummary {
   const language = detectWorkArtifactLanguage(contentLines.join('\n'))
   const nonEmptySections = sections.filter((section) => section.items.length > 0)
   const items = nonEmptySections.flatMap((section) => section.items)
-  const actionItemCount = items.filter((item) => item.kind === 'action').length
+  const actions = items.filter((item) => item.kind === 'action')
+  const actionItemCount = actions.length
   const decisionCount = items.filter((item) => item.kind === 'decision').length
   const riskCount = items.filter((item) => item.kind === 'risk').length
   const openQuestionCount = items.filter((item) => item.kind === 'question').length
   const evidenceCount = items.filter((item) => item.kind === 'evidence').length
-  const executableActionCount = items.filter(isExecutableAction).length
+  const executableActions = actions.filter(isExecutableAction)
+  const executableActionCount = executableActions.length
   const missingKinds = getMissingArtifactKinds({
     actionItemCount,
     decisionCount,
@@ -313,16 +334,20 @@ export function summarizeWorkArtifact(content: string): WorkArtifactSummary {
     openQuestionCount,
     evidenceCount,
   })
-  const primaryNextStep = selectPrimaryNextStep(items)
+  // A mark is part of the source, not proof of success or permission to repeat a step.
+  const review = !executableActionCount && actions.some(item => isChecked(item.text))
+    ? CHECKED_ACTION_REVIEW[language]
+    : undefined
+  const primaryNextStep = review?.primaryNextStep ?? selectPrimaryNextStep(items, executableActions)
   const hasWorkArtifact = nonEmptySections.length >= 2 && items.length >= 2
   const quality = classifyWorkArtifactQuality(hasWorkArtifact, missingKinds, executableActionCount)
-  const qualitySummary = buildWorkArtifactQualitySummary({
+  const qualitySummary = review?.qualitySummary ?? buildWorkArtifactQualitySummary({
     language,
     quality,
     missingKinds,
     executableActionCount,
   })
-  const followUpPrompt = buildWorkArtifactFollowUpPrompt({
+  const followUpPrompt = review?.followUpPrompt ?? buildWorkArtifactFollowUpPrompt({
     language,
     quality,
     missingKinds,
@@ -411,6 +436,24 @@ export function formatWorkArtifactHandoff(input: Pick<WorkArtifactSummary, 'lang
   return lines.join('\n')
 }
 
+// A pasted handoff can have newly checked items. Its generated header and
+// continuation are derived from an older body, never additional instructions.
+function blankCopiedHandoffNotes(lines: string[]) {
+  const start = lines.findIndex(line => line.trim())
+  const labels = Object.values(HANDOFF_LABELS).find(entry => entry.title === lines[start])
+  if (!labels || !lines[start + 1]?.startsWith(labels.quality + ': ') ||
+    !lines[start + 2]?.startsWith(labels.executableActions + ': ') ||
+    !lines[start + 3]?.startsWith(labels.itemCounts + ': ')) return
+
+  const gates = lines[start + 4]?.startsWith(labels.primaryNextStep + ': ') ? start + 5 : start + 4
+  if (!lines[gates]?.startsWith(labels.missingGates + ': ')) return
+  const body = lines.indexOf('', gates + 1)
+  if (body < 0 || body > gates + 2 || !classifyCanonicalSection(lines[body + 1] ?? '')) return
+  lines.fill('', start, body)
+  const footer = lines.lastIndexOf(labels.continuePrompt)
+  if (footer > body && lines[footer - 1] === '') lines.fill('', footer, footer + 2)
+}
+
 function workArtifactAuditIssue(
   code: WorkArtifactQualityAuditIssueCode,
   message: string,
@@ -440,8 +483,11 @@ function detectWorkArtifactLanguage(content: string): WorkArtifactLanguage {
   return 'en'
 }
 
+// Chinese and Japanese lists may omit the space. A Markdown link [x](...) is not a checkbox.
+const CHECKBOX_PREFIX = /^\[([ xX])\](?=\s|[\u3040-\u30ff\u3400-\u9fff]|$)\s*/
+
 function parseSectionLine(line: string): { kind: WorkArtifactKind; title: string; inlineText?: string } | null {
-  if (/^\s*[-*+•]\s+/.test(line) || /^\s*\[[ xX]\]\s+/.test(line)) return null
+  if (/^\s*[-*+•]\s+/.test(line) || CHECKBOX_PREFIX.test(line.trimStart())) return null
   const normalized = normalizeHeadingLine(line)
   const inlineMatch = normalized.match(/^(.+?)[:：]\s*(.+)$/)
   const title = inlineMatch?.[1]?.trim() || normalized
@@ -506,13 +552,16 @@ function normalizeItemLine(line: string): string {
   const cleaned = line
     .trim()
     .replace(/^[-*+•]\s+/, '')
-    .replace(/^\[[ xX]\]\s+/, '')
     .replace(/^\d+[.)、]\s*/, '')
     .replace(/\*\*/g, '')
     .trim()
 
-  if (!cleaned || /^[-_=]{3,}$/.test(cleaned)) return ''
+  if (!cleaned || /^[-_=]{3,}$/.test(cleaned) || /^\[[ xX]\]$/.test(cleaned)) return ''
   return cleaned
+}
+
+function isChecked(text: string): boolean {
+  return CHECKBOX_PREFIX.exec(text)?.[1].toLowerCase() === 'x'
 }
 
 function buildItem(section: WorkArtifactSection, text: string, lineNumber: number): WorkArtifactItem {
@@ -530,10 +579,7 @@ function buildItem(section: WorkArtifactSection, text: string, lineNumber: numbe
     text,
     sectionTitle: section.title,
     lineNumber,
-    owner: extractMetadata(text, [/owner\s*[:：]\s*([^/|;；]+)/i, /负责人\s*[:：]\s*([^/|;；]+)/, /担当者\s*[:：]\s*([^/|;；]+)/]),
-    nextStep: extractMetadata(text, [/next(?: step)?\s*[:：]\s*([^/|;；]+)/i, /下一步\s*[:：]\s*([^/|;；]+)/, /次の一歩\s*[:：]\s*([^/|;；]+)/]),
-    due: extractMetadata(text, [/(?:deadline|due)\s*[:：]\s*([^/|;；]+)/i, /截止\s*[:：]\s*([^/|;；]+)/, /期限\s*[:：]\s*([^/|;；]+)/]),
-    trigger: extractMetadata(text, [/trigger\s*[:：]\s*([^/|;；]+)/i, /触发条件\s*[:：]\s*([^/|;；]+)/, /発火条件\s*[:：]\s*([^/|;；]+)/]),
+    ...extractActionMetadata(text),
   }
 }
 
@@ -571,17 +617,17 @@ function classifyWorkArtifactQuality(
 }
 
 function isExecutableAction(item: WorkArtifactItem): boolean {
-  if (item.kind !== 'action') return false
+  if (item.kind !== 'action' || isChecked(item.text)) return false
   return !!(item.nextStep || item.due || item.trigger || /(next|first|start|verify|ship|capture|publish|下一步|第一步|开始|验证|发布|整理|確認|検証|公開)/i.test(item.text))
 }
 
-function selectPrimaryNextStep(items: WorkArtifactItem[]): string | undefined {
-  const action = items.find((item) => item.kind === 'action' && item.nextStep) ??
-    items.find((item) => item.kind === 'action') ??
-    items.find((item) => item.kind === 'question') ??
-    items.find((item) => item.kind === 'evidence')
+function selectPrimaryNextStep(items: WorkArtifactItem[], executable: WorkArtifactItem[]): string | undefined {
+  const action = executable.find((item) => item.nextStep) ?? executable[0] ??
+    items.find((item) => item.kind === 'action' && !isChecked(item.text)) ??
+    items.find((item) => item.kind === 'question' && !isChecked(item.text)) ??
+    items.find((item) => item.kind === 'evidence' && !isChecked(item.text))
 
-  return action?.nextStep ?? action?.text
+  return action?.nextStep ?? action?.text.replace(CHECKBOX_PREFIX, '')
 }
 
 function formatKindList(kinds: WorkArtifactKind[], language: WorkArtifactLanguage): string {
@@ -671,11 +717,29 @@ function buildWorkArtifactFollowUpPrompt({
   return 'Continue from this complete work artifact and turn it into the next concrete deliverable.'
 }
 
-function extractMetadata(text: string, patterns: RegExp[]): string | undefined {
-  for (const pattern of patterns) {
-    const match = text.match(pattern)
-    const value = match?.[1]?.trim()
-    if (value) return value
+const ACTION_FIELDS = [
+  ['owner', /(?:owner|负责人|担当者)\s*[:：]/i],
+  ['nextStep', /(?:next(?: step)?|下一步|次の一歩)\s*[:：]/i],
+  ['due', /(?:deadline|due|截止|期限)\s*[:：]/i],
+  ['trigger', /(?:trigger|触发条件|発火条件)\s*[:：]/i],
+] as const
+
+// Slashes inside paths, URLs and dates are data unless another field follows.
+const ACTION_SEPARATOR = new RegExp(
+  '[|;；]|/(?=\\s*(?:' + ACTION_FIELDS.map(([, label]) => label.source).join('|') + '))', 'i',
+)
+
+function extractActionMetadata(text: string) {
+  const metadata: Pick<WorkArtifactItem, 'owner' | 'nextStep' | 'due' | 'trigger'> = {}
+  const checked = isChecked(text)
+  for (const part of text.split(ACTION_SEPARATOR)) {
+    for (const [field, label] of ACTION_FIELDS) {
+      if (metadata[field] || (checked && field === 'nextStep')) continue
+      const match = label.exec(part)
+      if (!match) continue
+      const value = part.slice(match.index + match[0].length).trim()
+      if (value) metadata[field] = value
+    }
   }
-  return undefined
+  return metadata
 }

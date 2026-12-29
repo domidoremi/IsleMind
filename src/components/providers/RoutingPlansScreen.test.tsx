@@ -149,7 +149,7 @@ it.each(['replace', 'delete'] as const)('retains a group draft after a concurren
   await useSettingsStore.getState().saveRoutingPlan(original)
   const view = await render(<RoutingPlansContent planId={original.id} />)
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Local group draft')
-  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
+  expect(view.getByTestId('routing-save-as-new')).toBeEnabled()
   const newer = { ...original, name: 'Newer group', group: { ...original.group!, strategy: 'health-first' as const } }
   await act(async () => {
     if (change === 'replace') await useSettingsStore.getState().saveRoutingPlan(newer)
@@ -189,16 +189,88 @@ it.each(['replace', 'delete'] as const)('retains a group draft after a concurren
 const reviewedRoute: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'reviewed-route', name: 'Original',
   mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' }
 
-it('keeps a failed copy editable and commits only one new plan across repeated and late presses', async () => {
+it.each<ModelRoutingPlan>([
+  reviewedRoute,
+  { ...reviewedRoute, mode: 'fallback', backup: { providerId: 'b', model: 'gpt-4o-mini' }, crossProvider: 'allow' },
+  { ...reviewedRoute, mode: 'group', group: { model: 'gpt-4o-mini', strategy: 'priority', members: [
+    reviewedRoute.primary, { providerId: 'b', model: 'gpt-4o-mini' },
+  ] } },
+])('saves an edited $mode plan under a new identity without replacing the original', async original => {
+  const savePlan = jest.fn(useSettingsStore.getState().saveRoutingPlan)
+  useSettingsStore.setState(state => ({ saveRoutingPlan: savePlan, settings: { ...state.settings, modelRoutingPlans: [original] } }))
+  const view = await render(<RoutingPlansContent planId={original.id} />)
+  expect(view.getByRole('button', { name: 'routing.saveAsNew' })).toBeEnabled()
+  await fireEvent.changeText(view.getByTestId('routing-name'), '  Variant 中文 日本語  ')
+  const primary = { providerId: 'b', model: 'gpt-4o-mini' }
+  let edited = { ...original, primary, name: 'Variant 中文 日本語' }
+  if (original.mode === 'group') {
+    await fireEvent.press(view.getByTestId('routing-group-first-b'))
+    edited = { ...edited, group: { ...original.group!, members: [...original.group!.members].reverse() } }
+  } else {
+    await fireEvent.press(view.getByTestId('routing-choose-primary'))
+    await fireEvent.press(view.getByTestId('routing-target-b-gpt-4o-mini'))
+    if (original.mode === 'fallback') {
+      await fireEvent.press(view.getByTestId('routing-choose-backup'))
+      await fireEvent.press(view.getByTestId('routing-target-a-gpt-4o-mini'))
+      edited = { ...edited, backup: original.primary }
+    }
+  }
+  if (original.mode !== 'fixed') {
+    const crossProvider = original.crossProvider === 'ask' ? 'allow' : 'ask'
+    await fireEvent.press(view.getByText(`routing.${crossProvider}`))
+    edited = { ...edited, crossProvider }
+  }
+  expect(save).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([original])
+  await fireEvent.press(view.getByTestId('routing-save-as-new'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  const plans = useSettingsStore.getState().settings.modelRoutingPlans!
+  const copy = plans[1]
+  expect(plans).toHaveLength(2)
+  expect(plans[0]).toEqual(original)
+  expect(copy.id).not.toBe(original.id)
+  expect(copy).toEqual({ ...edited, id: copy.id })
+  expect(savePlan).toHaveBeenCalledTimes(1)
+  expect(savePlan).toHaveBeenCalledWith(copy, null)
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: plans }))
+})
+
+it('offers no second save identity for a new unsaved routing draft', async () => {
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  expect(view.getByTestId('routing-save')).toBeEnabled()
+  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('keeps updating the original available at the plan limit without creating another plan', async () => {
+  const others = Array.from({ length: MAX_MODEL_ROUTING_PLANS - 1 }, (_, i) => ({ ...reviewedRoute, id: `other-${i}` }))
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: [reviewedRoute, ...others] } }))
+  const view = await render(<RoutingPlansContent planId={reviewedRoute.id} />)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Updated original')
+  expect(view.getByText('routing.saveAsNew · routing.planLimit')).toBeVisible()
+  const copy = view.getByTestId('routing-save-as-new')
+  expect(copy).toBeDisabled()
+  await fireEvent.press(copy)
+  expect(save).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([...others, { ...reviewedRoute, name: 'Updated original' }])
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each(['existing', 'deleted'] as const)('keeps a failed copy editable when the source is %s and commits only one new plan across repeated and late presses', async source => {
   const savePlan = jest.fn(useSettingsStore.getState().saveRoutingPlan)
   useSettingsStore.setState(state => ({ saveRoutingPlan: savePlan, settings: { ...state.settings, modelRoutingPlans: [reviewedRoute] } }))
   const view = await render(<RoutingPlansContent planId={reviewedRoute.id} />)
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Local draft')
-  await act(async () => useSettingsStore.getState().removeRoutingPlan(reviewedRoute.id, reviewedRoute))
+  if (source === 'deleted') await act(async () => useSettingsStore.getState().removeRoutingPlan(reviewedRoute.id, reviewedRoute))
+  const originalPlans = source === 'existing' ? [reviewedRoute] : []
   save.mockRejectedValueOnce(new Error('disk unavailable'))
   await fireEvent.press(view.getByTestId('routing-save-as-new'))
   await waitFor(() => expect(view.getByText('routing.saveFailed')).toBeTruthy())
-  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([])
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(originalPlans)
   expect(view.getByTestId('routing-name').props.value).toBe('Local draft')
   const stalePress = mockCopyPress!
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Retry copy')
@@ -214,13 +286,15 @@ it('keeps a failed copy editable and commits only one new plan across repeated a
     await act(async () => finish())
     await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
     await act(() => retry())
-    const [saved] = useSettingsStore.getState().settings.modelRoutingPlans!
+    const plans = useSettingsStore.getState().settings.modelRoutingPlans!
+    const saved = plans.at(-1)!
+    expect(plans.slice(0, -1)).toEqual(originalPlans)
     expect(saved.id).not.toBe(reviewedRoute.id)
     expect(saved.name).toBe('Retry copy')
     expect(savePlan).toHaveBeenCalledWith(saved, null)
     expect(savePlan).toHaveBeenCalledTimes(1)
     expect(save).toHaveBeenCalledTimes(1)
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: [saved] }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: plans }))
   } finally { finish() }
 })
 
@@ -231,6 +305,8 @@ it('rechecks available slots, the selected connection and original plan before a
   const view = await render(<RoutingPlansContent planId={reviewedRoute.id} />)
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Edited')
   expect(view.getByTestId('routing-save')).toBeEnabled()
+  expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
+  expect(view.getByText('routing.saveAsNew · routing.planLimit')).toBeVisible()
   await act(() => setPlans([{ ...reviewedRoute, name: 'Changed' }, ...full]))
   expect(view.getByText('routing.planLimit')).toBeVisible()
   expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
@@ -242,7 +318,8 @@ it('rechecks available slots, the selected connection and original plan before a
   expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
   await act(() => copy())
   await act(() => { useSettingsStore.setState({ providers }); setPlans([reviewedRoute, ...full]) })
-  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
+  expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
+  expect(view.getByText('routing.saveAsNew · routing.planLimit')).toBeVisible()
   expect(view.getByTestId('routing-save')).toBeEnabled()
   expect(view.getByTestId('routing-name').props.value).toBe('Edited')
   expect(save).not.toHaveBeenCalled()

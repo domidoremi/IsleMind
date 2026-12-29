@@ -45,6 +45,7 @@ export const {
   importSkill,
   applySkillStack,
   extractSkillVariables,
+  renderSkillSystemPrompt,
   renderSkillTemplate,
 } = conversationSkillApplication
 

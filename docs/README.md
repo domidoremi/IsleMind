@@ -29,6 +29,7 @@ chapters do not expire. Do not hand-edit `src/generated/userGuide.ts`.
 
 ## Engineering documentation
 
+- [Rust + Flutter 移动版重建计划（rs-fl）](./architecture/rs-fl-development-plan.md): product scope, Android milestones, engineering rules, UI design and real-device acceptance for the independent mobile client.
 - [Release notes](./release/README.md): published changes and source version policy.
 - [Source version cadence](./release/source-version-cadence.md): assess source releases by scope, user impact, importance and validation, with a durable coverage and publication checkpoint.
 - [Application improvement requirements](./architecture/full-application-improvement-goal.md): active scope, data protection, execution constraints and remaining acceptance.

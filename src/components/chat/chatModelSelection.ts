@@ -71,15 +71,24 @@ export function getModelQuickOptionId(providerId: string, model: string): string
   return JSON.stringify([providerId, model])
 }
 
-export function buildModelQuickOptions(providers: AIProvider[], settings?: ProviderModelAccessInput['settings']): ModelQuickOption[] {
-  return providers.flatMap((provider) =>
-    getPolicyAllowedProviderModels(provider, settings, { limit: MODEL_QUICK_OPTION_PROVIDER_LIMIT }).map((model) => ({
+export function buildModelQuickOptions(
+  providers: AIProvider[],
+  settings?: ProviderModelAccessInput['settings'],
+  current?: Pick<Conversation, 'providerId' | 'model'>,
+): ModelQuickOption[] {
+  return providers.flatMap((provider) => {
+    if (!provider.enabled || provider.id === 'local-setup') return []
+    const models = getPolicyAllowedProviderModels(provider, settings, {
+      limit: MODEL_QUICK_OPTION_PROVIDER_LIMIT,
+      retainModel: current?.providerId === provider.id ? current.model ?? undefined : undefined,
+    })
+    return models.map((model) => ({
       id: getModelQuickOptionId(provider.id, model),
       provider,
       model,
       family: inferModelFamily(provider, model),
     }))
-  )
+  })
 }
 
 export function buildHomeModelHighlights(
@@ -140,7 +149,7 @@ export function pickReadyProviderForNewConversation(
   return enabled.find((provider) => provider.id === defaultProvider) ?? enabled[0] ?? null
 }
 
-export function getPolicyAllowedProviderModels(provider: AIProvider, settings?: ProviderModelAccessInput['settings'], options?: { limit?: number }): string[] {
+export function getPolicyAllowedProviderModels(provider: AIProvider, settings?: ProviderModelAccessInput['settings'], options?: Parameters<typeof getAccessAllowedProviderModels>[2]): string[] {
   return getAccessAllowedProviderModels(provider, settings, options)
 }
 
