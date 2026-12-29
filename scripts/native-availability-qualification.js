@@ -481,8 +481,10 @@ function assertAdmittedSchedule(launchId, snapshot) {
   assert.equal(run.checkpoint?.outputText, lifecycleText(launchId))
   assert.equal(run.checkpoint.streamEventCount, 1)
   assert.deepEqual(journal.map(entry => entry.type), ['run.created', 'run.started', 'run.checkpointed', 'stream.event'])
-  assertScheduleTimes('admission', requestedAt, dueAt, preparationStartedAt, run.createdAt, journal[0].occurredAt,
+  assertScheduleTimes('admission', requestedAt, dueAt, preparationStartedAt, snapshot.contextIdentity?.createdAt, run.createdAt, journal[0].occurredAt,
     run.startedAt, journal[1].occurredAt, journal[2].occurredAt, journal[3].occurredAt)
+  assert.deepEqual(snapshot.contextIdentity, { id: run.contextSnapshotId, conversationId: plan.conversationId,
+    createdAt: snapshot.contextIdentity.createdAt }, 'Missing or changed scheduled context')
   assert(run.journalSequence === journal.length && journal.every((entry, i) => entry.runId === runId && entry.sequence === i + 1))
   const checkpoint = run.lifecycleCheckpoint, binding = run.agentDefinition.modelBinding
   assert(run.providerId === lifecycleProviderId && run.model === lifecycleModel
@@ -505,6 +507,7 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   assert.equal(value.admittedSchedule?.startAttempts, 0, 'Expected no scheduled Agent start during recovery')
   assert.deepEqual(value.admittedSchedule.requestIdentity, before.requestIdentity, 'Restart changed the scheduled request')
   assert.deepEqual(value.admittedSchedule.sourceBinding, before.sourceBinding, 'Restart changed the scheduled source binding')
+  assert.deepEqual(value.admittedSchedule.contextIdentity, before.contextIdentity, 'Restart changed the scheduled context')
   const { plan, latest, claimCount, run, journal } = value.admittedSchedule
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, before.plan)
@@ -531,6 +534,7 @@ function assertAdmittedScheduleCancellation(paused, saved, activeAt) {
   assert.equal(saved.startAttempts, 0, 'Expected no scheduled Agent start during cancellation')
   assert.deepEqual(saved.requestIdentity, paused.requestIdentity, 'Cancellation changed the scheduled request')
   assert.deepEqual(saved.sourceBinding, paused.sourceBinding, 'Cancellation changed the scheduled source binding')
+  assert.deepEqual(saved.contextIdentity, paused.contextIdentity, 'Cancellation changed the scheduled context')
   const { plan, latest, claimCount, run, journal } = saved
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, paused.plan)

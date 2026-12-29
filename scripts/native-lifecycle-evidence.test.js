@@ -639,8 +639,11 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
   const admittedScheduleLaunchId = randomUUID()
   const port = require('../src/bootstrap/agentTaskScheduleRunPort'), check = port.checkAgentTaskDispatchBinding
   const inTransaction = []
+  let preparedContext
   const dispatch = jest.spyOn(port, 'checkAgentTaskDispatchBinding').mockImplementation((...args) => {
     inTransaction.push(native.isTransaction)
+    preparedContext = native.prepare('SELECT id, conversationId, createdAt FROM knowledge_context_snapshots WHERE conversationId = ?')
+      .all(args[1].conversationId)
     return check(...args)
   })
   let owner
@@ -715,13 +718,24 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     expect(await agents.get(before.plan.agentId)).toEqual(before.run.agentDefinition)
     const source = await conversations.loadRecord(before.plan.conversationId)
     expect(source).toMatchObject({ messages: [], resourceScopeOverride: { tools: 'none', knowledge: 'none' } })
+    const contexts = require('../src/modules/knowledge').createSqliteContextSnapshotRepository(provider)
+    const context = await contexts.get(before.run.contextSnapshotId)
+    expect(context).toMatchObject({ conversationId: before.plan.conversationId, providerContext: '', sources: [], citations: [],
+      snapshot: { id: before.run.contextSnapshotId, conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [],
+        attachmentIds: [], approvedToolContextIds: [] } })
+    expect(context.requestMessageId).toBeUndefined()
+    expect(before.contextIdentity).toEqual({ id: context.snapshot.id, conversationId: context.conversationId, createdAt: context.snapshot.createdAt })
+    expect(preparedContext).toEqual([before.contextIdentity])
     expect(before.plan.agentDefinitionDigest).toBe(agentDefinitionDigest(before.run.agentDefinition))
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
     const dueAt = before.plan.firstDueAt
-    for (const preparationStartedAt of [dueAt, before.run.createdAt]) {
-      expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, { ...before, preparationStartedAt })).not.toThrow()
+    for (const preparationStartedAt of [dueAt, before.contextIdentity.createdAt, before.run.createdAt]) {
+      const contextIdentity = { ...before.contextIdentity, createdAt: Math.max(preparationStartedAt, before.contextIdentity.createdAt) }
+      expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, { ...before, preparationStartedAt, contextIdentity })).not.toThrow()
     }
     for (const change of [
+      v => { v.contextIdentity.createdAt = v.preparationStartedAt - 1 },
+      v => { v.contextIdentity.createdAt = v.run.createdAt + 1 }, v => { delete v.contextIdentity.createdAt },
       v => { v.requestIdentity.capturedAt = v.journal[0].occurredAt = v.run.createdAt - 1 },
       v => { delete v.run.startedAt }, v => { v.run.startedAt = v.journal[0].occurredAt - 1 },
       v => { v.journal[1].occurredAt = v.run.startedAt - 1 },
@@ -738,6 +752,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       v => { v.preparationStartedAt = String(dueAt) },
       v => { v.claimCount++ }, v => { v.latest.observationPending = true },
       v => { delete v.sourceBinding }, v => { v.sourceBinding.resourceRevision = 'other' },
+      v => { delete v.contextIdentity }, v => { v.contextIdentity.id = 'other' }, v => { v.contextIdentity.conversationId = 'other' },
       v => { v.sourceBinding.agentDefinitionDigest = '0'.repeat(64) },
       v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
       v => { delete v.run.agentDefinition }, v => { delete v.plan.agentDefinitionDigest },
@@ -785,6 +800,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       }, paused)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
       for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
         v => { delete v.sourceBinding }, v => { v.sourceBinding.agentId = 'other' },
+        v => { delete v.contextIdentity }, v => { v.contextIdentity.createdAt++ },
         v => { delete v.requestIdentity },
         v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
         v => { delete v.plan.agentDefinitionDigest },
@@ -825,6 +841,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     ]) expect(timedCancellation(...times)).toThrow(/cancellation time/)
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
       v => { delete v.sourceBinding }, v => { v.sourceBinding.conversationId = 'other' },
+      v => { delete v.contextIdentity }, v => { v.contextIdentity.id = 'other' },
       v => { delete v.requestIdentity },
       v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
       v => { delete v.plan.agentDefinitionDigest },
@@ -863,6 +880,23 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       await expect(device.command('lifecycle-inspect', { admittedScheduleLaunchId })).rejects.toThrow(/source binding/)
     } finally { await conversations.save(source) }
     expect(dispatch).toHaveBeenCalledTimes(1)
+    // The run and journal still refer to this ID even if the separate context is lost or changed.
+    const modify = native.prepare('UPDATE knowledge_context_snapshots SET payloadJson = ? WHERE id = ?')
+    const contextId = context.snapshot.id
+    const move = native.prepare('UPDATE knowledge_context_snapshots SET id = ? WHERE id = ?')
+    const missing = randomUUID()
+    try {
+      expect(move.run(missing, contextId).changes).toBe(1)
+      await expect(device.command('lifecycle-inspect', { admittedScheduleLaunchId })).rejects.toThrow(/scheduled context/)
+    } finally { move.run(contextId, missing) }
+    try {
+      for (const change of [v => { v.snapshot.memoryIds.push('unrelated') }, v => { v.providerContext = 'unexpected' }]) {
+        const invalid = copy(context)
+        change(invalid)
+        expect(modify.run(JSON.stringify(invalid), contextId).changes).toBe(1)
+        await expect(device.command('lifecycle-inspect', { admittedScheduleLaunchId })).rejects.toThrow(/scheduled context/)
+      }
+    } finally { modify.run(JSON.stringify(context), contextId) }
     // Keep the run and journal intact while changing only the stored request receipt.
     const updateCapture = native.prepare('UPDATE assistant_run_request_snapshots SET capturedAt = ? WHERE runId = ?')
     const { capturedAt } = before.requestIdentity

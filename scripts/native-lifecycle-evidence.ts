@@ -1,8 +1,9 @@
 /** Qualification-only commands. Never imported by the application entry. */
 import { AppState, NativeModules } from 'react-native'
-import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, systemClock } from '../src/core'
+import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, systemClock, throwIfAborted, type ContextSnapshotId } from '../src/core'
 import { agentDefinitionDigest, createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence, parseAgentDefinition } from '../src/modules/assistant-runtime'
 import { conversationResourceScopeRevision } from '../src/modules/conversations'
+import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '../src/modules/knowledge'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabase } from '../src/platform/storage'
 import { conversationPersistence } from '../src/bootstrap/conversationPersistence'
 import { documentLibrary } from '../src/bootstrap/documentLibrary'
@@ -13,6 +14,7 @@ import type { AgentTaskScheduleLatestOccurrence } from '../src/modules/tasks'
 
 const database = createExpoSqliteDatabaseProvider()
 const runs = createSqliteAssistantRunPersistence(database)
+const contexts = createSqliteContextSnapshotRepository(database)
 const pending = new Map<string, ReturnType<typeof createAssistantRuntime>>()
 const prefix = 'local-qualification-'
 function launchPayload() {
@@ -219,6 +221,17 @@ async function readAdmittedBinding(agentId: string, conversationId: string, dige
   return { agentId, agentDefinitionDigest: digest, conversationId, resourceRevision }
 }
 
+async function readAdmittedContext(id: ContextSnapshotId, conversationId: string) {
+  const record = await contexts.get(id)
+  if (!record || record.conversationId !== conversationId || record.requestMessageId !== undefined
+    || record.providerContext || record.sources.length || record.citations?.length
+    || record.snapshot.conversationMessageIds.length || record.snapshot.memoryIds.length || record.snapshot.knowledgeSourceIds.length
+    || record.snapshot.attachmentIds.length || record.snapshot.approvedToolContextIds.length) {
+    throw new Error('Missing or unexpected scheduled context')
+  }
+  return { id: record.snapshot.id, conversationId, createdAt: record.snapshot.createdAt }
+}
+
 async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, readStarts = readAppStarts) {
   const { id, agentId, conversationId } = scheduleIdentity(launchId, 'admitted')
   const [latest] = await owner.listLatestOccurrences({ planIds: [id] })
@@ -233,7 +246,7 @@ async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, r
   const request = await runs.getRequestSnapshot(runId)
   const sourceBinding = await readAdmittedBinding(agentId, conversationId, agentDefinitionDigest(parseAgentDefinition(run.agentDefinition)))
   return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId),
-    sourceBinding,
+    sourceBinding, contextIdentity: await readAdmittedContext(run.contextSnapshotId, conversationId),
     requestIdentity: request && { runId: request.runId, capturedAt: request.capturedAt,
       requestHash: request.requestHash, capabilityRevision: request.capabilityRevision },
     startAttempts: readStarts() }
@@ -248,6 +261,7 @@ async function admitSchedule() {
   const ids = { next: (kind: string) => `${kind}-${launchId}` }
   const agentDefinition = createAgentDefinition({ id: identity.agentId, name: 'Offline recovery',
     providerId: compact.providerId, modelId: compact.model })
+  const snapshots = createContextSnapshotAssembler({ repository: contexts, clock: systemClock, ids })
   const digest = agentDefinitionDigest(agentDefinition)
   function assertBench() {
     if (failure) throw failure
@@ -271,14 +285,19 @@ async function admitSchedule() {
           || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
           || scheduled.runId !== ids.next('scheduled-run')) throw new Error('Unexpected scheduled work')
         const binding = await readAdmittedBinding(input.agentId, input.conversationId, digest)
+        assertBench()
+        const assembled = await snapshots.assemble({ conversationId: input.conversationId, conversationMessageIds: [],
+          requestText: input.text, cancellationSignal: scheduled.signal })
+        throwIfAborted(scheduled.signal)
+        if (!assembled.ok) throw new Error(assembled.error.message)
         await scheduled.assertCurrent(binding)
+        throwIfAborted(scheduled.signal)
         assertBench()
         scheduled.onAdmissionStarted?.()
         const result = await instance.start({ runId: scheduled.runId, agentDefinition,
           request: { schema: CHAT_REQUEST_SCHEMA, providerId: compact.providerId, model: compact.model,
             conversationId: identity.conversationId, messages: [{ id: 'fixture', role: 'user', text: input.text }], generationParameterSources: {} },
-          context: { schema: 'islemind.context-snapshot.v1', id: asContextSnapshotId(ids.next('context')), createdAt: Date.now(),
-            conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+          context: assembled.value.snapshot,
           onPersisted: ({ journalEntry }) => { if (journalEntry.type === 'stream.event') checkpointed = true },
         })
         if (!result.ok) throw new Error(result.error.message)
@@ -295,7 +314,8 @@ async function admitSchedule() {
     // saving any fixture; an insert-only Agent also fences a duplicate command.
     const agents = scheduleAgents()
     if (await owner.plans.get(identity.id) || await agents.get(identity.agentId)
-      || await conversationPersistence.loadRecord(identity.conversationId) || await runs.get(asAssistantRunId(ids.next('scheduled-run')))) {
+      || await conversationPersistence.loadRecord(identity.conversationId) || await contexts.get(asContextSnapshotId(ids.next('context')))
+      || await runs.get(asAssistantRunId(ids.next('scheduled-run')))) {
       throw new Error('Qualification schedule source or run already exists')
     }
     assertBench()
