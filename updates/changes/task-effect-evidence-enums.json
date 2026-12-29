@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "task-effect-evidence-enums",
+  "createdAtMs": 1798220133851,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/tasks/application/taskEffect.ts",
+    "src/modules/tasks/adapters/sqliteTaskEffects.test.ts",
+    "src/platform/native/androidFileOperations.ts",
+    "src/platform/native/androidFileOperations.test.ts"
+  ],
+  "texts": {
+    "en": "If a file operation returns an invalid status or effect, the task no longer treats it as a successful write or continues to the next operation. Task history also rejects invalid records after restart.",
+    "zh-CN": "文件操作返回的状态或结果格式异常时，任务不再误报写入成功或继续下一项操作。重启后，任务历史也会拒绝读取这类异常记录。",
+    "ja": "ファイル操作の状態や結果の形式が不正な場合、書き込みを成功とみなさず、次の操作に進みません。再起動後もタスク履歴は不正な記録を読み込みません。"
+  }
+}

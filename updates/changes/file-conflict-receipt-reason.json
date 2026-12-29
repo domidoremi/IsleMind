@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "file-conflict-receipt-reason",
+  "createdAtMs": 1798220861596,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/services/androidDeviceTools.ts",
+    "src/services/androidDeviceTools.test.ts",
+    "src/bootstrap/taskBoundToolEffects.test.ts"
+  ],
+  "texts": {
+    "en": "When a copy or move is skipped because the destination already exists, the task receipt now retains the reason.",
+    "zh-CN": "复制或移动文件因目标已存在而跳过时，任务回执会保留跳过原因。",
+    "ja": "コピー先または移動先に同名のファイルがあり操作をスキップした場合、タスクの記録にその理由が残ります。"
+  }
+}

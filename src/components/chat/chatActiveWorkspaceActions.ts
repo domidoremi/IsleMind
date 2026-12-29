@@ -5,7 +5,7 @@ import { isSameModelRoutingMemberEligible } from '@/bootstrap/providerRoutingGro
 import { sameModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
-import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
+import { captureConversationFeedbackGuard, reportConversationStopFailure } from '@/presentation/features/conversations/conversationFeedback'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { isConversationLocked } from '@/services/conversationLock'
@@ -77,9 +77,7 @@ export function useChatActiveWorkspaceActions({
       if (isSupersededConversationStop(stopping)) {
         onSuperseded?.()
       } else if (canReport()) {
-        const message = t('chat.stopFailedMessage')
-        const chat = useChatStore.getState()
-        if (chat.error !== message) chat.setError(message)
+        reportConversationStopFailure(conversationId, t('chat.stopFailedMessage'))
       }
       return false
     }

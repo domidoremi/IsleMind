@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "task-cancellation-admission-and-readback",
+  "createdAtMs": 1798224398076,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/mcpExecutionRuntime.ts",
+    "src/bootstrap/mcpApplicationConfirmation.test.ts",
+    "src/bootstrap/taskBoundToolRuntime.ts",
+    "src/bootstrap/taskBoundToolEffects.test.ts"
+  ],
+  "texts": {
+    "en": "Built-in settings tools now stop when a cancellation request is already recorded. If the app cannot verify the task after a file operation fails or is cancelled, it advises checking the task history before retrying.",
+    "zh-CN": "内置设置工具读到已记录的取消请求后，不再执行设置变更。文件操作失败或取消后，若无法核对任务记录，会提示先查看任务历史，避免重复操作。",
+    "ja": "キャンセル要求が記録されている場合、内蔵ツールは設定を変更しません。ファイル操作の失敗やキャンセル後にタスクの記録を確認できない場合は、再試行前にタスク履歴を確認するよう案内します。"
+  }
+}

@@ -46,6 +46,7 @@ export interface ContextOperationLogInput {
   model?: string
   options?: RuntimeLogOptions
   error?: unknown
+  signal?: AbortSignal
 }
 
 export async function logStorageOperationFailure(input: StorageOperationFailureInput): Promise<void> {
@@ -95,6 +96,8 @@ export async function logMcpOperation(input: McpOperationLogInput): Promise<void
 
 export async function logContextOperation(input: ContextOperationLogInput): Promise<void> {
   const options = input.options ?? await readStoredRuntimeLogOptions()
+  // A data reset can cancel the import before this write reaches the serialized log queue.
+  if (input.signal?.aborted) return
   await appendRuntimeLog('context.operation', {
     phase: input.phase,
     status: input.status,

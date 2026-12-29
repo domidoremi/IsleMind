@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-import-verify-catalog",
+  "createdAtMs": 1798284825000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/components/settings/ContextPanel.tsx",
+    "src/components/settings/ContextPanel.test.tsx"
+  ],
+  "texts": {
+    "en": "Knowledge imports now check the document list before reporting success. Pasted drafts are kept if the list cannot be read or the document has changed.",
+    "zh-CN": "导入知识文档后，核对列表中的文档再提示成功。读取失败或文档已变化时保留粘贴草稿。",
+    "ja": "ナレッジのインポート後、一覧で文書を確認してから成功をお知らせします。一覧を読み込めない場合や文書が変更された場合は、貼り付けた下書きを残します。"
+  }
+}

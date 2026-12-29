@@ -3,15 +3,15 @@ import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
 import { useAppTheme } from '@/hooks/useAppTheme'
-import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
-import { getConversationStoreRestoreRevision } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { useChatStore } from '@/store/chatStore'
+import { captureConversationFeedbackGuard, reportConversationStopFailure } from '@/presentation/features/conversations/conversationFeedback'
+import { isConversationStoreRevisionCurrent } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { useChatStore, type ChatErrorOwner } from '@/store/chatStore'
 
 import { CompressionBanner, ConversationHealthBanner } from './ChatStatusBanners'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 import { renderCompressionDetails, type CompressionSummary } from './compressionSummary'
-import { useChatMessageLifetime } from './useChatMessageLifetime'
+import { useAvailableConversationRevision, useChatMessageLifetime } from './useChatMessageLifetime'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { cancelConversationTask, type ConversationTaskStatusState } from './conversationTaskState'
@@ -69,16 +69,20 @@ export function ChatActiveStatusLayer({
 }: ChatActiveStatusLayerProps) {
   const { t } = useTranslation()
   const { isLiquidGlass } = useAppTheme()
-  const conversationError = useChatStore((state) => active ? state.error : null)
-  const setError = useChatStore((state) => state.setError)
   const pendingCancellation = useRef<(() => boolean) | null>(null)
   const [cancelling, setCancelling] = useState(false)
-  const restoreRevision = getConversationStoreRestoreRevision()
+  const restoreRevision = useAvailableConversationRevision()
+  const belongsHere = (owner?: ChatErrorOwner) => !owner ||
+    (owner.conversationId === activeConversation.id && owner.restoreRevision === restoreRevision)
+  const errorOwner = useChatStore(state => active ? state.errorOwner : undefined)
+  const conversationError = useChatStore(state => active && belongsHere(state.errorOwner) ? state.error : null)
   const isProjectedError = Boolean(conversationError && isConversationErrorProjected(activeConversation, conversationError))
   const incomingProgramError = conversationError && !isProjectedError
     ? conversationError
     : null
-  const [programError, setProgramError] = useState<string | null>(incomingProgramError)
+  const [notice, setNotice] = useState(() => incomingProgramError ? { message: incomingProgramError, owner: errorOwner } : null)
+  const noticeOwner = notice?.owner
+  const programError = notice && belongsHere(noticeOwner) ? notice.message : null
   const showTaskCard = Boolean(primaryConversationTask && !programError)
   const showCompressionBanner = Boolean(latestCompression?.metadata) && !programError && !primaryConversationTask && !providerHealth?.code
   const compressionDetails = useMemo(
@@ -89,7 +93,7 @@ export function ChatActiveStatusLayer({
   useLayoutEffect(() => {
     setCancelling(false)
     return () => { pendingCancellation.current = null }
-  }, [active, activeConversation.id, primaryConversationTask?.id, restoreRevision])
+  }, [active, activeConversation.id, primaryConversationTask?.id, primaryConversationTask?.messageId, restoreRevision])
 
   useLayoutEffect(() => {
     if (!showTaskCard) onTaskCardHeight(0)
@@ -107,25 +111,42 @@ export function ChatActiveStatusLayer({
     if (conversationError && isProjectedError) {
       // The message now owns this failure and its recovery. Retaining the global
       // copy would resurrect it as a program error when retry removes the message.
-      setProgramError((current) => current === conversationError ? null : current)
-      if (useChatStore.getState().error === conversationError) setError(null)
+      setNotice(current => current?.message === conversationError && current.owner === errorOwner ? null : current)
+      clearMatchingError(conversationError, errorOwner)
       return
     }
-    if (incomingProgramError) setProgramError(incomingProgramError)
-  }, [conversationError, incomingProgramError, isProjectedError, setError])
+    if (incomingProgramError) setNotice(current => current?.message === incomingProgramError && current.owner === errorOwner
+      ? current : { message: incomingProgramError, owner: errorOwner })
+  }, [conversationError, incomingProgramError, isProjectedError, errorOwner])
 
   const currentDismiss = useRef<(() => void) | null>(null)
   const dismissProgramError = useCallback(function dismiss() {
     if (!active || !programError || currentDismiss.current !== dismiss) return
-    setProgramError(null)
-    if (useChatStore.getState().error === programError) setError(null)
-  }, [active, programError, setError])
+    setNotice(null)
+    clearMatchingError(programError, noticeOwner)
+  }, [active, programError, noticeOwner])
 
   // A queued press belongs only to the banner that was visible when it began.
   useLayoutEffect(() => {
     currentDismiss.current = dismissProgramError
     return () => { currentDismiss.current = null }
   }, [dismissProgramError])
+
+  // A queued press belongs to one visible card. Progress updates keep the card
+  // but can change whether Stop targets a stream or a task activity.
+  const card = useMemo(() => ({}), [active, showTaskCard, activeConversation.id,
+    primaryConversationTask?.id, primaryConversationTask?.messageId, restoreRevision])
+  const currentCancel = useRef<{ card: object; run: () => Promise<void> } | null>(null)
+  useLayoutEffect(() => {
+    currentCancel.current = active && showTaskCard ? { card, run: cancelPrimaryConversationTask } : null
+    return () => { currentCancel.current = null }
+  })
+
+  function requestCancellation() {
+    const action = currentCancel.current
+    if (action?.card !== card || restoreRevision === null || !isConversationStoreRevisionCurrent(restoreRevision)) return
+    return action.run()
+  }
 
   async function cancelPrimaryConversationTask() {
     const task = primaryConversationTask
@@ -152,8 +173,8 @@ export function ChatActiveStatusLayer({
     setCancelling(false)
     if (failed && !superseded && canReport()) {
       const message = t('chat.stopFailedMessage')
-      setProgramError(message)
-      if (useChatStore.getState().error !== message) setError(message)
+      const owner = reportConversationStopFailure(activeConversation.id, message)
+      setNotice({ message, owner })
     }
   }
 
@@ -179,7 +200,7 @@ export function ChatActiveStatusLayer({
           onHeightChange={onTaskCardHeight}
           compact={compactViewport}
           cancelling={cancelling}
-          onCancel={cancelPrimaryConversationTask}
+          onCancel={requestCancellation}
           onRepairAgentEvidence={repairAgentEvidenceFromMessage}
           onConfirmAction={confirmActionFromMessage}
         />
@@ -267,6 +288,11 @@ function ActiveCompressionBanner({ active, conversationId, dialog, markChromeAct
     dialog.notice({ title: t(compression.titleKey), message: details, signal })
   }
   return <CompressionBanner compression={compression} onOpenDetails={openDetails} compact={compactViewport} />
+}
+
+function clearMatchingError(message: string, owner?: ChatErrorOwner) {
+  const state = useChatStore.getState()
+  if (state.error === message && state.errorOwner === owner) state.setError(null)
 }
 
 function isConversationErrorProjected(

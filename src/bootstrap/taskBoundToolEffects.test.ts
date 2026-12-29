@@ -1,5 +1,11 @@
-import { asAssistantRunId, asContextSnapshotId, asTaskId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
-import { createModelOperationAuthorizationPolicy, createTaskRuntime, type Task, type TaskJournalEntry, type TaskPersistence } from '@/modules/tasks'
+import { asAssistantRunId, asContextSnapshotId, asTaskId, CHAT_REQUEST_SCHEMA, projectProcessTrace, redactSensitiveText, type ChatRequest, type ProcessTrace } from '@/core'
+import { createModelOperationAuthorizationPolicy, createTaskRuntime, createWorkflowRuntime, createWorkflowStepExecutor,
+  DEFAULT_WORKFLOW_RUN_LIMITS, type Task, type TaskJournalEntry, type TaskPersistence, type WorkflowCompletionRun } from '@/modules/tasks'
+import { buildConversationChatWorkflowAssistantMessagePatch } from '@/modules/conversations'
+import { getWorkflowContinuationActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
+import { completeWorkflowRun } from './workflowCompletion'
+import { formatWorkflowToolFailureDetails } from './workflowFailure'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, WORK_ARTIFACT_TOOL_MANIFEST, type ConversationToolCatalogManifest, type ExternalToolExecutionResult } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { createAgentDefinition, createAssistantRuntime, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun } from '@/modules/assistant-runtime'
@@ -254,12 +260,201 @@ test.each(['success', 'cancelled', 'commit-failed'] as const)('durable %s effect
   expect(first.observation.output).toContain(scenario === 'commit-failed' ? '"missing":1' : '"applied":1')
   expect(first.observation.ok).toBe(scenario === 'success')
   if (scenario === 'cancelled') expect(first.observation.errorCode).toBe('cancelled')
-  if (scenario === 'commit-failed') expect(first.observation.errorCode).toBe('evidence_insufficient')
+  if (scenario === 'commit-failed') {
+    expect(first.observation.errorCode).toBe('evidence_insufficient')
+    expect(first.observation.output).toContain('did not complete with durable evidence')
+  }
   const again = await runtime.executeExternal({ ...input, options: { userConfirmed: true } })
   expect(executeAndroidTool).toHaveBeenCalledTimes(1)
   expect(again.observation.output).toContain('Durable local effects')
   expect(again.observation.ok).toBe(scenario === 'success')
 })
+
+test.each(['cancelled', 'failed', 'missing'] as const)(
+  'unavailable task readback after a file write does not hide the retry warning: %s', async scenario => {
+    const store = createStore(); let now = 1
+    const controller = new AbortController()
+    const get = store.get.bind(store)
+    const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+      await options.effects.begin(intent)
+      await options.effects.settle(scenario === 'cancelled' ? receipt : { ...receipt, status: 'failed', effect: 'partial' })
+      if (scenario === 'cancelled') controller.abort()
+      store.get = async () => {
+        if (scenario === 'missing') return undefined
+        throw new Error('private database error')
+      }
+      return result()
+    })
+    const unavailable = async () => { throw new Error('unexpected transport') }
+    const runtime = createTaskBoundToolRuntime({
+      createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+        clock: { now: () => ++now }, ids: { next: () => 'unavailable-readback' } }),
+      listToolManifests: async () => [tool], executeAndroidTool,
+      executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+    })
+    const input = { stepId: 'unavailable-readback', request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+    const { observation } = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+    expect(observation).toMatchObject({ ok: false, metadata: { taskId: 'unavailable-readback' },
+      errorCode: scenario === 'cancelled' ? 'cancelled' : 'evidence_insufficient' })
+    expect(observation.metadata?.taskStatus).toBe(scenario === 'cancelled' ? 'cancelled' : undefined)
+    expect(observation.output).toContain('Inspect the Tasks ledger')
+    expect(observation.output).toContain('do not automatically replay')
+    expect(observation.output).not.toContain('adapter claimed success')
+    expect(observation.output).not.toContain('private database error')
+    store.get = get
+    const again = await runtime.executeExternal(input)
+    expect(again.observation.output).toContain(scenario === 'cancelled' ? '"applied":1' : '"partial":1')
+    expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  },
+)
+
+test.each([
+  ['confirmation', 'cancelled'], ['admission', 'cancelled'], ['confirmation', 'failed'],
+  ['admission', 'unreadable'], ['confirmation', 'missing'], ['confirmation', 'wrong-run'],
+  ['confirmation', 'succeeded'], ['admission', 'succeeded'],
+  ['confirmation', 'success-unreadable'], ['admission', 'success-revoked'],
+] as const)('a duplicate at %s reports the existing file receipt without dispatching twice: %s', async (phase, scenario) => {
+  const store = createStore(); let now = 1
+  const succeeded = scenario === 'succeeded' || scenario === 'success-unreadable' || scenario === 'success-revoked'
+  const waiting = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const pause = async () => { waiting.resolve(); await release.promise }
+  const write = store.appendAndSave.bind(store)
+  store.appendAndSave = async (entry, task) => {
+    await write(entry, task)
+    // The task is already visible to another caller before create returns.
+    if (phase === 'confirmation' && entry.type === 'task.created') await pause()
+  }
+  const controller = new AbortController()
+  const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+    await options.effects.begin(intent)
+    await options.effects.settle(succeeded ? receipt
+      : { ...receipt, status: scenario === 'failed' ? 'failed' : 'cancelled', effect: 'partial' })
+    if (scenario !== 'failed' && !succeeded) controller.abort()
+    return result()
+  })
+  const unavailable = async () => { throw new Error('unexpected transport') }
+  const runtime = createTaskBoundToolRuntime({
+    createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+      clock: { now: () => ++now }, ids: { next: () => 'shared-file' } }),
+    async beforeTaskExecution(input) { if (phase === 'admission' && !input.options.signal) await pause() },
+    listToolManifests: async () => [tool], executeAndroidTool,
+    executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+  })
+  const input = { stepId: 'shared-file', assistantRunId: asAssistantRunId('run-1'),
+    request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+  const delayed = runtime.executeExternal(input)
+  await waiting.promise
+  try {
+    const winner = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+    expect(winner.observation.output).toContain(succeeded ? '"applied":1' : '"partial":1')
+    if (scenario === 'unreadable' || scenario === 'success-unreadable') {
+      store.list = async () => { throw new Error('private journal error') }
+    }
+    if (scenario === 'success-revoked') {
+      const list = store.list.bind(store)
+      store.list = async id => { input.options.userConfirmed = false; return list(id) }
+    }
+    if (scenario === 'missing') store.get = async () => undefined
+    if (scenario === 'wrong-run') {
+      const task = await store.get(asTaskId('shared-file'))
+      if (!task) throw new Error('Expected a persisted task')
+      store.get = async () => ({ ...task, runId: asAssistantRunId('other-run') })
+    }
+  } finally { release.resolve() }
+  const { observation } = await delayed
+  expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  if (scenario === 'succeeded') {
+    expect(observation).toMatchObject({ ok: true, status: 'done', metadata: { taskStatus: 'succeeded', replayed: true } })
+    expect(observation.output).toContain('"applied":1')
+    return
+  }
+  expect(observation.ok).toBe(false)
+  expect(observation.output).not.toMatch(/private journal error|adapter claimed success/)
+  if (succeeded) {
+    expect(observation.errorCode).toBe(scenario === 'success-revoked' ? 'permission_required' : 'evidence_insufficient')
+    expect(observation.metadata?.taskStatus).toBe('succeeded')
+    expect(observation.output).not.toContain('"applied":1')
+  } else if (scenario === 'missing' || scenario === 'wrong-run') {
+    expect(observation.errorCode).toBe('evidence_insufficient')
+    expect(observation.metadata?.taskStatus).toBeUndefined()
+    expect(observation.output).toContain('do not automatically replay')
+    expect(observation.output).not.toContain('"partial":1')
+  } else {
+    expect(observation).toMatchObject(scenario === 'failed'
+      ? { status: 'error', errorCode: 'execution_failed', metadata: { taskStatus: 'failed' } }
+      : { status: 'skipped', errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+    if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger')
+    else expect(observation.output).toContain('"partial":1')
+  }
+})
+
+test.each(['recorded', 'unreadable', 'cancel-write-failed', 'cancel-store-unavailable'] as const)(
+  'cancellation during a running task lookup keeps file effect feedback: %s', async scenario => {
+    const store = createStore(); let now = 1
+    const recorded = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+      await options.effects.begin(intent)
+      await options.effects.settle(receipt)
+      recorded.resolve()
+      await release.promise
+      return result()
+    })
+    const unavailable = async () => { throw new Error('unexpected transport') }
+    const runtime = createTaskBoundToolRuntime({
+      createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+        clock: { now: () => ++now }, ids: { next: () => 'cancel-at-lookup' } }),
+      listToolManifests: async () => [tool], executeAndroidTool,
+      executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+    })
+    const input = { stepId: 'cancel-at-lookup', request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+    const first = runtime.executeExternal(input)
+    await recorded.promise
+    const controller = new AbortController()
+    const lookup = store.findByIdempotencyKey.bind(store)
+    store.findByIdempotencyKey = async key => {
+      const existing = await lookup(key)
+      if (existing?.status === 'running') controller.abort()
+      return existing
+    }
+    const write = store.appendAndSave.bind(store)
+    const list = store.list.bind(store)
+    if (scenario === 'unreadable') store.list = async () => { throw new Error('read failed') }
+    const get = store.get.bind(store)
+    if (scenario === 'cancel-write-failed' || scenario === 'cancel-store-unavailable') store.appendAndSave = async (entry, task) => {
+      if (entry.type === 'task.cancelled') {
+        if (scenario === 'cancel-store-unavailable') store.get = async () => { throw new Error('read failed') }
+        throw new Error('disk full')
+      }
+      await write(entry, task)
+    }
+    try {
+      const { observation } = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+      if (scenario === 'cancel-store-unavailable') {
+        expect(observation).toMatchObject({ ok: false, errorCode: 'evidence_insufficient', metadata: { taskId: 'cancel-at-lookup' } })
+        expect(observation.metadata?.taskStatus).toBeUndefined()
+        expect(observation.output).toContain('do not automatically replay')
+      } else {
+        expect(observation).toMatchObject(scenario === 'cancel-write-failed'
+          ? { ok: false, errorCode: 'execution_failed', metadata: { taskStatus: 'running' } }
+          : { ok: false, errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+        if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger before retrying')
+        else {
+          expect(observation.output).toContain('"applied":1')
+          expect(observation.output).toContain('not permission to replay')
+        }
+      }
+    } finally {
+      store.get = get
+      store.appendAndSave = write
+      store.list = list
+      release.resolve()
+      await first
+    }
+    expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  },
+)
 
 test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-during-admission', 'matching'] as const)(
   'binds authentic authorization to the actual execution request: %s', async mismatch => {
@@ -307,7 +502,78 @@ test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-du
 // confirmations, Tasks, Android service and native-port parser run together;
 // these are not ART/SAF, SQLite or production-app execution claims.
 const nativeFiles = { fileOperationVersion: 1, executeFileOperation: jest.fn(), cancelFileOperation: jest.fn(async () => true) }
-test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resume'] as const)(
+test.each(['apply', 'undo', 'partial first copy'] as const)(
+  'partial Android failure keeps the ledger check in the workflow, chat and continuation: %s', async scenario => {
+    const previousOS = Platform.OS
+    const previousNativeFiles = NativeModules.AndroidDeviceTools
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true })
+    NativeModules.AndroidDeviceTools = nativeFiles
+    try {
+      const firstFailed = scenario === 'partial first copy'
+      const undo = scenario === 'undo'
+      const manifest = listAndroidDeviceToolManifests().find(item => item.id === (undo ? 'android:files.undo_operations' : 'android:files.apply_operations'))
+      if (!manifest) throw new Error('Missing Android file tool')
+      const root = 'content://fixture/tree/root'
+      const operations = [1, 2, 3].map(i => ({ id: 'op-' + i, action: firstFailed ? 'copy' : 'move',
+        sourceUri: root + '/document/item-' + i, sourceParentUri: root, targetParentUri: root + '/document/archive',
+        targetName: 'file-' + i, requiresUserConfirmation: true, createdAt: 1 }))
+      nativeFiles.executeFileOperation.mockReset().mockImplementation(async (requestId, action, input) => {
+        const targetUri = root + '/document/archive/' + input.targetName
+        if (firstFailed || input.targetName === 'file-2') return { requestId, action, status: 'failed', reason: 'io_error',
+          effect: firstFailed ? 'partial' : 'none', bytesCopied: firstFailed ? 42 : 0 }
+        return { requestId, action, status: 'succeeded', effect: 'applied', bytesCopied: 0, targetUri,
+          data: { ok: true, status: 'done', targetUri } }
+      })
+      const persistence = createStore()
+      let now = 1
+      const clock = { now: () => ++now }
+      const unavailable = async () => { throw new Error('unexpected transport') }
+      const runtime = createTaskBoundToolRuntime({
+        createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence, policyEvaluator, clock, ids: { next: () => 'partial-files' } }),
+        listToolManifests: async () => [manifest], executeAndroidTool: executeAndroidDeviceTool,
+        executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+      })
+      const executeStep = createWorkflowStepExecutor({ clock, projectTrace: projectProcessTrace, redactText: redactSensitiveText,
+        executeTool: async ({ stepId, request, options }) => (await runtime.executeExternal({ stepId, request,
+          options: { userConfirmed: options.userConfirmed, intentVisible: options.intentVisible } })).observation,
+      })
+      const step = await executeStep({ id: 'files', title: 'Files', userConfirmed: true, intentVisible: true,
+        toolRequest: { toolId: manifest.id, name: manifest.name, source: 'android', arguments: undo ? { undoOperations: operations } : { operations } } })
+      expect(step.observation).toMatchObject({ errorCode: 'execution_failed', output: expect.stringContaining('Durable local effects'),
+        diagnostic: { metadata: { taskStatus: 'failed', partialFailure: true, applied: firstFailed ? 0 : 1 } } })
+      const details = formatWorkflowToolFailureDetails(step)
+      expect(details).toContain('Applied before failure: ' + (firstFailed ? 0 : 1))
+      expect(details).toContain('Failed operation: ' + (firstFailed ? 'op-1' : 'op-2'))
+      expect(details).toContain('Durable local effects')
+      if (undo) expect(details).not.toContain('Undo operations available:')
+      const run: WorkflowCompletionRun<ProcessTrace> = { id: 'files-run', startedAt: 1, status: 'running', steps: [step], traces: step.trace }
+      for (const outputCharLimit of [4800, 512]) {
+        const completed = completeWorkflowRun({ run, runtime: createWorkflowRuntime({ ...run, goal: 'Move files' }),
+          status: 'error', failureCode: 'execution_failed', finalOutput: details, limits: { ...DEFAULT_WORKFLOW_RUN_LIMITS, outputCharLimit } })
+        const patch = buildConversationChatWorkflowAssistantMessagePatch({ handled: true, status: 'error', failureCode: 'execution_failed',
+          content: completed.run.finalOutput ?? '', traces: [...completed.run.traces] })
+        expect(patch.content.length).toBeLessThanOrEqual(outputCharLimit)
+        const visible = readVisibleChatMessageText({ role: 'assistant', ...patch }, key => key.endsWith('error.default') ? 'Request failed' : key)
+        expect(visible).toContain('Applied before failure: ' + (firstFailed ? 0 : 1))
+        const continuation = getWorkflowContinuationActionFromMessage(patch)
+        if (continuation?.reason !== 'failed') throw new Error('Expected a failed workflow continuation')
+        expect(patch.content.match(/Next step:/g)).toHaveLength(1)
+        for (const text of [visible, continuation.suggestedUserPrompt]) {
+          expect(text).toContain('Tasks ledger')
+          expect(text).toContain('Do not rerun the batch')
+          expect(text).not.toContain('retry only the failed workflow path')
+        }
+      }
+      expect(nativeFiles.executeFileOperation).toHaveBeenCalledTimes(firstFailed ? 1 : 2)
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true })
+      if (previousNativeFiles === undefined) delete NativeModules.AndroidDeviceTools
+      else NativeModules.AndroidDeviceTools = previousNativeFiles
+    }
+  },
+)
+
+test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'conflict', 'invalid-receipt', 'pause-resume'] as const)(
   'Harness → authorization → Tasks → Android port → receipts: %s (host)', async scenario => {
     const previousOS = Platform.OS
     const previousNativeFiles = NativeModules.AndroidDeviceTools
@@ -330,6 +596,10 @@ test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resum
         && (entry.data?.intent as { id?: string })?.id === requestId)).toBe(true)
       enter()
       if (scenario === 'cancelled') await released
+      if (scenario === 'conflict' || scenario === 'invalid-receipt') {
+        return { requestId, action, status: 'succeeded', effect: 'none', bytesCopied: 0,
+          data: { ok: false, status: scenario === 'conflict' ? 'skipped' : ['skipped'], reason: 'target_exists' } }
+      }
       const failed = scenario === 'failed' || scenario === 'cancelled'
       const targetUri = `${root}/document/${input.targetName}`
       return { requestId, action, status: scenario === 'cancelled' ? 'cancelled' : failed ? 'failed' : 'succeeded',
@@ -433,6 +703,16 @@ test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resum
       if (scenario === 'declined' || scenario === 'expired') {
         expect(receipts).toEqual([expect.objectContaining({ status: 'rejected', code: `confirmation_${scenario}` }), expect.objectContaining({ code: 'batch_stopped' })])
         expect(effects).toHaveLength(0); expect(taskIds.size).toBe(0)
+      } else if (scenario === 'conflict' || scenario === 'invalid-receipt') {
+        const conflict = scenario === 'conflict'
+        expect(effects).toEqual([expect.objectContaining(conflict
+          ? { status: 'skipped', effect: 'none', reason: 'target_exists' }
+          : { status: 'failed', effect: 'uncertain', reason: 'invalid_receipt' })])
+        expect(receipts[0]).toMatchObject({ status: 'failed', output: expect.stringContaining(conflict ? '"skipped":1' : '"uncertain":1') })
+        expect(receipts[0]).toMatchObject({ output: expect.not.stringContaining('did not complete with durable evidence') })
+        if (conflict) expect(receipts[0]).toMatchObject({ output: expect.stringContaining('destination already exists') })
+        expect(receipts[1]).toMatchObject({ code: 'batch_stopped' })
+        expect(nativeFiles.executeFileOperation).toHaveBeenCalledTimes(1)
       } else if (scenario === 'failed' || scenario === 'cancelled') {
         expect(effects).toEqual([expect.objectContaining({ status: scenario, effect: 'partial', bytesCopied: 4096 })])
         expect(receipts[0]).toMatchObject({ status: scenario, output: expect.stringContaining('"partial":1') })

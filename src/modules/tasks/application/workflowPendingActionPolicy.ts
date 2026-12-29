@@ -170,12 +170,61 @@ export function createWorkflowPendingActionPolicy(
             requestSnapshot.serializedArguments,
             dependencies,
           );
-    const safeResumeRequest = canPersistResumeRequest(requestSnapshot)
-      ? createResumeToolRequest(requestSnapshot)
-      : undefined;
-    const resumeToolRequest =
-      reason === "permission_required" ? safeResumeRequest : undefined;
     const actionLabel = toolName ?? toolId ?? "agent tool";
+    const stepAttribution = dependencies.projectStepAttribution(step);
+    const context = {
+      id: `agent-pending-${stableHash(`${runId}:${step.id}:${actionLabel}`)}`,
+      reason,
+      toolName,
+      toolId,
+      serverId,
+      source,
+      permission,
+      argumentsPreview,
+      ...stepAttribution,
+      createdAt: dependencies.clock.now(),
+    };
+    if (isAndroidFileResultReview(context)) {
+      const review = dependencies.localize(
+        "agentTasks.effectReview",
+        undefined,
+        "The change may be partial or unknown. Inspect the target before any new request; this receipt is not permission to retry.",
+      );
+      const result = dependencies.redactText(
+        step.observation?.output.trim() ?? "",
+      );
+      const prompt = [
+        "Check the operation receipts and inspect the target files. Do not repeat or undo any file changes. Report only what you can verify.",
+        `Tool: ${actionLabel}`,
+        result ? `Previous result: ${result}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return {
+        ...context,
+        title: dependencies.localize(
+          "agentTasks.recoveryTitle",
+          undefined,
+          "Operation outcome unknown",
+        ),
+        summary: dependencies.clampText(
+          result || review,
+          PENDING_ACTION_TEXT_LIMIT,
+        ),
+        confirmable: false,
+        blockedReason: review,
+        repairStrategy: review,
+        suggestedUserPrompt: dependencies.appendPendingActionPromptContext(
+          dependencies.clampText(prompt, PENDING_ACTION_TEXT_LIMIT),
+          stepAttribution,
+        ),
+      };
+    }
+
+    const resumeToolRequest =
+      reason === "permission_required" && canPersistResumeRequest(requestSnapshot)
+        ? createResumeToolRequest(requestSnapshot)
+        : undefined;
     const androidCopy =
       source === "android"
         ? buildAndroidPendingActionCopy(
@@ -197,7 +246,6 @@ export function createWorkflowPendingActionPolicy(
     const fallbackSummary =
       step.observation?.output ||
       `The workflow needs confirmation before ${actionLabel} can run.`;
-    const stepAttribution = dependencies.projectStepAttribution(step);
     const suggestedUserPrompt =
       reason === "evidence_insufficient"
         ? dependencies.appendPendingActionPromptContext(
@@ -230,8 +278,7 @@ export function createWorkflowPendingActionPolicy(
             );
 
     return {
-      id: `agent-pending-${stableHash(`${runId}:${step.id}:${actionLabel}`)}`,
-      reason,
+      ...context,
       title:
         androidCopy?.title ??
         (reason === "evidence_insufficient"
@@ -245,19 +292,11 @@ export function createWorkflowPendingActionPolicy(
         ),
         PENDING_ACTION_TEXT_LIMIT,
       ),
-      toolName,
-      toolId,
-      serverId,
-      source,
-      permission,
-      argumentsPreview,
       confirmable: Boolean(resumeToolRequest),
       resumeToolRequest,
       blockedReason,
       repairStrategy,
-      ...stepAttribution,
       suggestedUserPrompt,
-      createdAt: dependencies.clock.now(),
     };
   };
 
@@ -265,13 +304,7 @@ export function createWorkflowPendingActionPolicy(
     buildPendingAction,
     formatPendingActionOutput(pendingAction, fallback) {
       if (!pendingAction) return fallback;
-      return [
-        dependencies.localize(
-          "messageBubble.agentPendingOutputTitle",
-          undefined,
-          "Action needs confirmation.",
-        ),
-        pendingAction.title,
+      const details = [
         pendingAction.stepTitle
           ? dependencies.localize(
               "messageBubble.agentPendingOutputStep",
@@ -286,6 +319,28 @@ export function createWorkflowPendingActionPolicy(
               "Details: {{details}}",
             )
           : "",
+      ];
+      if (isAndroidFileResultReview(pendingAction)) {
+        // Keep the review instruction visible even at the shortest output limit.
+        return [
+          pendingAction.title,
+          pendingAction.blockedReason !== pendingAction.summary
+            ? pendingAction.blockedReason
+            : "",
+          pendingAction.summary,
+          ...details,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      return [
+        dependencies.localize(
+          "messageBubble.agentPendingOutputTitle",
+          undefined,
+          "Action needs confirmation.",
+        ),
+        pendingAction.title,
+        ...details,
         pendingAction.confirmable
           ? dependencies.localize(
               "messageBubble.agentPendingOutputConfirmable",
@@ -304,6 +359,21 @@ export function createWorkflowPendingActionPolicy(
         .join("\n");
     },
   };
+}
+
+function isAndroidFileResultReview(
+  action: Pick<WorkflowPendingAction, "reason" | "source" | "toolName" | "toolId">,
+): boolean {
+  if (action.reason !== "evidence_insufficient" || action.source !== "android") {
+    return false;
+  }
+  const ref = action.toolName ?? action.toolId;
+  return (
+    ref === "android.files.apply_operations" ||
+    ref === "android:files.apply_operations" ||
+    ref === "android.files.undo_operations" ||
+    ref === "android:files.undo_operations"
+  );
 }
 
 function buildEvidenceInsufficientSuggestedPrompt(

@@ -283,14 +283,15 @@ describe('persisted local-model failure presence', () => {
     f.assertReadOnly(original)
   })
 
-  test.each(['downloaded', 'bundled'] as const)('retains active %s status precedence over an own empty-message failure', async source => {
+  test.each(['downloaded', 'bundled'] as const)('verifies the selected %s source before giving active status precedence over an own empty-message failure', async source => {
     const f = literalSetup([standardId], {
       records: { [standardId]: literalRecord(standardId) }, failed: { [standardId]: '' },
     })
     const original = f.raw()
     await expect(f.policy.listModelViews({ localEmbeddingModelId: standardId, localEmbeddingModelSource: source }))
       .resolves.toEqual([expect.objectContaining({ status: 'enabled', source, active: true })])
-    expect(f.verify).not.toHaveBeenCalled()
+    expect(f.verify).toHaveBeenCalledTimes(1)
+    expect(f.verify).toHaveBeenCalledWith(f.policy.requireModel(standardId), source, undefined)
     f.assertReadOnly(original)
   })
 

@@ -1,4 +1,5 @@
-import { AbortController as NativeAbortController } from 'abort-controller'
+import { AbortController as NativeAbortController, AbortSignal as NativeAbortSignal } from 'abort-controller'
+import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { getProviderConfigIssue } from '@/types/providerBaseUrls'
 import { isChatReasoningReplay } from '@/core'
@@ -10,6 +11,18 @@ import { extractUsage } from './providerUsage'
 import { providerRequestHasRouteBoundContinuation } from './providerRuntimeFallback'
 import { createProviderFallbackCandidateBuilder } from './providerFallbackCandidates'
 import { createProviderRegistry, DEFAULT_PROVIDER_CAPABILITIES } from './providerRegistry'
+
+const originalAbortController = globalThis.AbortController
+const originalAbortSignal = globalThis.AbortSignal
+beforeEach(() => {
+  // Model Expo's paired controller and composite-signal implementation.
+  globalThis.AbortController = NativeAbortController as unknown as typeof AbortController
+  globalThis.AbortSignal = installAbortSignalPatch(NativeAbortSignal as unknown as typeof AbortSignal)
+})
+afterEach(() => {
+  globalThis.AbortController = originalAbortController
+  globalThis.AbortSignal = originalAbortSignal
+})
 
 const parser = createProviderStreamParsingPolicy({
   translate: (key) => key,
@@ -188,12 +201,15 @@ describe('official Cohere transcription request requirements', () => {
     expect(form.fields.map(([name]) => name)).toEqual(['model', 'file'])
   })
 
-  it('passes the React Native signal to the selected transcription request', async () => {
+  it('forwards React Native cancellation to the selected transcription request', async () => {
     const controller = new NativeAbortController()
     const signal = controller.signal as unknown as AbortSignal
     await expect(adapter.transcribe({ ...input, signal })).resolves.toBe('Synthetic transcript')
     expect(request).toHaveBeenCalledTimes(1)
-    expect(request.mock.calls[0][1]?.signal).toBe(signal)
+    const transportSignal = request.mock.calls[0][1]?.signal
+    expect(transportSignal?.aborted).toBe(false)
+    controller.abort()
+    expect(transportSignal?.aborted).toBe(true)
   })
 
   it('does not dispatch transcription when the React Native signal is already aborted', async () => {
@@ -225,7 +241,10 @@ describe('speech request cancellation', () => {
     const signal = cancellable ? controller.signal as unknown as AbortSignal : undefined
     await expect(adapter.synthesize({ provider, text: 'Synthetic answer', signal })).resolves.toBe('SUQz')
     expect(request.mock.calls[0][0]).toBe('https://example.test/v1/audio/speech')
-    expect(request.mock.calls[0][1]?.signal).toBe(signal)
+    const transportSignal = request.mock.calls[0][1]?.signal
+    expect(transportSignal?.aborted).toBe(false)
+    controller.abort()
+    expect(transportSignal?.aborted).toBe(cancellable)
   })
 
   it('does not dispatch speech synthesis after its owner has already cancelled', async () => {

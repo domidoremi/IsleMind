@@ -12,6 +12,10 @@ const SENSITIVE_QUERY_PARAM_PATTERN = /([?&]([^=&#\s]+)=)([^&#\s]+)/gi
 const SENSITIVE_ASSIGNMENT_PATTERN = /((?:^|[\s,;])(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret|token|password|credential)\s*[:=]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})/gi
 const SETTINGS_STORAGE_KEY = '@islemind/settings'
 let runtimeLogMutationChain: Promise<unknown> = Promise.resolve()
+// Track when a stored settings read began without adding fields to the caller's options.
+const settingsReadEpoch = new WeakMap<RuntimeLogOptions, number>()
+let requestedClearEpoch = 0
+let successfulClearEpoch = 0
 
 export type RuntimeLogEvent =
   | 'upstream.request'
@@ -59,17 +63,21 @@ export interface RuntimeLogInfo {
   path: string
   exists: boolean
   size: number
+  unavailable?: true
 }
 
 export async function readStoredRuntimeLogOptions(): Promise<RuntimeLogOptions> {
+  const epoch = requestedClearEpoch
   try {
     const raw = await AsyncStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!raw) return { enabled: false }
     const settings = JSON.parse(raw) as Partial<Settings>
-    return {
+    const options: RuntimeLogOptions = {
       enabled: settings.runtimeLogEnabled === true,
       maxBytes: typeof settings.runtimeLogMaxBytes === 'number' ? settings.runtimeLogMaxBytes : undefined,
     }
+    settingsReadEpoch.set(options, epoch)
+    return options
   } catch {
     return { enabled: false }
   }
@@ -89,29 +97,33 @@ export async function getRuntimeLogInfo(): Promise<RuntimeLogInfo> {
       size: info.exists && 'size' in info && typeof info.size === 'number' ? info.size : 0,
     }
   } catch {
-    return { path, exists: false, size: 0 }
+    return { path, exists: false, size: 0, unavailable: true }
   }
 }
 
-export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
+export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnError?: boolean }): Promise<string> {
   const path = getRuntimeLogPath()
   const normalizedMax = normalizeMaxBytes(maxBytes)
   try {
     const info = await FileSystem.getInfoAsync(path)
     if (!info.exists) return ''
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
-    return await readRuntimeLogTail(path, size, normalizedMax)
-  } catch {
+    const text = await readRuntimeLogTail(path, size, normalizedMax)
+    if (options?.throwOnError && size > normalizedMax && !text) throw new Error('No complete runtime log entry in the requested range')
+    return text
+  } catch (error) {
+    if (options?.throwOnError) throw error
     return ''
   }
 }
 
 export async function clearRuntimeLog(): Promise<void> {
   const path = getRuntimeLogPath()
+  const epoch = ++requestedClearEpoch
   await enqueueRuntimeLogMutation(async () => {
     const info = await FileSystem.getInfoAsync(path)
-    if (!info.exists) return
-    await FileSystem.deleteAsync(path, { idempotent: true })
+    if (info.exists) await FileSystem.deleteAsync(path, { idempotent: true })
+    successfulClearEpoch = epoch
   })
 }
 
@@ -130,7 +142,16 @@ export async function appendRuntimeLog(event: RuntimeLogEvent, data: Record<stri
     level: resolveRuntimeLogLevel(event, redactedData),
   }
   try {
-    await enqueueRuntimeLogMutation(() => writeRuntimeLogLine(uri, `${JSON.stringify(entry)}\n`, maxBytes))
+    await enqueueRuntimeLogMutation(async () => {
+      // A clear ahead of us may still fail; decide only after it settles.
+      const epoch = settingsReadEpoch.get(options)
+      if (epoch !== undefined && epoch < successfulClearEpoch) return
+      const line = `${JSON.stringify(entry)}\n`
+      const boundedLine = utf8ByteLength(line) <= maxBytes
+        ? line
+        : `${JSON.stringify({ schema: SCHEMA, ts: entry.ts, event, level: entry.level, truncated: true })}\n`
+      await writeRuntimeLogLine(uri, boundedLine, maxBytes)
+    })
   } catch {
     // Logging must not change the chat request result.
   }
@@ -216,6 +237,7 @@ async function readRuntimeLogTail(uri: string, size: number, maxBytes: number): 
     position: position - leadingBytes,
     length: maxBytes + leadingBytes,
   })
+  if (size > 0 && !text) throw new Error('Runtime log read returned no bytes')
   if (position === 0) return text
   const binary = trimLeadingPartialLine(atob(text))
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
@@ -230,9 +252,7 @@ function enqueueRuntimeLogMutation<T>(task: () => Promise<T>): Promise<T> {
 
 async function writeRuntimeLogLine(uri: string, line: string, maxBytes: number): Promise<void> {
   const info = await FileSystem.getInfoAsync(uri)
-  const existing = info.exists && 'size' in info && typeof info.size === 'number'
-    ? await readRuntimeLogTail(uri, info.size, maxBytes).catch(() => '')
-    : ''
+  const existing = info.exists ? await readRuntimeLogTail(uri, info.size, maxBytes) : ''
   const combined = trimToMaxBytes(`${existing}${line}`, maxBytes)
   await FileSystem.writeAsStringAsync(uri, combined, { encoding: FileSystem.EncodingType.UTF8 })
 }
@@ -245,7 +265,7 @@ function trimToMaxBytes(value: string, maxBytes: number): string {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = `${lines[index]}\n`
     const lineSize = utf8ByteLength(line)
-    if (size + lineSize > maxBytes && kept.length) break
+    if (size + lineSize > maxBytes) break
     size += lineSize
     kept.unshift(line)
   }

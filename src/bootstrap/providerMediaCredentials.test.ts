@@ -1,4 +1,5 @@
-import { AbortController as NativeAbortController } from 'abort-controller'
+import { AbortController as NativeAbortController, AbortSignal as NativeAbortSignal } from 'abort-controller'
+import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { embedProviderText, synthesizeProviderSpeech, transcribeProviderAudio } from './providerRuntime'
 import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
@@ -61,7 +62,7 @@ it('uses the configured key for embeddings and blocks a disabled pool before dis
   const p = provider()
   p.models = ['text-embedding-3-small']
   p.capabilities!.embeddings = true
-  mockRequest.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ embedding: [0.1, 0.2] }] }) })
+  mockRequest.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ data: [{ embedding: [0.1, 0.2] }] }) })
   await expect(embedProviderText(p, 'Test')).resolves.toMatchObject({ embedding: [0.1, 0.2] })
   expect(mockRequest.mock.calls[0][2].headers.Authorization).toBe('Bearer preferred-key')
   p.credentialGroups!.forEach(group => { group.enabled = false })
@@ -125,7 +126,19 @@ it('asks transport to cancel an in-flight transcription and records it as cancel
 })
 
 describe.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
-  '%s media response cancellation', (_runtime, Controller) => {
+  '%s media response cancellation', (runtime, Controller) => {
+    const originalAbortController = globalThis.AbortController
+    const originalAbortSignal = globalThis.AbortSignal
+    beforeEach(() => {
+      if (runtime !== 'React Native') return
+      globalThis.AbortController = NativeAbortController as unknown as typeof AbortController
+      globalThis.AbortSignal = installAbortSignalPatch(NativeAbortSignal as unknown as typeof AbortSignal)
+    })
+    afterEach(() => {
+      globalThis.AbortController = originalAbortController
+      globalThis.AbortSignal = originalAbortSignal
+    })
+
     function deferred<T>() {
       let resolve!: (value: T) => void
       const promise = new Promise<T>(done => { resolve = done })
@@ -149,13 +162,13 @@ describe.each([['modern', AbortController], ['React Native', NativeAbortControll
       const controller = new Controller()
       const started = deferred<void>()
       const response = deferred<unknown>()
-      const body = jest.fn(async () => kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : { text: 'Outdated transcript' })
+      const body = jest.fn(async () => kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : JSON.stringify({ text: 'Outdated transcript' }))
       mockRequest.mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
       const pending = run(kind, controller.signal as unknown as AbortSignal)
       await started.promise
       controller.abort()
       const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-      response.resolve({ ok: true, arrayBuffer: body, json: body })
+      response.resolve({ ok: true, arrayBuffer: body, text: body })
 
       await result
       expect(body).not.toHaveBeenCalled()
@@ -167,12 +180,12 @@ describe.each([['modern', AbortController], ['React Native', NativeAbortControll
       const started = deferred<void>()
       const body = deferred<unknown>()
       const read = jest.fn(() => { started.resolve(undefined); return body.promise })
-      mockRequest.mockResolvedValueOnce({ ok: true, arrayBuffer: read, json: read })
+      mockRequest.mockResolvedValueOnce({ ok: true, arrayBuffer: read, text: read })
       const pending = run(kind, controller.signal as unknown as AbortSignal)
       await started.promise
       controller.abort()
       const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-      body.resolve(kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : { text: 'Outdated transcript' })
+      body.resolve(kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : JSON.stringify({ text: 'Outdated transcript' }))
 
       await result
       expect(read).toHaveBeenCalledTimes(1)

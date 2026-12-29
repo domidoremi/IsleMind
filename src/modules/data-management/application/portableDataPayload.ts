@@ -37,7 +37,7 @@ import {
   type TavernWorkspaceRestoreSource,
   type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
-import { KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
+import { assertPortableKnowledgeSnapshot, KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
 import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
@@ -120,6 +120,7 @@ export interface PortableDataConversationSourcePort {
 }
 
 export interface PortableDataKnowledgePort {
+  loadRestoreRevision(options?: Pick<PortableDataImportOptions, 'signal'>): Promise<string>
   exportSnapshot(options?: Pick<PortableDataExportOptions, 'signal'>): Promise<PortableKnowledgeSnapshot>
   importMemoriesForReview(
     memories: ReturnType<typeof importMem0Memories>,
@@ -150,13 +151,15 @@ export interface PortableDataApplicationImportPlan {
   readonly settings: Settings | null | undefined
   readonly languagePreferenceSource?: PortableDataLanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
+  readonly providerMergeBase?: readonly AIProvider[] | null
   readonly credentialProviders: readonly AIProvider[]
   readonly skills: readonly SkillDefinition[]
   readonly skillMergeBase?: readonly SkillDefinition[] | null
   readonly mcpServers: readonly McpServerConfig[]
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
-  readonly knowledge: Partial<PortableKnowledgeSnapshot>
+  readonly knowledge?: Partial<PortableKnowledgeSnapshot>
+  readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
   readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
@@ -365,7 +368,12 @@ export function createPortableDataPayloadRuntime(
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
       let importedTavernSnapshots: PortableDataExportPayload['tavernSnapshots']
+      const knowledge = has('knowledge') ? payload.context : { memories: [], documents: [], chunks: [] }
       try {
+        if (has('knowledge')) {
+          if (knowledge !== undefined) assertPortableKnowledgeSnapshot(knowledge)
+          else if (selection.mode === 'selective') throw new TypeError('The selected knowledge snapshot is missing.')
+        }
         importedAgents = payload.agentDefinitions === undefined ? undefined : parseAgentDefinitions(payload.agentDefinitions)
         importedDocuments = payload.savedDocuments === undefined ? undefined : parseSavedDocuments(payload.savedDocuments)
         importedTavernSnapshots = has('workspaces') ? normalizeImportedTavernSnapshots(payload.tavernSnapshots) : undefined
@@ -441,13 +449,14 @@ export function createPortableDataPayloadRuntime(
           : undefined
 
         const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
-          backup: { ...backup, payload: { ...payload, tavernSnapshots: importedTavernSnapshots } },
+          backup: { ...backup, payload: { ...payload, context: knowledge, tavernSnapshots: importedTavernSnapshots } },
           existing: portableRestoreExistingIds(sources, !selective),
           conflictMode: selective ? 'merge' : 'replace',
         })
         let reviewedConflicts: Set<string> | undefined
         let reviewedConversations: Map<string, string> | undefined
         let reviewedFullConversations: readonly Conversation[] | undefined
+        let reviewedKnowledgeRevision: string | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
@@ -504,6 +513,9 @@ export function createPortableDataPayloadRuntime(
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
+            if (knowledge !== undefined) {
+              reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({ signal: options.signal })
+            }
           }
           if (has('usage') && importedUsage) {
             try {
@@ -596,7 +608,6 @@ export function createPortableDataPayloadRuntime(
               ? mergeSelectiveSettings(await dependencies.records.loadSettings(), importedSettings)
               : importedSettings
             conversationCount = conversations.length
-            const knowledge = payload.context ?? {}
 
             return {
               portableSource: json,
@@ -611,12 +622,14 @@ export function createPortableDataPayloadRuntime(
               providerMetadata: selective
                 ? mergeProvidersForSelectiveRestore(current?.providers ?? [], importedProviders, selection)
                 : importedProviders,
+              providerMergeBase: current?.providers,
               credentialProviders: payload.providers,
               skills: selective && has('skills') ? mergeById(current?.skills ?? [], importedSkills) : importedSkills,
               skillMergeBase: current?.skills,
               mcpServers: selective && has('mcp') ? mergeById(current?.mcpServers ?? [], importedMcpServers) : importedMcpServers,
               mcpServerMergeBase: current?.mcpServers,
               knowledge,
+              reviewedKnowledgeRevision,
               usage: importedUsage,
               reviewedUsage,
               savedDocuments: importedDocuments,
@@ -847,14 +860,10 @@ function createDisconnectedProvider(imported: AIProvider): AIProvider {
   }
 }
 
+// Only these preferences are replaced; the local catalog and health can refresh during review.
 function providerModelConfiguration(provider: AIProvider) {
-  return {
-    manualModels: provider.manualModels,
-    enabledModels: provider.enabledModels,
-    modelAliases: provider.modelAliases,
-    modelParameterOverrides: provider.modelParameterOverrides,
-    modelDeploymentOverrides: provider.modelDeploymentOverrides,
-  }
+  const { manualModels, enabledModels, modelAliases, modelParameterOverrides, modelDeploymentOverrides } = provider
+  return { manualModels, enabledModels, modelAliases, modelParameterOverrides, modelDeploymentOverrides }
 }
 
 function restoreProviderModelConfiguration(existing: AIProvider, imported: AIProvider): AIProvider {

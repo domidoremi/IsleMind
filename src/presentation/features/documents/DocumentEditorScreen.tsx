@@ -106,7 +106,8 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
             {recoveryPreview && visibleError === 'saveFailed' ? <IsleButton label={t('documents.retryOriginal')} disabled={busy} onPress={event => retry(event, editor.retryRead)} /> : null}
             <IsleButton label={t('documents.openLibrary')} disabled={busy} onPress={openLibrary} />
           </View> : null}
-          {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRecovery)} /> : null}
+          {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} busy={editor.recoveryRetrying}
+            disabled={busy} onPress={event => retry(event, editor.retryRecovery)} /> : null}
           {draft && recoveryError === 'recoveryConflict' ? <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'}
             disabled={saveCopyDisabled} onPress={() => void editor.save(true)} /> : null}
           {draft && saved && !recoveryError ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

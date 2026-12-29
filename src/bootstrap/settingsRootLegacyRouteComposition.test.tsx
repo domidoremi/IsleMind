@@ -61,6 +61,7 @@ function mockTranslate(key: string, values?: Record<string, unknown>) {
   return suffix === undefined ? key : `${key}:${suffix}`
 }
 jest.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
   usePathname: () => mockRoute.pathname,
   useLocalSearchParams: () => mockRoute.params,
   useNavigation: () => mockNavigation,

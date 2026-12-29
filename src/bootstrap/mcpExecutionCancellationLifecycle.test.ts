@@ -31,7 +31,7 @@ const server: McpServerConfig = {
   id: 'remote', name: 'Remote', url: 'https://example.invalid/mcp', transport: 'streamable-http',
   enabled: true, status: 'connected', manifestTtlMs: 60000, createdAt: 10, updatedAt: 10,
   tools: [{ name: 'inspect', description: 'Inspect', permission: 'read-only', serverId: 'remote', enabled: true }],
-  resources: [], prompts: [], approvedToolNames: [],
+  resources: [], prompts: [], approvedToolNames: ['inspect'],
 }
 
 function fixture() {
@@ -82,6 +82,20 @@ function fixture() {
     },
   }
 }
+
+it.each([true, false])('requires the saved tool approval separately from per-call confirmation (skipApproval=%s)', async skipApproval => {
+  const f = fixture()
+  try {
+    const approve = jest.fn(async () => true)
+    const unapproved = { ...server, approvedToolNames: [], tools: [{ ...server.tools[0], permission: 'read-write' as const }] }
+    const result = await callMcpTool(unapproved, 'inspect', {}, approve, { skipApproval })
+    expect(result.observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'tool_unavailable' })
+    expect(approve).not.toHaveBeenCalled()
+    expect(f.negotiations()).toBe(0)
+  } finally {
+    await f.dispose()
+  }
+})
 
 it('keeps a replacement alive when an invalidated tool call reaches the bootstrap catch late', async () => {
   const f = fixture()

@@ -37,7 +37,7 @@ interface ConversationRowProps {
   now?: number
   onOpen?: (conversationId: string) => void
   onRenamed?: (restoreFocus: boolean) => void
-  onRenameFocus?: (index: number) => void
+  onRenameFocus?: (index: number, conversationId: string) => void
   onLayoutHeight?: (conversationId: string, height: number) => void
   searchMatchSummary?: string
   searchMatchFieldLabel?: string
@@ -67,7 +67,6 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const returnFocusToActions = useRef(false)
   const parkedSaveFocus = useRef(false)
   const deleteOperation = useRef<{ confirmation: AbortController; approved: boolean }>(undefined)
-  const renameFocusFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const openPendingReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rowLifetime = useRef<AbortController>(undefined)
   const openPendingRef = useRef(false)
@@ -136,8 +135,6 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     return () => {
       controller.abort()
       deleteOperation.current?.confirmation.abort()
-      if (renameFocusFrame.current !== null) cancelAnimationFrame(renameFocusFrame.current)
-      renameFocusFrame.current = null
       if (openPendingReleaseTimer.current) clearTimeout(openPendingReleaseTimer.current)
       openPendingReleaseTimer.current = null
     }
@@ -271,13 +268,9 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   }
 
   function startRename() {
-    if (renameFocusFrame.current !== null) cancelAnimationFrame(renameFocusFrame.current)
     if (!start(conversation.title)) return
     setActionsOpen(false)
-    renameFocusFrame.current = requestAnimationFrame(() => {
-      renameFocusFrame.current = null
-      onRenameFocus?.(index)
-    })
+    onRenameFocus?.(index, conversation.id)
   }
 
   function reportRowLayout(event: LayoutChangeEvent) {
@@ -308,7 +301,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
               value={title}
               onChangeText={setTitle}
               onSubmitEditing={submitRename}
-              onFocus={() => onRenameFocus?.(index)}
+              onFocus={() => onRenameFocus?.(index, conversation.id)}
               accessibilityLabel={t('conversation.renameAccessibilityLabel', { title: displayTitle })}
               accessibilityHint={t('conversation.saveRenameAccessibilityHint')}
               accessibilityValue={renameInputAccessibilityValue}

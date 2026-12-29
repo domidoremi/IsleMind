@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "runtime-log-clear-pending",
+  "createdAtMs": 1798263233272,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/platform/native/runtimeLog.ts",
+    "src/platform/native/runtimeLog.test.ts"
+  ],
+  "texts": {
+    "en": "After you clear the runtime log, older events that were waiting for logging settings no longer reappear. New events are still recorded when logging is enabled.",
+    "zh-CN": "清空运行日志后，清空前还在等待读取设置的旧事件不会重新写入。开启日志时，新事件仍会正常记录。",
+    "ja": "実行ログを消去すると、設定の読み込みを待っていた古いイベントが再び書き込まれることはありません。ログが有効な場合、新しいイベントは引き続き記録されます。"
+  }
+}

@@ -51,6 +51,15 @@ export interface McpCatalogServer {
   updatedAt: number
 }
 
+/** Imported enabled flags are not consent. Keep the edit snapshot intact for conflict checks. */
+export function applyMcpToolApprovals(server: McpCatalogServer): McpCatalogServer {
+  const approved = new Set(server.approvedToolNames)
+  return {
+    ...server,
+    tools: server.tools.map(tool => tool.enabled && !approved.has(tool.name) ? { ...tool, enabled: false } : tool),
+  }
+}
+
 export interface McpCatalogDiscovery {
   version?: string
   tools: unknown[]
@@ -133,6 +142,17 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
     return result
   }
 
+  // A preset can be reinstalled with the same ID and identical settings. Track
+  // refreshes even before the client owns a request, and retire them only after
+  // the deletion commits, before session cancellation can re-enter the catalog.
+  const refreshes = new Set<{ readonly id: string }>()
+  const reconcileCatalog = (servers: readonly TServer[]) => {
+    for (const refresh of refreshes) {
+      if (!servers.some(server => server.id === refresh.id)) refreshes.delete(refresh)
+    }
+    dependencies.reconcileSessions(servers)
+  }
+
   const normalizeServer = (value: unknown): TServer | null => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null
     const item = value as Partial<McpCatalogServer>
@@ -213,7 +233,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
       .filter(isServer)
 
     await dependencies.saveServers(normalized, options)
-    dependencies.reconcileSessions(normalized)
+    reconcileCatalog(normalized)
     throwIfAborted(options.signal)
   }
 
@@ -229,7 +249,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
 
   const clearServers = (clearRecord: () => Promise<void>): Promise<void> => mutate(async () => {
     await clearRecord()
-    dependencies.reconcileSessions([])
+    reconcileCatalog([])
   })
 
   const assertExpected = (servers: readonly TServer[], id: string, expected: McpCatalogServer | null) => {
@@ -255,6 +275,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
   const upsertServer = async (
     server: TServer,
     options: McpCatalogUpsertOptions = {},
+    assertRefreshCurrent?: () => void,
   ): Promise<TServer> => {
     const signal = options.signal
     throwIfAborted(signal)
@@ -264,6 +285,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
     const installPreset = options.installPreset === true
     return mutate(async () => {
       throwIfAborted(signal)
+      assertRefreshCurrent?.()
       const servers = await listServers({ signal })
       let next = normalized
       if (installPreset) {
@@ -351,9 +373,27 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
       return next
     }
 
+    const refresh = { id: server.id }
+    const assertCurrent = () => {
+      if (!refreshes.has(refresh)) throw new McpCatalogConflictError(refresh.id)
+    }
+    refreshes.add(refresh)
+    try {
+      const result = await refreshRemote(server, options, assertCurrent)
+      throwIfAborted(options.signal)
+      assertCurrent()
+      return result
+    } finally {
+      refreshes.delete(refresh)
+    }
+  }
+
+  const refreshRemote = async (server: TServer, options: McpCatalogOperationOptions, assertCurrent: () => void) => {
     const baseline = normalizeServer(server)
     if (!baseline) throw new McpCatalogConflictError(server.id)
     assertExpected(await listServers(options), server.id, baseline)
+    assertCurrent()
+    const saveRefresh = (next: TServer) => upsertServer(next, { ...options, expectedServer: baseline }, assertCurrent)
     let discovery: McpCatalogDiscovery
     try {
       discovery = await dependencies.discover(server, options)
@@ -366,7 +406,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
         lastError: error instanceof Error ? error.message : 'MCP manifest refresh failed',
         updatedAt: dependencies.now(),
       })
-      await upsertServer(next, { ...options, expectedServer: baseline })
+      await saveRefresh(next)
       // Discovery owns failure cleanup; this awaited write can outlive its
       // connection and must not invalidate a replacement with the same ID.
       await dependencies.logOperation({
@@ -377,7 +417,6 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
         error,
         detail: 'refresh_failed',
       })
-      throwIfAborted(options.signal)
       return next
     }
     const enabledToolNames = new Set(server.tools.filter((tool) => tool.enabled).map((tool) => tool.name))
@@ -395,7 +434,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
     })
     // Persistence/conflict failures are not connection failures and cannot
     // rewrite a newer configuration, approval or deletion with stale results.
-    await upsertServer(next, { ...options, expectedServer: baseline })
+    await saveRefresh(next)
     await dependencies.logOperation({
       phase: 'manifest_refresh',
       server: next,
@@ -403,7 +442,6 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
       method: 'tools/list,resources/list,prompts/list,initialize',
       resultCount: discovery.tools.length + discovery.resources.length + discovery.prompts.length,
     })
-    throwIfAborted(options.signal)
     return next
   }
 

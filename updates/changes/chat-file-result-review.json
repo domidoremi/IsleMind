@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-file-result-review",
+  "createdAtMs": 1798226478756,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/modules/tasks/application/workflowPendingActionPolicy.ts",
+    "scripts/agent-workflow-compatibility-tests.js"
+  ],
+  "texts": {
+    "en": "When an Android file change or undo has an uncertain outcome, chat shows the available result and asks you to check the target files instead of confirming the operation again.",
+    "zh-CN": "Android 文件操作或撤销的结果不明时，聊天会提示核对目标文件并显示已有结果，不再引导重复确认。",
+    "ja": "Android のファイル操作や取り消しの結果が不明な場合、チャットでは取得できた結果を表示し、再承認ではなく対象ファイルの確認を案内します。"
+  }
+}

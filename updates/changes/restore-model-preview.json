@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "restore-model-preview",
+  "createdAtMs": 1798234935794,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/data-management/application/portableDataPayload.ts",
+    "src/modules/data-management/application/portableDataPayload.test.ts",
+    "src/bootstrap/portableImportRecovery.ts",
+    "src/bootstrap/portableImportSelection.test.ts"
+  ],
+  "texts": {
+    "en": "When you selectively restore model settings, IsleMind asks you to review the backup again if those settings changed after the preview.",
+    "zh-CN": "选择性恢复模型设置时，如果预览后本机修改了即将被替换的设置，IsleMind 会停止恢复并提示重新预览。",
+    "ja": "モデル設定を選択して復元するとき、プレビュー後に置き換え対象の設定が変更されていた場合は復元を中止し、再確認を求めます。"
+  }
+}

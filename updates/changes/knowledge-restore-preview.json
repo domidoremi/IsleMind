@@ -1,0 +1,25 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-restore-preview",
+  "createdAtMs": 1798294466000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/modules/data-management/application/portableDataPayload.ts",
+    "src/bootstrap/portableImportRecovery.ts",
+    "src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts",
+    "src/bootstrap/portableDataPayload.ts",
+    "src/bootstrap/portableImportSelection.test.ts",
+    "src/modules/data-management/application/portableDataPayload.test.ts"
+  ],
+  "texts": {
+    "en": "Full restores now require a new preview if local knowledge or memories change. Older backups without knowledge data leave it intact.",
+    "zh-CN": "完整恢复时，如果本地知识或记忆已变化，需重新预览。旧备份未包含知识数据时保留本地知识和记忆。",
+    "ja": "完全復元の確認中にローカルのナレッジやメモリが変わった場合は、再度プレビューが必要です。ナレッジデータを含まない古いバックアップでは、既存のナレッジとメモリを保持します。"
+  }
+}

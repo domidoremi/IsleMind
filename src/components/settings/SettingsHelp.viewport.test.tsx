@@ -8,6 +8,9 @@ import { GuideReader } from './SettingsHelp'
 
 let mockDimensions = { width: 872, height: 390, scale: 1, fontScale: 1 }
 let mockGuideFrame = { measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 32, 872, 358) }
+jest.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('react-native', () => {
   const original = jest.requireActual('react-native')
   const React = require('react')

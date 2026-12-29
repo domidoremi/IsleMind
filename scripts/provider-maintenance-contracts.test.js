@@ -4,6 +4,7 @@ const os = require('node:os')
 const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const yaml = require('yaml')
+const semver = require('semver')
 const runner = require('./provider-compatibility-tests')
 const audit = require('./dependency-advisory-audit')
 const benchmark = require('./provider-performance-baseline')
@@ -432,7 +433,8 @@ describe('visible maintenance and PR/manual gates', () => {
   test('keeps original reviews and distinguishes upgrades, withdrawals and active mitigations', () => {
     const dispositions = ledger.security.advisoryDispositions
     const resolved = [...ledger.security.resolvedOriginalAdvisories, ...ledger.security.resolvedFollowupAdvisories]
-    const ids = [...resolved, ...ledger.security.withdrawnAdvisories, ...ledger.security.exceptions.map(value => value.id)]
+    const ids = [...resolved, ...ledger.security.withdrawnAdvisories, ...ledger.security.notAffectedAdvisories,
+      ...ledger.security.exceptions.map(value => value.id)]
     expect(dispositions.map(value => value.id).sort()).toEqual([...new Set(ids)].sort())
     expect(dispositions.filter(value => value.original)).toHaveLength(12)
     const collected = audit.collectInputs(root)
@@ -445,7 +447,21 @@ describe('visible maintenance and PR/manual gates', () => {
       expect(entry.owner && entry.entryPoint && entry.limitations).toBeTruthy()
       expect(Date.parse(entry.nextReview)).toBeGreaterThan(Date.now())
       if (resolved.includes(entry.id)) {
-        expect(entry.status).toBe('resolved-by-compatible-upgrade')
+        if (entry.upgradeKind === 'coordinated-major-adapter') {
+          expect(entry.status).toBe('resolved-by-coordinated-upgrade')
+          expect(['css-what', 'domutils']).toContain(entry.package)
+          expect(entry.regressionFiles).toContain('scripts/svg-css-compatibility.cjs')
+          expect(collected.patches['react-native-svg@15.15.4'].file).toBe('patches/react-native-svg@15.15.4.patch')
+        } else {
+          expect(entry.status).toBe('resolved-by-compatible-upgrade')
+        }
+      } else if (ledger.security.notAffectedAdvisories.includes(entry.id)) {
+        expect(entry.status).toBe('not-affected-upstream-range-correction')
+        expect(semver.validRange(entry.upstreamAffectedRange)).toBeTruthy()
+        expect(entry.currentVersions.every(version => !semver.satisfies(version, entry.upstreamAffectedRange))).toBe(true)
+        expect(entry.upstreamWithdrawn).toBe(false)
+        expect(entry.officialSources.length).toBeGreaterThanOrEqual(2)
+        expect(entry.officialSources.every(source => source.status === 200 && /^[a-f0-9]{64}$/.test(source.sha256))).toBe(true)
       } else if (ledger.security.withdrawnAdvisories.includes(entry.id)) {
         expect(entry.status).toBe('withdrawn-upstream')
         expect(Number.isFinite(Date.parse(entry.withdrawnAt))).toBe(true)
@@ -478,13 +494,13 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(result.issues).toEqual([])
   })
 
-  test('uses exactly thirteen current SQLite paths, not archive/filter targets', () => {
+  test('uses exactly twenty current SQLite paths, not archive/filter targets', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
     const command = manifest.scripts['test:sqlite']
     const targets = command.split(' ').filter(value => value.startsWith('./src/'))
     expect(targets).toEqual(ledger.regression.sqliteTargets)
-    expect(targets).toHaveLength(13)
-    expect(manifest.jest.testPathIgnorePatterns).toEqual(targets.map(value => value.slice(2).replace(/\.test\.ts$/, '\\.test\\.ts$')))
+    expect(targets).toHaveLength(20)
+    expect([...manifest.jest.testPathIgnorePatterns].sort()).toEqual(targets.map(value => value.slice(2).replace(/\.test\.ts$/, '\\.test\\.ts$')).sort())
     expect(targets.every(value => fs.existsSync(path.join(root, value)))).toBe(true)
     expect(command).toContain('--no-env-file')
     expect(command).toContain('--preload ./scripts/offline-provider-test-guard.js')
@@ -537,6 +553,15 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(graph.error).toBeUndefined()
     expect(graph.status).toBe(0)
     expect(graph.stdout).toContain('cycles=0')
+  })
+
+  test('runs the live-plan self-test in standalone Node with transitive source aliases and no live credentials', () => {
+    const result = spawnSync(process.execPath, [
+      path.join(__dirname, 'provider-compatibility-live-smoke-plan.js'), '--self-test',
+    ], { cwd: root, env: runner.isolatedEnvironment(), encoding: 'utf8', timeout: 30000, windowsHide: true })
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Provider compatibility live smoke plan self-test passed')
   })
 
   test('wires safe PR/manual jobs and evidence uploads without scheduling or publishing', () => {
