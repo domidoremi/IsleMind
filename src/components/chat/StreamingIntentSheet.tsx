@@ -16,7 +16,7 @@ import type { Attachment } from '@/types/chatContracts'
 import { previewPendingText } from './messageActivityPreview'
 
 export type StreamingInputIntent = 'guide' | 'queue' | 'interrupt'
-export type StreamingInputProcessing = Extract<StreamingInputIntent, 'queue' | 'interrupt'>
+export type StreamingInputProcessing = StreamingInputIntent
 
 export function StreamingIntentSheet({
   draft,
@@ -25,7 +25,7 @@ export function StreamingIntentSheet({
   onCancel,
   onChoose,
 }: {
-  draft: { content: string; attachments: Attachment[]; processing?: StreamingInputProcessing }
+  draft: { content: string; attachments: Attachment[]; processing?: StreamingInputProcessing; steer?: (text: string) => Promise<boolean> }
   insets: EdgeInsets
   keyboardLift: number
   onCancel: () => void
@@ -51,7 +51,7 @@ export function StreamingIntentSheet({
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <View style={{ flex: 1 }}>
               <Text accessibilityLiveRegion="polite" style={{ color: colors.text, fontSize: 17, lineHeight: 24, fontWeight: '700' }}>
-                {t(draft.processing === 'queue' ? 'chat.streamingInputSaving'
+                {t(draft.processing === 'guide' ? 'chat.guideSaving' : draft.processing === 'queue' ? 'chat.streamingInputSaving'
                   : draft.processing === 'interrupt' ? 'chat.streamingInputStopping' : 'chat.streamingInputTitle')}</Text>
               <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 4 }}>
                 {preview}
@@ -71,6 +71,9 @@ export function StreamingIntentSheet({
           </View>
           <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingTop: 16, gap: 12 }}>
           <View style={{ flexDirection: compact ? 'column' : 'row', gap: 8 }}>
+            {draft.steer ? <IntentAction disabled={!!draft.processing} label={t('chat.intentGuide')} description={t('chat.intentGuideDescription')} onPress={() => onChoose('guide')}>
+              <AppIcon name="menu-output" color={colors.ui.icon.accentForeground} size={16} strokeWidth={appIconStroke.strong} />
+            </IntentAction> : null}
             <IntentAction disabled={!!draft.processing} label={t('chat.intentQueue')} description={t('chat.intentQueueDescription')} onPress={() => onChoose('queue')}>
               <AppIcon name="menu-output" color={colors.ui.icon.accentForeground} size={16} strokeWidth={appIconStroke.strong} />
             </IntentAction>

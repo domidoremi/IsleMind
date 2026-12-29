@@ -470,13 +470,15 @@ export interface AssistantRunRepository {
   getLatestForResponseMessage(conversationId: string, responseMessageId: string): Promise<AssistantRun | undefined>
   listRecoverable(): Promise<readonly AssistantRun[]>
   /** Bounded history projection without prompts/results. Allows 51 rows for a 50-row page with lookahead. */
-  listRuns?(input?: { conversationId?: string; limit?: number; before?: { createdAt: number; id: string } }): Promise<readonly AssistantRunSummary[]>
+  listRuns?(input?: { conversationId?: string; limit?: number; before?: { createdAt: number; id: string }; statuses?: readonly AssistantRunStatus[] }): Promise<readonly AssistantRunSummary[]>
   save(run: AssistantRun): Promise<void>
 }
 
 export type AssistantRunSummary = Pick<AssistantRun, 'id' | 'conversationId' | 'status' | 'engineVersion' | 'createdAt' | 'cancellationRequestedAt' | 'providerId' | 'model' | 'rootRunId' | 'parentRunId' | 'taskKind'> & {
   /** Name captured by this run, never the current editable definition. */
   readonly agentName?: string
+  /** Bounded hints only; never use these to authorize recovery. */
+  readonly progress?: 'provider' | 'operation' | 'review' | 'paused' | 'chatPaused'
 }
 
 export interface AssistantDelegationState {
@@ -767,6 +769,9 @@ export interface AssistantRunGovernance {
 export interface AssistantRuntime {
   /** Starts the same provider loop and returns after durable admission, not completion. */
   start(input: StartAssistantRunInput & { agentDefinition: AgentDefinition }): Promise<Result<AssistantRun, AssistantRuntimeErrorCode>>
+  /** Only live, steerable replies are discoverable by a streaming composer. */
+  getSteerableResponse?(conversationId: string, responseMessageId: string): AssistantRunId | undefined
+  canSteerLiveRun?(runId: AssistantRunId): boolean
   steer(runId: AssistantRunId, text: string): Promise<Result<AssistantRun, AssistantRuntimeErrorCode>>
   pause(runId: AssistantRunId, reason?: HarnessPauseReason): Promise<Result<AssistantRun, AssistantRuntimeErrorCode>>
   resume(input: ResumeAssistantRunInput): Promise<Result<AssistantRun, AssistantRuntimeErrorCode>>

@@ -70,6 +70,13 @@ export function createPlainChatProjection<TInput extends {
       return
     }
     if (state.paused && !isTerminalStatus(event.run.status)) return
+    if (event.journalEntry?.type === 'run.steered') state.awaitingSteeredTurn = true
+    if (state.awaitingSteeredTurn && event.journalEntry?.type === 'run.checkpointed'
+      && event.run.lifecycleCheckpoint?.phase === 'provider' && !event.run.lifecycleCheckpoint.steering.length) {
+      state.awaitingSteeredTurn = false
+      // A revised answer replaces the previous turn, rather than appending to it.
+      useChatStreamingStore.getState().resetContent(state.conversationId, state.messageId, event.run.lifecycleCheckpoint.outputText)
+    }
     const activity = modelOperationActivity(event)
     if (activity) {
       useChatStreamingStore.getState().upsertTrace(state.conversationId, state.messageId, activity)
@@ -242,6 +249,7 @@ interface ProjectionState {
   suppressTextUntilContinuation: boolean
   paused?: boolean
   harnessLifecycleSequence?: number
+  awaitingSteeredTurn?: boolean
   usage?: MessageUsage
   isCurrent?: () => boolean
 }

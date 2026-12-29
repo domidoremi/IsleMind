@@ -39,7 +39,7 @@ const mockRuntime = {
   get: jest.fn(async (id: string) => runs.find(item => item.id === id)),
   budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
   effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
-  subscribe: () => () => {}, backgroundEnabled: () => false,
+  subscribe: () => () => {}, canSteerLiveRun: () => false, backgroundEnabled: () => false,
   subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false,
   start: jest.fn(writeCommand), resume: jest.fn(writeCommand), approve: jest.fn(writeCommand),
   pause: jest.fn(writeCommand), cancel: jest.fn(writeCommand), steer: jest.fn(writeCommand),
@@ -163,7 +163,7 @@ it('keeps an Android direct-link launch pending on Back and retires its notice a
     const launch = useAgentTaskLaunch(runtime, conversationId, open)
     return <Pressable testID="launch-task" onPress={() => {
       launch.change({ agentId: 'test-agent', text: 'Start this task' })
-      void launch.start()
+      void launch.start({ id: 'test-agent', revision: 1 })
     }} />
   } }, { initialUrl: '/agent' })
   await fireEvent.press(view.getByTestId('launch-task'))

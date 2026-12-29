@@ -4,6 +4,8 @@ import { Platform } from 'react-native'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { assertConversationUnlocked, isConversationLocked } from '@/services/conversationLock'
+import { getActiveStream } from '@/services/chatStreamLifecycle'
+import { captureResponseSteeringRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 import { deferConversationComposerDraft, holdQueuedConversationComposerDraft, subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import type { ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
 import { getConversationStoreRestoreRevision } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
@@ -37,6 +39,7 @@ export interface IntentDraft {
   attachments: Attachment[]
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
   processing?: StreamingInputProcessing
+  steer?: (text: string) => Promise<boolean>
   settle: (result: StreamingIntentResult) => void
 }
 
@@ -61,7 +64,15 @@ export interface ChatStreamingSubmitActions {
 }
 
 export function createStreamingIntentDraft(draft: Omit<IntentDraft, 'isCurrent' | 'processing'>): IntentDraft {
-  return { ...draft, attachments: [...draft.attachments] }
+  const result: IntentDraft = { ...draft, attachments: [...draft.attachments] }
+  if (draft.attachments.length || draft.requestedOutput !== 'reply' || !draft.content.trim() || draft.content.length > 8_000) return result
+  const stream = getActiveStream(draft.conversationId)
+  if (!stream || stream.controller.signal.aborted) return result
+  const send = captureResponseSteeringRuntime(draft.conversationId, stream.messageId)
+  const revision = getConversationStoreRestoreRevision()
+  if (send) result.steer = async text => getActiveStream(draft.conversationId) === stream && !stream.controller.signal.aborted
+    && revision === getConversationStoreRestoreRevision() && send(text)
+  return result
 }
 
 export function cancelStreamingIntentDraft({
@@ -343,6 +354,13 @@ export function applyStreamingIntentDraft({
   }
   const markProcessing = (processing: IntentDraft['processing']) => {
     setIntentDraft(current => current === draft ? { ...draft, processing } : current)
+  }
+
+  if (intent === 'guide') {
+    markProcessing('guide')
+    const rejected = { error: new Error('streaming_guide_unavailable') }
+    void (async () => draft.steer?.(draft.content))().then(accepted => finish(accepted ? 'steered' : rejected), () => finish(rejected))
+    return true
   }
 
   if (intent === 'interrupt') {

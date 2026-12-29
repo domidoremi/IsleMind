@@ -62,7 +62,7 @@ export function agentActivityState(trace: ProcessTrace, run: AssistantRun, execu
     // A terminal run cannot approve it anymore; it never dispatched.
     return run.status === 'succeeded' || run.status === 'failed' ? 'notExecuted' : 'waiting'
   }
-  if (trace.status === 'error' && NOT_EXECUTED_CODES.has(String(trace.metadata?.code ?? ''))) return 'notExecuted'
+  if (trace.status === 'error' && NOT_EXECUTED_CODES.has(String(trace.metadata?.code || trace.metadata?.errorCode || ''))) return 'notExecuted'
   if (trace.status !== 'running') return trace.status
   if (run.status === 'running' && run.cancellationRequestedAt === undefined && !executionUnconfirmed) return 'running'
   if (run.lifecycleCheckpoint?.effectCertainty === 'uncertain') return 'uncertain'
@@ -83,7 +83,7 @@ export function agentRunTone(run: AssistantRun): AgentTone {
 export function agentStateTone(state: string): AgentTone {
   if (state === 'done' || state === 'succeeded') return 'mint'
   if (state === 'error' || state === 'failed') return 'danger'
-  if (['waiting', 'awaiting-confirmation', 'paused', 'uncertain', 'incomplete', 'skipped', 'partial', 'notExecuted'].includes(state)) return 'amber'
+  if (['waiting', 'awaiting-confirmation', 'paused', 'uncertain', 'incomplete', 'skipped', 'partial', 'notExecuted', 'handoff', 'requested'].includes(state)) return 'amber'
   return 'default'
 }
 
@@ -113,14 +113,46 @@ export function agentReceiptCode(code: unknown): { key?: string; raw: string } |
   return KNOWN_RECEIPT_CODES.has(code) ? { key: `agentTasks.code.${code}`, raw } : { raw }
 }
 
+// The operation journal retains the manifest ID, not the native intent's launch details.
+const ANDROID_HANDOFFS = new Map([
+  ['android:calendar.open_create_event', 'calendar'],
+  ['android:reminder.open_create_todo', 'reminder'],
+  ['android:notifications.open_settings', 'notifications'],
+  ['android:apk.open_installer', 'installer'],
+  ['android:alarm.open_create_intent', 'alarm'],
+])
+
+export function agentActivitySummary(trace: ProcessTrace, run: AssistantRun, executionUnconfirmed = false) {
+  const toolId = typeof trace.metadata?.toolId === 'string' ? trace.metadata.toolId : ''
+  const external = ANDROID_HANDOFFS.get(toolId)
+  const state = external && trace.status === 'done'
+    ? external === 'alarm' ? 'requested' : 'handoff'
+    : agentActivityState(trace, run, executionUnconfirmed)
+  const code = trace.status === 'done' ? undefined : agentReceiptCode(trace.metadata?.code || trace.metadata?.errorCode)
+  let hint = code?.key
+  if (state === 'handoff' || state === 'requested') hint = `agentTasks.activityHint.${external}`
+  else if (trace.status === 'pending') hint = state === 'waiting' ? 'agentTasks.activityHint.waiting' : undefined
+  else if (state === 'running') hint = 'agentTasks.activityHint.running'
+  else if (state === 'uncertain' || state === 'incomplete') hint = 'agentTasks.activityHint.verify'
+  else if (state === 'error') hint = 'agentTasks.activityHint.error'
+  const titleKey = external ? `deviceCapabilities.${toolId.replace(':', '.')}` : undefined
+  return { state, titleKey, hint, code }
+}
+
+/** A completed no-op has a receipt but is not a new file or directory. */
+export function agentEffectApplied(entry: TaskEffectActivity) {
+  return entry.state === 'succeeded' && entry.receipt?.effect === 'applied'
+}
+
 /** Human-readable receipt rows; URIs remain selectable evidence rather than parsed display names. */
-export function agentEffectRows(entry: TaskEffectActivity) {
+export function agentEffectRows(entry: TaskEffectActivity, expanded = true) {
   const { intent, receipt } = entry
   const rows: { label: string; value: string }[] = []
   const push = (label: string, value: unknown) => {
     if (typeof value === 'string' && value) rows.push({ label, value: sanitizeTraceDisplayText(value, 4096) })
   }
-  push('targetName', intent.targetName)
+  if (expanded || !intent.targetName?.includes('://')) push('targetName', intent.targetName)
+  if (!expanded) return rows
   push('sourceUri', intent.sourceUri)
   push('sourceParentUri', intent.sourceParentUri)
   push('targetParentUri', intent.targetParentUri)

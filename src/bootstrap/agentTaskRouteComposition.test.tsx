@@ -33,7 +33,7 @@ async function taskCommands() {
 
 it('routes manual starts through the application reset barrier instead of the bare public launcher', async () => {
   const commands = await taskCommands()
-  const input = { conversationId: 'synthetic-conversation', agentId: 'synthetic-agent', text: 'Synthetic task', background: true }
+  const input = { conversationId: 'synthetic-conversation', agentId: 'synthetic-agent', agentRevision: 1, text: 'Synthetic task', background: true }
   expect(await commands.start(input)).toEqual({ id: 'synthetic-admitted-task' })
   expect(mockStartTask).toHaveBeenCalledTimes(1)
   expect(mockStartTask).toHaveBeenCalledWith(input)

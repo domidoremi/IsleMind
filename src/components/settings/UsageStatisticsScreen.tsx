@@ -93,8 +93,9 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const queryKey = JSON.stringify([runtimeFilter, offset])
   const [usageHistoryRevision, setUsageHistoryRevision] = useState(getUsageStatisticsInvalidationRevision)
   const [result, setResult] = useState<{ queryKey: string; filterKey: string; snapshot: UsageStatisticsSnapshot | null; revision: number }>()
-  const [loadError, setLoadError] = useState<{ queryKey: string; message: string }>()
-  const errorMessage = loadError?.queryKey === queryKey ? loadError.message : undefined
+  const [loadError, setLoadError] = useState<{ queryKey: string; error: unknown }>()
+  const errorMessage = loadError?.queryKey === queryKey
+    ? describeUserFacingError(loadError.error, t, { headlineKey: 'usage.loadFailed' }) : undefined
   const currentResult = result?.revision === usageHistoryRevision ? result : undefined
   const screenState = errorMessage !== undefined ? 'error' : currentResult?.queryKey === queryKey ? 'ready' : 'loading'
   const snapshot = currentResult?.queryKey === queryKey ? currentResult.snapshot : null
@@ -160,11 +161,11 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       setResult({ queryKey, filterKey, snapshot: nextSnapshot, revision: historyRevision })
     } catch (error) {
       if (loadSequence.current !== sequence || getUsageStatisticsInvalidationRevision() !== historyRevision) return
-      setLoadError({ queryKey, message: describeUserFacingError(error, t, { headlineKey: 'usage.loadFailed' }) })
+      setLoadError({ queryKey, error })
     } finally {
       if (loadSequence.current === sequence) setRefreshing(false)
     }
-  }, [runtimeFilter, offset, queryKey, filterKey, result, t])
+  }, [runtimeFilter, offset, queryKey, filterKey, result])
 
   const refreshPricing = useCallback(async (knownEntries?: readonly UsagePricingEntry[]) => {
     const sequence = ++pricingLoadSequence.current

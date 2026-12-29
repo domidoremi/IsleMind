@@ -174,8 +174,9 @@ function run() {
   const sessionAffinitySource = readSource('src/modules/providers/providerSessionAffinity.ts')
   assertSourceIncludes(sessionAffinitySource, 'providerId,', 'session affinity key includes provider id')
   assertSourceIncludes(sessionAffinitySource, 'model,', 'session affinity key includes model')
-  assertSourceIncludes(sessionAffinitySource, "conversationId ?? 'global'", 'session affinity key includes conversation id')
-  assertSourceIncludes(sessionAffinitySource, "sessionId ?? 'default'", 'session affinity key includes session id')
+  assertSourceIncludes(sessionAffinitySource, 'encodeOptionalSessionAffinityKeyPart(conversationId)', 'session affinity key distinguishes missing conversation ids')
+  assertSourceIncludes(sessionAffinitySource, 'encodeOptionalSessionAffinityKeyPart(sessionId)', 'session affinity key distinguishes missing session ids')
+  assertSourceIncludes(sessionAffinitySource, 'function encodeOptionalSessionAffinityKeyPart', 'session affinity uses tagged optional key parts')
   assertSourceIncludes(sessionAffinitySource, 'SESSION_AFFINITY_DEFAULT_TTL_MS', 'session affinity defines default TTL')
   assertSourceIncludes(sessionAffinitySource, 'SESSION_AFFINITY_MAX_BINDINGS', 'session affinity caps binding count')
   assertSourceIncludes(sessionAffinitySource, 'pruneSessionAffinityBindings', 'session affinity prunes expired bindings')
@@ -216,13 +217,22 @@ function run() {
   assertSourceIncludes(pipelineSource, "strategy: 'runtime-log-redaction-v1'", 'route snapshot records redaction strategy')
 
   const executorSource = readSource('src/bootstrap/providerRuntimeExecutor.ts')
+  const acquiredLeaseEvent = executorSource.slice(
+    executorSource.indexOf("event: 'session.lease.acquired'"),
+    executorSource.indexOf("event: 'session.lease.rejected'"),
+  )
+  assertSourceIncludes(executorSource, 'deriveProviderSessionIdentityKey({', 'session leases use tagged identity parts')
+  assert.equal(acquiredLeaseEvent.includes('key: lease.key'), false, 'session lease events omit raw session identity keys')
   assertSourceIncludes(executorSource, "mode: 'same-provider'", 'runtime fallback keeps same-provider routing as the first bounded policy')
   assertSourceIncludes(executorSource, 'selectedProviderId !== input.req.provider.id', 'session affinity rotation rejects cross-provider fallback')
   assertSourceIncludes(executorSource, 'session.affinity.invalidated', 'runtime executor emits affinity invalidation event')
   assertSourceIncludes(executorSource, 'session.affinity.rotated', 'runtime executor emits affinity rotation event')
   assertSourceIncludes(executorSource, 'mergeOpenAIResponseReplayItems', 'runtime executor merges provider response replay items')
   assertSourceIncludes(executorSource, 'acquireProviderSessionLease', 'runtime executor acquires a bootstrap-scoped session lease')
-  assertSourceIncludes(executorSource, 'provider.id}:${runtimeReq.model}:${effectiveReq.conversationId', 'session lease key includes provider model and conversation')
+  assertSourceIncludes(executorSource, 'providerId: runtimeReq.provider.id', 'session lease key includes provider id')
+  assertSourceIncludes(executorSource, 'model: runtimeReq.model', 'session lease key includes model')
+  assertSourceIncludes(executorSource, 'conversationId: effectiveReq.conversationId', 'session lease key includes conversation id')
+  assertSourceIncludes(executorSource, 'sessionId: effectiveReq.sessionId', 'session lease key includes session id')
   assertSourceIncludes(executorSource, 'signal: input.controller.signal', 'queued session lease acquisition propagates request cancellation')
 
   const modelRoutingSource = readSource('src/modules/providers/testing/modelRoutingCompatibilityEvaluation.ts')

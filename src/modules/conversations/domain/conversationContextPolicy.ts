@@ -29,12 +29,7 @@ export function normalizeConversationContextPolicy(value: unknown): Conversation
   return { schema: CONVERSATION_CONTEXT_POLICY_SCHEMA, remoteCompactThreshold: fields.remoteCompactThreshold }
 }
 
-export function conversationContextPolicyRevision(conversation: {
-  id: string
-  providerId: string | null
-  model: string | null
-  contextPolicyOverride?: ConversationContextPolicyOverride
-}): string {
+export function conversationContextPolicyRevision(conversation: Omit<ConversationContextSummary, 'title'>): string {
   return JSON.stringify([conversation.id, conversation.providerId, conversation.model, conversation.contextPolicyOverride ?? null])
 }
 

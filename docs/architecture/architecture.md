@@ -140,6 +140,67 @@ Conversation -> AssistantRun -> ContextSnapshot -> ProviderGateway
 
 Saved model routing plans extend conversation preferences with a versioned reference snapshot. Core owns the pure schema; Settings owns editable templates; Providers admits only the chosen primary or exact configured backup; Conversations persists the selected copy. Editing a template does not retarget existing conversations. Diagnostics retains host-only plan attribution through source-bound continuation without granting another fallback.
 
+### Agent task execution
+
+**决策：聊天、助手任务和子任务共用一个执行内核。** 页面可以发出命令、观察执行和展示证据，不能自行恢复工作、授予工具权限或判定设备操作已生效。
+
+例如，用户选取会议纪要，请助手整理截止日期，途中补充“只保留我负责的事项”。即使该助手平时能写文件，这次也只向所选模型发送任务和确认过的资料，不调用设备工具。离开页面再回来，用户可以核对文档标题和待处理的补充指令数量。只有用户主动保存，结果才进入文档库。若要创建日历事件，用户另开允许工具的任务；打开日历编辑页与日历中已存在该事件是两种不同的结果。
+
+[Eta](https://github.com/Mangi-11/Eta) 提出的问题是移动助手如何使用个人资料和设备能力；[DSH Go](https://github.com/ccch1mneyyy/dsh-go) 提出的问题是长任务如何在移动端被观察和干预。IsleMind 以**单次执行**为授权单位。接入更多设备或执行环境时，仍要能回答四个问题：发出了哪一版资料、谁能做什么、从哪里继续、实际发生了什么。
+
+```mermaid
+flowchart LR
+  D[本机提醒] -->|到期后手动载入| F[任务草稿]
+  F -->|助手修订与可选文档修订| S[执行范围与输入核对]
+  S -->|收窄的定义和请求| H[Assistant Runtime]
+  C[聊天] -->|回复与补充| H
+  H <-->|日志与检查点| DB[(SQLite)]
+  H --> M[已绑定的模型]
+  H -->|普通任务按策略准入| T[Tasks 工具会话]
+  T --> E[操作回执]
+  DB --> V[任务详情]
+  E --> V
+  V -->|用户主动保存| A[新文档]
+```
+
+#### 一次启动的四个约束
+
+1. **先核对版本，再读取正文。** [启动端口](../../src/bootstrap/agentTaskRuntime.ts) 要求助手 ID 与预览修订号相符。选择器只把文档 ID、修订号、标题交给草稿。启动时从 Documents 重新读取已保存版本，变更、删除、空白或超过 48,000 字符均拒绝发送。输入指令限 32,000 字符。核对之后以捕获的内容为准；恢复时不读取新版替换旧版。
+2. **权限只能收窄。** [纯策略](../../src/modules/assistant-runtime/application/agentTaskScope.ts) 同时用于预览和启动。普通任务仍受助手允许列表、模型能力证据、当前工具策略和确认约束；预览数量不是授权。显式“仅分析”或选择文档都把执行定义改为 `text_only`，清空工具、知识库和委派列表，子任务上限归零。启动和恢复不绑定工具会话或子助手解析器。独立评审与单助手要求冲突时阻止启动，不跳过评审、不把资料转给另一模型。
+3. **请求与来源分离。** 任务使用新指令、助手说明和绑定技能的提示内容，不自动带入来源会话的旧消息或检索知识库。技能不能扩大权限。已选正文按引文格式进入根请求一次；[上下文清单](../../src/modules/knowledge/application/contextSnapshotAssembler.ts) 只保存带版本前缀的文档 ID 与修订号组合摘要、标题，不把附件当成模型引用。清单 ID 有长度上限，不能直接拼接两个最长 512 字符的标识。详情按会话和快照读取当时的标题。
+4. **冻结实际执行范围。** Harness 保存收窄后的定义与请求，模型路由必须符合绑定；不修改助手模板。普通任务的子任务仅一层、同时至多 2 个、总计至多 6 个，使用父子权限交集、只读会话和根预算。恢复时重建允许的会话，不能因为模板后来扩权而增加权限。
+
+仅分析限制的是应用执行能力。所选模型仍会收到全文，运行检查点也会保留可恢复的请求；这不是离线模式或零留存承诺。任务不通过压缩当前文档来强行适配小模型，仍需通过模型上下文和预算检查。
+
+#### 控制命令按状态生效
+
+| 用户操作 | 执行条件与结果 |
+| --- | --- |
+| 补充 | 聊天按当前会话、回复和活动流定位同一运行。输入框仅在无附件的普通回复、运行时可接收时提供此入口。运行中的根任务或可恢复的暂停任务可写入补充。确认等待、取消、精确摘要恢复、外部托管首轮等不接收。 |
+| 排队 / 打断 | 排队是下一条独立消息，打断走原停止流程。补充失败保留草稿，不切换成另一种操作。 |
+| 继续 | 用户选择的是特定暂停点。详情传递日志序号；组合层读取和内核准入都复核。若已出现另一暂停、指令或状态，旧命令不能继续新状态。审批仍需原确认标识。 |
+| 载入提醒 | [Tasks](../../src/modules/tasks/application/agentTaskPlans.ts) 只保存来源、文字、到期时间和周期等提醒数据。前台显示到期或错过；手动载入空草稿后再启动。重复提醒按本地日历推进，不补执行，不保存授权或文档。 |
+
+[内核](../../src/modules/assistant-runtime/runtime.ts) 在写日志前为并发补充分配不同 ID 并预留队列容量（每条至多 8,000 字符，同时待处理至多 64 条）。只有提交到检查点才返回接收成功。模型回合结束时先关闭接收窗口、等待已接受的写入，再决定是否继续；下一轮将补充并入请求和清空队列放在同一次检查点写入中。接收成功不等于模型已执行，也无法撤回已经发出的外部操作。
+
+#### 运行进度与外部结果分别判断
+
+- [历史列表](../../src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts) 先按来源和状态筛选，再按创建时间与 ID 倒序取 50 条及一条翻页探针。文本只搜索本页摘要，不读取完整请求来实现全局搜索。查看详情和通知跳转均不触发执行。
+- 运行时先持久化操作可能已经发出的状态，再进入工具；确定回执与后续请求一起保存。执行中的操作不显示故障警告。中断后若效果未知，要求人工核实，不自动重放。任务成功只表示执行结束，不能替代外部系统证明。
+- [展示层](../../src/presentation/features/agents/agentRunPresentation.ts) 依据具体工具标识区分打开系统页面、已请求和实际回执。日历、待办、设置、安装器的页面交接及闹钟请求都不推断用户已完成操作；文件读写查看单独的效果记录。设备工具页只展示平台和当前策略，不代替系统授权。
+
+#### 可重复验证与扩展边界
+
+| 反例 | 应当观察到的行为 | 回归入口 |
+| --- | --- | --- |
+| 预览后替换助手或文档 | 不启动，不开启后台；评审冲突时甚至不读取文档 | [启动组合](../../src/bootstrap/agentTaskRuntime.test.ts) |
+| 暂停后重开数据库，补充指令，再用旧界面恢复 | 旧序号失败；新序号只发送一次，仍没有工具 | [SQLite 生命周期](../../src/modules/assistant-runtime/adapters/sqliteHarnessLifecycle.test.ts) |
+| 两条补充同时提交、较早暂停任务被大量成功记录挤出首页 | 指令顺序与 ID 可核对；状态筛选仍能找到旧任务 | 同上 |
+| 输入比当前回复晚、草稿提交被拒绝 | 不误投新回复、不丢草稿 | [聊天控制](../../src/components/chat/chatStreamingIntentActions.test.ts)、[输入框](../../src/components/chat/Composer.draftSubmission.test.tsx) |
+| 日历页面已打开，另有文件写入回执 | 交接与写入分开呈现 | [任务界面](../../src/presentation/features/agents/AgentTasksScreen.test.tsx) |
+
+扩展设备工具时应先定义需要哪些权限、确认后可观察到什么、怎样核对未决结果。只有能取得权威的写入或查询回执，才新增“已生效”状态。后台无人值守调度、远程执行端和直接系统写入不属于当前能力；它们需要单独的授权失效、结果核对和设备验收设计。
+
 ### Conversation drafts and export
 
 - **Continue in new chat** copies a terminal message prefix into an independent in-memory draft, not an AssistantRun fork. Conversations owns transcript/configuration copying; the Chat store selects drafts; presentation confirms and navigates. New message identities preserve text, terminal status, captured provider/model and citations, but exclude execution traces, pending confirmations, run/lifecycle identities and generation costs. Workspace/command bindings and conversation-scoped memory remain with the source. A sending/streaming message in the prefix blocks copying; later source work is neither stopped nor replayed.

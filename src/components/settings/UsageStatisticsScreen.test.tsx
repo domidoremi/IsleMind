@@ -22,7 +22,7 @@ let mockContent: UsageStatisticsContentProps
 const mockContents = new Map<string | undefined, UsageStatisticsContentProps>()
 let mockEntries: UsagePricingEntry[]
 let mockLanguage = 'en'
-const mockTranslate = (key: string) => key
+let mockTranslate = (key: string) => key
 const mockSave = jest.fn()
 const mockPricingRandomBytes = jest.fn()
 const mockDeletePricing = jest.fn()
@@ -83,6 +83,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockContents.clear()
   mockLanguage = 'en'
+  mockTranslate = (key: string) => key
   mockProviders.length = 0
   mockModelDisplayAliases.length = 0
   mockPricingRandomBytes.mockReset()
@@ -668,6 +669,22 @@ it('keeps statistics usable when a title read fails and retries on refresh', asy
   mockSnapshot = usageSnapshot(['older'])
   await act(() => mockContent.onRefresh?.())
   expect(mockContent.conversations?.[0].label).toBe('Older chat')
+})
+
+it('localizes a pending usage-read failure with the current application language', async () => {
+  let rejectRead!: (error: Error) => void
+  mockLoadStatistics.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectRead = reject }))
+  mockTranslate = key => `en:${key}`
+  const view = await render(<UsageStatisticsScreen />)
+
+  mockLanguage = 'zh-CN'
+  mockTranslate = key => `zh-CN:${key}`
+  await view.rerender(<UsageStatisticsScreen />)
+  await act(() => rejectRead(new Error('Synthetic storage failure')))
+
+  expect(mockContent.state).toBe('error')
+  expect(mockContent.errorMessage).toContain('zh-CN:usage.loadFailed')
+  expect(mockContent.errorMessage).not.toContain('en:usage.loadFailed')
 })
 
 it('keeps the first time window across tabs and pages until refresh', async () => {

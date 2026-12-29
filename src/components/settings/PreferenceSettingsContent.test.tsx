@@ -9,6 +9,10 @@ const mockUpdate = jest.fn((patch: object) => Object.assign(mockSettings, patch)
 const mockFlush = jest.fn()
 const mockToast = jest.fn()
 const mockConfirm = jest.fn()
+const mockFileRuntime = jest.fn(() => true)
+const mockRequestDirectory = jest.fn()
+jest.mock('@/platform/native/androidFileOperations', () => ({ createAndroidFileOperationsPort: () => ({ isAvailable: () => mockFileRuntime() }) }))
+jest.mock('expo-file-system/legacy', () => ({ StorageAccessFramework: { requestDirectoryPermissionsAsync: () => mockRequestDirectory() } }))
 let mockSave: (() => void) | undefined
 let mockRemove: (event: { data: { action: unknown } }) => void
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign((select: any) => select({ settings: mockSettings }), { getState: () => ({ settings: mockSettings }) }) }))
@@ -18,7 +22,7 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require(
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({
-  useNavigation: () => ({ dispatch: jest.fn() }),
+  useNavigation: () => ({ dispatch: jest.fn(), addListener: jest.fn() }),
   useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
@@ -41,6 +45,53 @@ function Page() {
 }
 beforeEach(() => { jest.clearAllMocks(); mockSave = undefined; mockSettings = { defaultTemperature: 0.7 }; mockFlush.mockResolvedValue(undefined); mockConfirm.mockResolvedValue(true) })
 afterEach(() => jest.restoreAllMocks())
+
+it('previews scoped, confirmed and external actions on demand without requesting access', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const screen = await render(<Page />)
+  const toggle = screen.getByRole('button', { name: 'deviceCapabilities.title' })
+  expect(toggle.props.accessibilityState.expanded).toBe(false)
+  expect(mockFileRuntime).not.toHaveBeenCalled()
+  await fireEvent.press(toggle)
+  expect(toggle.props.accessibilityState.expanded).toBe(true)
+  const files = within(screen.getByTestId('device-tools-files'))
+  for (const key of ['picker', 'readOnly', 'confirm']) expect(files.getByText(`deviceCapabilities.status.${key}`)).toBeVisible()
+  const calendar = within(screen.getByTestId('device-tools-calendar'))
+  expect(calendar.getByText(/calendar.open_create_event.*reminder.open_create_todo/)).toBeVisible()
+  expect(calendar.getByText('deviceCapabilities.status.handoff')).toBeVisible()
+  expect(within(screen.getByTestId('device-tools-alarm')).getByText('deviceCapabilities.status.confirm')).toBeVisible()
+  Object.assign(mockSettings, { agentWorkflowAllowReadWriteTools: false, agentWorkflowAllowReadOnlyTools: false })
+  await screen.rerender(<Page />)
+  expect(files.getByText('deviceCapabilities.status.readDisabled')).toBeVisible()
+  expect(files.getByText('deviceCapabilities.status.writeDisabled')).toBeVisible()
+  expect(screen.queryByText('deviceCapabilities.status.handoff')).toBeNull()
+  await fireEvent.press(toggle)
+  expect(screen.queryByTestId('device-tools-files')).toBeNull()
+  expect(mockRequestDirectory).not.toHaveBeenCalled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each(['android', 'web'] as const)('opens the target with actual platform and file bridge limits on %s', async os => {
+  jest.replaceProperty(Platform, 'OS', os)
+  mockFileRuntime.mockReturnValue(false)
+  try {
+    const screen = await render(<SettingsEditBoundary><SettingsSectionContext.Provider value={{ target: 'device-capabilities', register: () => undefined }}>
+      <PreferenceSettingsContent />
+    </SettingsSectionContext.Provider></SettingsEditBoundary>)
+    const files = within(screen.getByTestId('device-tools-files'))
+    expect(files.getByText('deviceCapabilities.status.unavailable')).toBeVisible()
+    expect(files.queryByText('deviceCapabilities.status.readOnly')).toBeNull()
+    if (os === 'android') {
+      expect(files.getByText('deviceCapabilities.status.picker')).toBeVisible()
+      expect(within(screen.getByTestId('device-tools-storage')).getByText('deviceCapabilities.status.readOnly')).toBeVisible()
+    } else {
+      expect(screen.getByText('deviceCapabilities.androidOnly')).toBeVisible()
+      expect(screen.getAllByText(/^deviceCapabilities.status./).every(node => node.props.children === 'deviceCapabilities.status.unavailable')).toBe(true)
+    }
+    expect(mockRequestDirectory).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  } finally { mockFileRuntime.mockReturnValue(true) }
+})
 
 const ignoredKeyboardEvents = [
   { key: ' ', repeat: true }, { key: 'Spacebar', repeat: true },

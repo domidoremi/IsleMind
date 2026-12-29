@@ -4,8 +4,10 @@ import { createConversationMessageController, type ConversationMessageInput } fr
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { CONVERSATION_LOCK_REASON, lockConversation } from '@/services/conversationLock'
+import { clearActiveStream, setActiveStream } from '@/services/chatStreamLifecycle'
+import * as binding from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 
-import { applyStreamingIntentDraft, sendActiveChatMessage, useChatStreamingSubmitActions, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
+import { applyStreamingIntentDraft, createStreamingIntentDraft, sendActiveChatMessage, useChatStreamingSubmitActions, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
 
 const conversation: Conversation = {
   id: 'send-boundary', title: 'Draft recovery', providerId: 'unused', model: 'unused',
@@ -85,6 +87,55 @@ describe('active chat send acceptance', () => {
     })
     await expect(sendActiveChatMessage({ ...input, onReplyStartFailure })).resolves.toBeUndefined()
     expect(onReplyStartFailure).not.toHaveBeenCalled()
+  })
+})
+
+describe('guiding the active response', () => {
+  afterEach(() => { clearActiveStream(conversation.id); jest.restoreAllMocks() })
+  const build = (settle = jest.fn()) => ({
+    conversationId: conversation.id, content: 'Focus on the conclusion', attachments: [], requestedOutput: 'reply' as const, settle,
+  })
+  it.each([true, false])('settles once after the runtime acknowledges the instruction (%s), without stopping or queuing', async accepted => {
+    let resolve!: (ok: boolean) => void
+    const send = jest.fn(() => new Promise<boolean>(done => { resolve = done }))
+    const capture = jest.spyOn(binding, 'captureResponseSteeringRuntime').mockReturnValue(send)
+    setActiveStream(conversation.id, { messageId: 'answer', controller: new AbortController() })
+    const settle = jest.fn()
+    const done = new Promise<void>(finish => settle.mockImplementation(() => finish()))
+    const draft = createStreamingIntentDraft(build(settle))
+    expect(capture).toHaveBeenCalledWith(conversation.id, 'answer')
+    const input = { ...createSendInput(), draft, intent: 'guide' as const, getLatestConversation: () => conversation,
+      stopStreaming: jest.fn(), setIntentDraft: jest.fn(), setPendingStreamingMessage: jest.fn() }
+    expect(applyStreamingIntentDraft(input)).toBe(true)
+    expect(applyStreamingIntentDraft(input)).toBe(false)
+    expect(send.mock.calls).toEqual([[draft.content]])
+    expect(settle).not.toHaveBeenCalled()
+    resolve(accepted); await done
+    expect(settle.mock.calls).toEqual([[accepted ? 'steered' : { error: new Error('streaming_guide_unavailable') }]])
+    expect(input.stopStreaming).not.toHaveBeenCalled()
+    expect(input.sendMessage).not.toHaveBeenCalled()
+    expect(input.setPendingStreamingMessage).not.toHaveBeenCalled()
+  })
+
+  it('only offers plain text and never retargets a replaced, aborted or restored response', async () => {
+    const send = jest.fn(async () => true)
+    jest.spyOn(binding, 'captureResponseSteeringRuntime').mockReturnValue(send)
+    expect(createStreamingIntentDraft(build()).steer).toBeUndefined()
+    const controller = new AbortController()
+    setActiveStream(conversation.id, { messageId: 'answer', controller })
+    expect(createStreamingIntentDraft({ ...build(), attachments: [{} as Attachment] }).steer).toBeUndefined()
+    expect(createStreamingIntentDraft({ ...build(), content: ' '.repeat(10) }).steer).toBeUndefined()
+    expect(createStreamingIntentDraft({ ...build(), content: 'a'.repeat(8001) }).steer).toBeUndefined()
+    const old = createStreamingIntentDraft(build())
+    setActiveStream(conversation.id, { messageId: 'answer', controller })
+    expect(await old.steer?.(old.content)).toBe(false)
+    const stale = createStreamingIntentDraft(build())
+    await withConversationStoreRestore(async () => {})
+    expect(await stale.steer?.(stale.content)).toBe(false)
+    const stopped = createStreamingIntentDraft(build())
+    controller.abort()
+    expect(await stopped.steer?.(stopped.content)).toBe(false)
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

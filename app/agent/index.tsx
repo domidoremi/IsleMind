@@ -7,6 +7,8 @@ import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import type { AgentTaskSource } from '@/presentation/features/agents/AgentTasksScreen'
 
+const DocumentPicker = createLazyComponent(async () => ({ default: (await import('@/components/chat/SavedDocumentPicker')).SavedDocumentPicker }))
+
 const Content = createLazyComponent(async () => {
   const [{ AgentTasksScreen }, { agentTaskRuntime }, { AgentTaskSourcePicker }, { conversationPersistence }, { agentTaskScheduling }] = await Promise.all([
     import('@/presentation/features/agents/AgentTasksScreen'), import('@/bootstrap/agentTaskRuntime'),
@@ -29,7 +31,7 @@ const Content = createLazyComponent(async () => {
     }, [conversationId, retry]))
     const sourceState = conversationId ? source?.id === conversationId ? source?.value : { phase: 'loading' as const } : undefined
     return <>
-      <AgentTasksScreen runtime={taskCommands} scheduling={agentTaskScheduling} conversationId={conversationId} pageHeadingRef={titleRef}
+      <AgentTasksScreen runtime={taskCommands} scheduling={agentTaskScheduling} conversationId={conversationId} pageHeadingRef={titleRef} DocumentPicker={DocumentPicker}
         source={sourceState} onRetrySource={() => setRetry(value => value + 1)}
         onNewTask={!conversationId ? () => setChoosingSource(true) : undefined}
         onOpenConversation={conversationId ? () => router.push({ pathname: '/chat/[id]', params: { id: encodeDynamicRouteParam(conversationId), returnTo: 'tasks' } }) : undefined}

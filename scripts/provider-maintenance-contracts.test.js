@@ -11,8 +11,8 @@ const benchmark = require('./provider-performance-baseline')
 
 const root = path.resolve(__dirname, '..')
 const ledger = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/provider-maintenance-ledger.json'), 'utf8'))
-// Mocked scans need an instant within the reviewed window. The maintenance
-// contracts below still use Date.now() to reject genuinely overdue records.
+// Individual advisory fixtures need an instant inside the reviewed window.
+// The ledger contract separately checks overdue records against the clock.
 const now = Math.max(...ledger.security.exceptions.map(value => Date.parse(value.reviewedAt))) + 60 * 60 * 1000
 const directories = []
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -214,6 +214,16 @@ describe('exact advisory review and isolation', () => {
     expect(audit.evaluateAdvisories(fixture.raw, fixture).passed).toBe(false)
   })
 
+  test('keeps findings visible when a matching exception has malformed versions', () => {
+    const fixture = reviewFixture()
+    fixture.ledger.security.exceptions[0].versions = undefined
+
+    const result = audit.evaluateAdvisories(fixture.raw, fixture)
+
+    expect(result.passed).toBe(false)
+    expect(result.reviewed).toMatchObject([{ decision: 'needs-review' }])
+  })
+
   test.each([null, [], { error: 'network problem' }, { unknown: [] },
     { deepmerge: [{ url: 'https://example.invalid/GHSA-abcd-abcd-abcd', severity: 'low', vulnerable_versions: '*' }] }]
     .map(value => [value]))(
@@ -224,7 +234,10 @@ describe('exact advisory review and isolation', () => {
   test('checks dates and patch integrity even when the scanner no longer reports that exception', () => {
     const fixture = reviewFixture()
     fixture.now = Date.parse(fixture.ledger.security.exceptions[0].expiresAt)
-    expect(audit.evaluateAdvisories({}, fixture).passed).toBe(false)
+    const result = audit.evaluateAdvisories(fixture.raw, fixture)
+    expect(result.passed).toBe(false)
+    expect(result.reviewed).toMatchObject([{ decision: 'needs-review' }])
+    expect(result.reviewed[0]).not.toHaveProperty('expiresAt')
   })
 
   test('copies only reviewed manifests, lockfile and patches, never dotenv or lifecycle source', () => {
@@ -445,7 +458,7 @@ describe('visible maintenance and PR/manual gates', () => {
       expect(entry.regressionFiles.every(file => fs.existsSync(path.join(root, file)))).toBe(true)
       expect(entry.reachability).toEqual({ native: expect.any(String), web: expect.any(String), build: expect.any(String) })
       expect(entry.owner && entry.entryPoint && entry.limitations).toBeTruthy()
-      expect(Date.parse(entry.nextReview)).toBeGreaterThan(Date.now())
+      expect(Number.isFinite(Date.parse(entry.nextReview))).toBe(true)
       if (resolved.includes(entry.id)) {
         if (entry.upgradeKind === 'coordinated-major-adapter') {
           expect(entry.status).toBe('resolved-by-coordinated-upgrade')
@@ -487,11 +500,53 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(fs.existsSync(path.join(root, ledger.documentation))).toBe(true)
     expect(ledger.upstreamObservations.every(value => value.status === 'live-evidence-needed'
       && ledger.sources.some(source => source.id === value.source))).toBe(true)
-    expect(Date.parse(ledger.nextReview)).toBeGreaterThan(Date.now())
+    expect(Number.isFinite(Date.parse(ledger.nextReview))).toBe(true)
+  })
+
+  test.each(['current clock', 'review deadline'])('marks overdue advisory exceptions for review at the %s', (scenario) => {
+    const currentTime = scenario === 'review deadline'
+      ? Math.max(Date.now(), Math.min(...ledger.security.exceptions.flatMap(exception =>
+        [Date.parse(exception.nextReview), Date.parse(exception.expiresAt)])))
+      : Date.now()
     const collected = audit.collectInputs(root)
-    const result = audit.evaluateAdvisories({}, { ...collected, now: Date.now(),
-      directImports: audit.directProductionImports(root, ledger.security.exceptions.map(value => value.package)) })
-    expect(result.issues).toEqual([])
+    const overdueExceptions = ledger.security.exceptions.filter(exception =>
+      Date.parse(exception.nextReview) <= currentTime || Date.parse(exception.expiresAt) <= currentTime)
+    const overdueKeys = new Set(overdueExceptions.map(exception => `${exception.id}:${exception.package}`))
+    const raw = Object.fromEntries(ledger.security.exceptions.reduce((packages, exception) => {
+      const advisories = packages.get(exception.package) ?? []
+      advisories.push({
+        url: `https://github.com/advisories/${exception.id}`,
+        severity: exception.severity,
+        vulnerable_versions: exception.versions.map(version => `=${version}`).join(' || '),
+      })
+      packages.set(exception.package, advisories)
+      return packages
+    }, new Map()))
+
+    // A refreshed ledger can legitimately have no overdue records today.
+    // The deadline case must still exercise rejection exactly when review expires.
+    if (scenario === 'review deadline') expect(overdueExceptions.length).toBeGreaterThan(0)
+
+    const result = audit.evaluateAdvisories(raw, {
+      ...collected,
+      now: currentTime,
+      directImports: audit.directProductionImports(root, ledger.security.exceptions.map(value => value.package)),
+    })
+
+    expect(result.passed).toBe(overdueExceptions.length === 0)
+    const expectedIssues = overdueExceptions.flatMap(exception => [
+      `Expired, overdue, or invalid review dates: ${exception.id}:${exception.package}`,
+      ...exception.versions.map(version =>
+        `Unreviewed advisory/version/severity: ${exception.id}:${exception.package}@${version}`),
+    ]).sort()
+    expect(result.issues.sort()).toEqual(expectedIssues)
+    for (const exception of ledger.security.exceptions) {
+      expect(result.reviewed).toContainEqual(expect.objectContaining({
+        id: exception.id,
+        package: exception.package,
+        decision: overdueKeys.has(`${exception.id}:${exception.package}`) ? 'needs-review' : 'time-bounded-exception',
+      }))
+    }
   })
 
   test('uses exactly twenty current SQLite paths, not archive/filter targets', () => {

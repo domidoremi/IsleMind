@@ -145,6 +145,8 @@ it('does not mistake Anthropic estimated thinking tokens for authoritative usage
 })
 
 describe('official Cohere transcription request requirements', () => {
+  const originalAbortController = globalThis.AbortController
+  const originalAbortSignal = globalThis.AbortSignal
   const provider: AIProvider = {
     id: 'cohere-official', type: 'openai-compatible', presetId: 'cohere', name: 'Cohere',
     baseUrl: 'https://api.cohere.ai/compatibility/v1', apiKey: 'synthetic-test-only', models: [], enabled: true,
@@ -166,8 +168,16 @@ describe('official Cohere transcription request requirements', () => {
   }
 
   beforeAll(() => { global.FormData = SyntheticFormData as unknown as typeof FormData })
-  afterAll(() => { global.FormData = originalFormData })
-  beforeEach(() => { request.mockClear() })
+  afterAll(() => {
+    global.FormData = originalFormData
+    globalThis.AbortController = originalAbortController
+    globalThis.AbortSignal = originalAbortSignal
+  })
+  beforeEach(() => {
+    globalThis.AbortController = NativeAbortController as unknown as typeof AbortController
+    globalThis.AbortSignal = installAbortSignalPatch(NativeAbortSignal as unknown as typeof AbortSignal)
+    request.mockClear()
+  })
 
   it.each([undefined, '', '   '])('requires an explicit nonempty language before dispatch: %j', async (language) => {
     await expect(adapter.transcribe({ ...input, language })).rejects.toThrow('audio_transcription_language_required')
@@ -225,6 +235,8 @@ describe('official Cohere transcription request requirements', () => {
 })
 
 describe('speech request cancellation', () => {
+  const originalAbortController = globalThis.AbortController
+  const originalAbortSignal = globalThis.AbortSignal
   const provider: AIProvider = {
     id: 'speech-fixture', name: 'Synthetic speech', type: 'openai', enabled: true, apiKey: 'test-only', models: [],
     baseUrl: 'https://example.test/v1', capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, speech: true },
@@ -234,7 +246,15 @@ describe('speech request cancellation', () => {
     selectProvider: (value) => value, validateConfiguration: () => undefined, supportsAudio: () => true,
     request, timeoutMs: 1000, resolveBaseUrl: (value) => value.baseUrl!, resolveHeaders: () => ({}),
   })
-  beforeEach(() => { request.mockClear() })
+  beforeEach(() => {
+    globalThis.AbortController = NativeAbortController as unknown as typeof AbortController
+    globalThis.AbortSignal = installAbortSignalPatch(NativeAbortSignal as unknown as typeof AbortSignal)
+    request.mockClear()
+  })
+  afterAll(() => {
+    globalThis.AbortController = originalAbortController
+    globalThis.AbortSignal = originalAbortSignal
+  })
 
   it.each([false, true])('keeps speech synthesis compatible with an optional cancellation signal (%s)', async cancellable => {
     const controller = new NativeAbortController()

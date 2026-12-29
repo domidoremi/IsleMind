@@ -51,6 +51,21 @@ async function setup(overrides: Partial<Pick<DocumentRepository, 'list' | 'get'>
   const onSelect = jest.fn(), onClose = jest.fn()
   return { ...await render(<SavedDocumentPicker repository={repository} onClose={onClose} onSelect={onSelect} />), repository, onSelect, onClose }
 }
+it('pins a reviewed task revision without copying its body and requires fresh consent after edits', async () => {
+  let note = doc('a')
+  const repository = { list: async () => [note], get: async () => note }
+  const select = jest.fn()
+  const view = await render(<SavedDocumentPicker repository={repository} onClose={jest.fn()} onSelectRevision={select} />)
+  await fireEvent.press(await view.findByTestId('saved-document-choice-a'))
+  expect(await view.findByTestId('saved-document-preview')).toHaveTextContent('Saved body for a')
+  note = { ...note, body: 'Updated text', revision: 'r2' }
+  await fireEvent.press(view.getByTestId('saved-document-attach'))
+  expect(select).not.toHaveBeenCalled()
+  expect(view.getByTestId('saved-document-preview')).toHaveTextContent('Updated text')
+  await fireEvent.press(view.getByTestId('saved-document-attach'))
+  expect(select).toHaveBeenCalledWith({ title: 'Same title', documentId: 'a', revision: 'r2' })
+})
+
 function openDocumentLibrary() {
   const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
   const native = new DatabaseSync(':memory:')
