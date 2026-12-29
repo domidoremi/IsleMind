@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleInput, IsleSelect } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
-import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, sameDocumentRevisionTarget, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
+import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, previewDocumentRevisionInput, sameDocumentRevisionTarget, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
 import { documentDateLabel } from './documentDatePresentation'
 import { documentTextPreview } from './documentTextPreview'
 import { DocumentContextToggle } from './DocumentEditorTools'
@@ -21,10 +21,18 @@ interface RevisionInputs {
   selected: readonly string[]
 }
 
-export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, instruction, onInstructionChange,
+function selectedSources({ selected, sources }: RevisionInputs) {
+  return selected.flatMap(id => {
+    const source = sources.get(id)
+    return source ? [{ ...source }] : []
+  })
+}
+
+export function DocumentRevisionPanel({ draft, saved, port, disabled, canRequestRevision, onAccept, instruction, onInstructionChange,
   open: controlledOpen, embedded = false, onInputFocus, onInputBlur, onInputLayout }: DocumentRevisionBase & {
   port: DocumentRevisionPort
   disabled: boolean
+  canRequestRevision: () => boolean
   instruction: string
   onInstructionChange: (instruction: string) => void
   onAccept(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean>
@@ -73,6 +81,12 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   latest.current = { draft, saved, port, disabled, open }
   const targetIndex = selectedTarget ? targets.findIndex((item) => sameDocumentRevisionTarget(item, selectedTarget)) : -1
   const target = targets[targetIndex]
+  const preview = useMemo(() => {
+    if (!open) return
+    const chosen = selectedSources(inputs)
+    return { ...previewDocumentRevisionInput(draft, instruction, chosen), chosen }
+  }, [open, inputs, draft, instruction])
+  const problem = preview?.error ?? error
 
   const loadTargets = useCallback((keepSelection: boolean) => {
     const next = port.listTargets()
@@ -169,14 +183,14 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
     if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled || accepting.current
       || latest.current.draft !== draft || latest.current.saved !== saved
+      || !canRequestRevision()
       || operation.current || sourceRead.current || !target || !instruction.trim()) return
+    // A selection or edit can reach the handler before the disabled button renders.
+    const chosen = selectedSources(current)
+    if (previewDocumentRevisionInput(draft, instruction, chosen).error) return
     const controller = new AbortController()
     operation.current = controller
     const base = { draft, saved }
-    const chosen = current.selected.flatMap((id) => {
-      const source = current.sources.get(id)
-      return source ? [{ ...source }] : []
-    })
     setRunning(true); setError(undefined); setProposal(undefined)
     try {
       const body = await port.propose({ draft, instruction, sources: chosen, target }, controller.signal)
@@ -260,14 +274,18 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
         </View>
       })}
       <Text style={{ color: colors.textSecondary }}>{t(selected.length ? 'documents.revision.selectedSources' : 'documents.revision.noSources', { count: selected.length })}</Text>
-      {error ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{t(`documents.revision.${error}`)}</Text> : null}
+      {preview?.characters !== undefined && target && instruction.trim() && !running && !proposal ?
+        <RevisionRequestPreview draft={draft} instruction={instruction.trim()} sources={preview.chosen} characters={preview.characters} /> : null}
+      {problem ? <Text accessibilityRole="alert" style={{ color: colors.text }}>
+        {problem === 'titleRequired' ? t('documents.documentTitle') + ' · ' + t('scenes.required') : t(`documents.revision.${problem}`)}
+      </Text> : null}
       {running ? <>
         <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{t('documents.revision.generating')}</Text>
         <IsleButton label={t('common.cancel')} onPress={cancel} />
-      </> : <IsleButton label={t('documents.revision.generate')} tone="primary" disabled={disabled || !instruction.trim() || !target || !!reading} onPress={() => void propose()} />}
+      </> : <IsleButton label={t('documents.revision.generate')} tone="primary" disabled={disabled || !instruction.trim() || !target || !!reading || !!preview?.error} onPress={() => void propose()} />}
       {proposal && proposal.base.draft === draft && proposal.base.saved === saved ? <View testID="document-revision-proposal" style={{ gap: 12 }}>
         <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.reviewNotice', { model: `${proposal.target.providerName} · ${proposal.target.upstreamModel}`, count: proposal.sources.length })}</Text>
-        {proposal.sources.map((source, index) => <ProposalSource key={`${proposal.generation}:${source.citationId}`} source={source} number={index + 1} />)}
+        {proposal.sources.map((source, index) => <RevisionSourceSnapshot key={`${proposal.generation}:${source.citationId}`} phase="proposal" source={source} number={index + 1} />)}
         <DocumentRevisionComparison key={proposal.generation} before={proposal.base.draft.body} proposed={proposal.body} />
         <Text style={{ color: colors.text, fontWeight: '700' }}>{t('documents.revision.before')}</Text>
         <Text selectable testID="document-revision-before" style={{ color: colors.text }}>{proposal.base.draft.body}</Text>
@@ -284,12 +302,32 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   </View>
 }
 
-function ProposalSource({ source, number }: { source: DocumentRevisionSource; number: number }) {
+function RevisionRequestPreview({ draft, instruction, sources, characters }: {
+  draft: DocumentDraft; instruction: string; sources: readonly DocumentRevisionSource[]; characters: number
+}) {
+  const { t } = useTranslation()
+  const { colors } = useAppTheme()
+  const [open, setOpen] = useState(false)
+  return <>
+    <DocumentContextToggle testID="document-revision-request-toggle" open={open} onPress={() => setOpen(value => !value)}
+      label={t('contentReport.preview') + ' · ' + t('contentReport.characterCount', { count: characters, limit: DOCUMENT_REVISION_INPUT_LIMIT })} />
+    {open ? <View testID="document-revision-request" style={{ minWidth: 0, gap: 12 }}>
+      {([['documents.revision.instruction', instruction], ['documents.documentTitle', draft.title], ['documents.body', draft.body]] as const)
+        .map(([key, value]) => <View key={key} style={{ gap: 4 }}>
+          <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>{t(key)}</Text>
+          <Text selectable style={{ color: colors.text }}>{value}</Text>
+        </View>)}
+      {sources.map((source, index) => <RevisionSourceSnapshot key={source.citationId} phase="request" source={source} number={index + 1} />)}
+    </View> : null}
+  </>
+}
+
+function RevisionSourceSnapshot({ source, number, phase }: { source: DocumentRevisionSource; number: number; phase: 'request' | 'proposal' }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const [open, setOpen] = useState(false)
   return <View style={{ gap: 6 }}>
-    <DocumentContextToggle testID={`document-revision-proposal-source-${number}`}
+    <DocumentContextToggle testID={`document-revision-${phase}-source-${number}`}
       label={`[S${number}] ${source.title} · ${t(`source.${source.type}`)}`}
       open={open} onPress={() => setOpen(current => !current)} />
     {open ? <>

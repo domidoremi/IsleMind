@@ -164,7 +164,7 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
             <DocumentWorkspaceContext draft={draft} saved={saved} busy={busy} view={editor.view} dispatch={editor.dispatchView}
               revision={revision} routeKey={routeKey} wide={contextWide}
               onInputFocus={keyboardViewport.onInputFocus} onInputBlur={keyboardViewport.onInputBlur} onInputLayout={keyboardViewport.onInputLayout}
-              onAccept={editor.acceptRevision} onDelete={() => void editor.remove()}
+              canRequestRevision={editor.canRequestRevision} onAccept={editor.acceptRevision} onDelete={() => void editor.remove()}
               onRestoreReview={editor.restoreReview} onRemoveReview={() => void editor.removeReview()} />
           </View>
         </View> : null}

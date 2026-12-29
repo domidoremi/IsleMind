@@ -817,6 +817,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     }
   }
 
+  // Native edits update latestState before the panel renders the new preview.
+  function canRequestRevision() {
+    const session = currentSession()
+    return !!session && !session.confirmation && !latestState.current.operation && matchesSnapshot(session, draft, saved)
+  }
+
   async function acceptRevision(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean> {
     const session = currentSession()
     if (!session || !matchesSnapshot(session, base.draft, base.saved) || !begin(session, 'accept')) return false
@@ -885,7 +891,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, selectBodyText, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
-    save, reload, remove, copyText, downloadText, shareText, sharing, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
+    save, reload, remove, copyText, downloadText, shareText, sharing, canRequestRevision, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery, recoveryRetrying,
   }
