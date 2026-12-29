@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v9'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v10'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -19,7 +19,9 @@ const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-hos
   'src/modules/tasks/adapters/sqliteAgentTaskExecutionPlanRepository.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskScheduleSchema.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskScheduleStore.ts', 'src/modules/assistant-runtime/runtime.ts',
-  'src/core/contentDigest.ts', 'src/modules/assistant-runtime/agentDefinition.ts',
+  'src/core/contentDigest.ts', 'src/core/ids.ts', 'src/modules/assistant-runtime/agentDefinition.ts',
+  'src/modules/knowledge/application/contextSnapshotAssembler.ts',
+  'src/modules/knowledge/adapters/sqliteContextSnapshotRepository.ts', 'src/modules/knowledge/contracts.ts',
   'src/modules/assistant-runtime/adapters/sqliteAgentDefinitionRepository.ts',
   'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
   'src/modules/conversations/adapters/sqliteConversationRepository.ts',
@@ -43,6 +45,8 @@ function collectScenarios(output) {
       || scenario.admissionConversationReads !== 1 || scenario.admissionConversationSummaryReads !== 1
       || scenario.operationPreparation !== 'session-with-empty-catalog' || scenario.operationCatalogReads !== 1
       || scenario.operationConversationMessages !== 0
+      || scenario.contextPreparation !== 'assembler-with-sqlite' || scenario.admissionContextWrites !== 1
+      || scenario.contextVerifiedAfterReopen !== true
       || scenario.managementSavedPlans !== 100 || scenario.managementPageSize !== 20 || scenario.managementPeerTextLength !== 1024) {
       throw new Error('Unknown schedule host measurement conditions')
     }
@@ -102,7 +106,8 @@ function runHostBenchmark() {
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
       definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes two SQLite reads, decodes and digest verifications, the second in the dispatch transaction',
       conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only resource scope recheck in the dispatch transaction',
-      preparation: 'real operation session preparation and snapshot without transcript, one synthetic empty catalog, synthetic settings, context and one immediate provider turn; no user data or network',
+      preparation: 'real operation session preparation and snapshot without transcript, one synthetic empty catalog, synthetic settings and one immediate provider turn; no user data or network',
+      context: 'application context assembler without retrieval, one SQLite insert before admission; the reopened run and its sole persisted context are checked outside the timers, no synthetic conversation provenance',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
       recoveryObservation: 'read a previously settled occurrence after SQLite reopen',
@@ -115,7 +120,7 @@ function runHostBenchmark() {
       restartTiming: 'first tick and latest-occurrence lookup after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
       recurrence: 'reopened plan revision, UTC repeat, next deadline and wakeup checked after measurement; no second period executed',
       setup: 'module load, initial migrations/history seeding and fixture cleanup excluded from initial admission/settlement; scheduling clock fixed at dueAt',
-      memorySampling: 'Node/Jest process.memoryUsage before admission and after recoveryObservation on the settled path only; spies retain the initial full read; excludes management population and reads; endpoints, not stage memory or peaks',
+      memorySampling: 'Node/Jest process.memoryUsage before admission and after recoveryObservation on the settled path only; spies retain the initial full read and standalone writes; excludes management population and reads; endpoints, not stage memory or peaks',
       sourceIdentity: 'HEAD and listed input digests; not a complete dependency graph or whole-worktree identity',
       hostLoad: 'uncontrolled; no historical comparison, Android/Hermes/frame/thermal or native qualification' }, scenarios }
 }

@@ -9,7 +9,7 @@ import { agentDefinitionDigest, createAssistantRuntime, createAgentDefinition, c
 import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
-import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
+import { createSqliteContextSnapshotRepository, KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { createSqliteConversationRepository } from '@/modules/conversations'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
@@ -32,16 +32,10 @@ let mockConversations: ReturnType<typeof createSqliteConversationRepository>
 let mockDefinitionRead: (id: string) => Promise<AgentDefinition | undefined> = async () => mockDefinition
 let mockGateway: ProviderGateway
 let mockProviderAvailable = true
-const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
-  conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
+let mockUuidSequence = 0
 
 // Substitute only external preparation/application bindings. The public launcher,
-// Harness, owning persistence, plan repository, claim store and coordinator are real.
-jest.mock('@/modules/knowledge', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@/modules/knowledge'),
-  createContextSnapshotAssembler: () => ({ assemble: async () => ({ ok: true, value: { snapshot: mockContext } }) }),
-  createSqliteContextSnapshotRepository: () => ({}),
-}))
+// context assembler, Harness, persistence, plans, claims and coordinator are real.
 jest.mock('@/modules/providers', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/modules/providers'),
   createProviderGateway: () => mockGateway,
@@ -51,7 +45,7 @@ jest.mock('@/platform/storage', () => ({
   createExpoSqliteDatabaseProvider: () => ({ get: async () => mockDatabase }),
 }))
 jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ id: 'integration-model', contextWindow: 8192, defaultMaxTokens: 128 }) }))
-jest.mock('expo-crypto', () => ({ randomUUID: () => 'integration-manual' }))
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'integration-' + ++mockUuidSequence }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {},
   hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: mockProviderAvailable, type: 'openai' }) }) } }))
 jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: (id: string) => mockDefinitionRead(id) } }))
@@ -118,6 +112,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   repeat: AgentTaskExecutionPlanInput['repeat'] = 'once',
   { analysisOnly = true, governance }: { analysisOnly?: boolean; governance?: AssistantRunGovernance } = {}) {
   jest.clearAllMocks()
+  mockUuidSequence = 0
   jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(undefined)
   mockProviderAvailable = true
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
@@ -164,6 +159,9 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     }),
   }
   const provider = { get: async () => mockDatabase }
+  // Each test uses a new file, even though the application assembler is shared.
+  // Initialize its schema outside the host benchmark's measurement window.
+  await createSqliteContextSnapshotRepository(provider).get(asContextSnapshotId('fixture-initialize'))
   mockDefinition = createAgentDefinition({ id: plan.agentId, name: 'Synthetic Integration Agent',
     providerId: 'integration-provider', modelId: 'integration-model' })
   mockDefinition.revision = plan.agentRevision
@@ -1474,7 +1472,8 @@ test('manual preparation drains before real SQLite reset without waiting for the
     prepare.resolve(undefined)
     const accepted = await starting
     await f.entered.promise
-    expect(accepted.id).toBe('run-integration-manual')
+    expect(accepted.contextSnapshotId).toBe('context-integration-1')
+    expect(accepted.id).toBe('run-integration-2')
     await resetting
     expect(clear).toHaveBeenCalledTimes(1)
     expect(await f.persistence().get(accepted.id)).toBeUndefined()
@@ -1497,6 +1496,50 @@ test('manual preparation drains before real SQLite reset without waiting for the
     application.stop()
     await f.dispose()
   }
+}, 10_000)
+
+async function readScheduledContext(runId: string) {
+  const run = await agentTaskRuntime.get(runId)
+  if (!run) throw new Error('Missing scheduled run')
+  const snapshots = createSqliteContextSnapshotRepository({ get: async () => mockDatabase })
+  const record = await snapshots.get(run.contextSnapshotId)
+  expect(record).toMatchObject({ conversationId: plan.conversationId, providerContext: '', sources: [], citations: [],
+    snapshot: { id: run.contextSnapshotId, conversationMessageIds: [], knowledgeSourceIds: [], memoryIds: [],
+      attachmentIds: [], approvedToolContextIds: [] } })
+  expect(record?.requestMessageId).toBeUndefined()
+  return run.contextSnapshotId
+}
+
+test.each(['once', 'daily', 'weekly'] as const)('a rejected %s context write never admits a run or replays its occurrence', async repeat => {
+  const f = await fixture('succeeded', false, repeat)
+  try {
+    await mockDatabase.exec(`CREATE TEMP TRIGGER reject_context BEFORE INSERT ON knowledge_context_snapshots
+      BEGIN SELECT RAISE(ABORT, 'Controlled snapshot write failure'); END`)
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 0 })
+    expect(first.checkDispatchBinding).not.toHaveBeenCalled()
+    const [original] = await f.claims()
+    expect(original).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+    expect(f.stream).not.toHaveBeenCalled()
+    await f.reopen() // Drops the temporary trigger, not the failed receipt.
+    const restarted = await f.coordinator('after-context-write-failure')
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await f.claims()).toEqual([original])
+    expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
+    expect(await mockDatabase.getAll('SELECT id FROM knowledge_context_snapshots')).toEqual([])
+    if (repeat !== 'once') {
+      f.setNow(dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+      f.release.resolve(undefined)
+      expect(await restarted.scheduler.tick()).toMatchObject({ accepted: 1, claimed: 1 })
+      await f.waitForExecution(0)
+      const [retained, next] = await f.claims()
+      expect(retained).toEqual(original)
+      expect(next.runId).not.toBe(original.runId)
+      const id = await readScheduledContext(next.runId)
+      expect(await mockDatabase.getAll('SELECT id FROM knowledge_context_snapshots')).toEqual([{ id }])
+    }
+    expect(f.stream).toHaveBeenCalledTimes(repeat === 'once' ? 0 : 1)
+  } finally { await f.dispose() }
 }, 10_000)
 
 test.each(['succeeded', 'failed'] as const)(
@@ -1528,6 +1571,7 @@ test.each(['succeeded', 'failed'] as const)(
 
       await f.reopen()
       const restarted = await f.coordinator('integration-restarted-owner')
+      expect(await readScheduledContext(claim.runId)).toBe(completed?.contextSnapshotId)
       expect(await restarted.runs.read(claim.runId, {})).toEqual({ runId: claim.runId, status: outcome })
       expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
       expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
@@ -2485,6 +2529,8 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
       expect(latest.occurrence).toMatchObject({ planId: plan.id, planRevision: 1, dueAt: dueAt + period })
       expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + 4 * period)
       expect(await restarted.runs.read(next.runId, {})).toEqual({ runId: next.runId, status: outcome })
+      expect(await readScheduledContext(initial.runId)).toBe(completed?.contextSnapshotId)
+      expect(await readScheduledContext(next.runId)).not.toBe(completed?.contextSnapshotId)
       for (const id of [initial.runId, next.runId]) {
         expect((await f.persistence().list(asAssistantRunId(id))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
       }
@@ -2803,6 +2849,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     const conversationMessages = 128, conversationMessageTextLength = 512
     const admissionConversationReads = 1, admissionConversationSummaryReads = 1
     const operationCatalogReads = 1, operationConversationMessages = 0
+    const admissionContextWrites = 1
     const empty = createModelOperationCatalogSnapshot([])
     if (!empty.ok) throw new Error(empty.message)
     const emptyCatalog = { snapshot: empty.snapshot, manifests: [], taggedPrompt: '' }
@@ -2852,6 +2899,8 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         f.release.resolve(undefined)
         let definitionReads = 0, summaryReads = 0
         mockDefinitionRead = id => { definitionReads++; return definitions.get(id) }
+        const standaloneWrites = jest.spyOn(mockDatabase, 'run')
+        const contextWrites = () => standaloneWrites.mock.calls.filter(([sql]) => sql.includes('INSERT INTO knowledge_context_snapshots'))
         // Count actual transaction reads, not just calls to the binding guard.
         first.checkDispatchBinding.mockImplementation((tx, binding, signal) => checkAgentTaskDispatchBinding({ ...tx,
           getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
@@ -2869,6 +2918,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const before = process.memoryUsage(), started = performance.now()
         const admitted = await first.scheduler.tick()
         const admissionMs = performance.now() - started
+        const contextWritesAtAdmission = contextWrites()
         const readsAtAdmission = definitionReads
         const catalogsAtAdmission = catalogs
         const conversationReads = read.mock.calls.length, summaryReadsAtAdmission = summaryReads
@@ -2969,6 +3019,12 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const savedRun = await f.persistence().get(asAssistantRunId(latest.claim.runId))
         expect(savedRun?.result?.outputText).toBe('Synthetic completed result')
         expect(savedRun?.agentDefinition).toEqual(mockDefinition)
+        expect(contextWritesAtAdmission).toHaveLength(admissionContextWrites)
+        expect(contextWrites()).toHaveLength(admissionContextWrites)
+        const contextId = await readScheduledContext(latest.claim.runId)
+        expect(contextWritesAtAdmission[0][1]?.slice(0, 3)).toEqual([contextId, plan.conversationId, null])
+        expect(await mockDatabase.getAll('SELECT id FROM knowledge_context_snapshots')).toEqual([{ id: contextId }])
+        standaloneWrites.mockRestore()
         expect(f.start).toHaveBeenCalledTimes(1)
         expect(f.start.mock.calls[0][1]?.agentDefinitionDigest).toBe(digest)
         expect(f.stream).toHaveBeenCalledTimes(1)
@@ -2990,6 +3046,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads, bindingRecheck: 'dispatch-transaction',
       conversationSource: 'sqlite', conversationMessages, conversationMessageTextLength, admissionConversationReads, admissionConversationSummaryReads,
       operationPreparation: 'session-with-empty-catalog', operationCatalogReads, operationConversationMessages,
+      contextPreparation: 'assembler-with-sqlite', admissionContextWrites, contextVerifiedAfterReopen: true,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })

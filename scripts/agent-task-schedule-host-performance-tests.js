@@ -11,6 +11,7 @@ function fixture() {
     conversationSource: 'sqlite', conversationMessages: 128, conversationMessageTextLength: 512,
     admissionConversationReads: 1, admissionConversationSummaryReads: 1,
     operationPreparation: 'session-with-empty-catalog', operationCatalogReads: 1, operationConversationMessages: 0,
+    contextPreparation: 'assembler-with-sqlite', admissionContextWrites: 1, contextVerifiedAfterReopen: true,
     managementSavedPlans: 100, managementPageSize: 20, managementPeerTextLength: 1024,
     metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation', 'planManagement'].map(name => {
       const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
@@ -70,6 +71,8 @@ test('rejects a missing or revision-only Agent binding and pre-digest measuremen
 for (const [field, replacement] of [['conversationSource', 'memory'], ['conversationMessages', 0],
   ['conversationMessageTextLength', 1], ['admissionConversationReads', 2], ['admissionConversationSummaryReads', 0],
   ['operationPreparation', 'mock'], ['operationCatalogReads', 0], ['operationConversationMessages', 128],
+  ['contextPreparation', 'mock'], ['admissionContextWrites', 0], ['admissionContextWrites', 2],
+  ['contextVerifiedAfterReopen', false], ['schema', 'islemind.agent-task-schedule-host-performance.v9'],
   ['bindingRecheck', 'before-dispatch'], ['schema', 'islemind.agent-task-schedule-host-performance.v8'],
   ['schema', 'islemind.agent-task-schedule-host-performance.v7'],
   ['schema', 'islemind.agent-task-schedule-host-performance.v6']]) {
