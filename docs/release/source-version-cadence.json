@@ -17,18 +17,31 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.450",
-  "sourceAndroidVersionCode": 575,
-  "includedThroughCommit": "72fa2ee52197bd55fb6f936b6a3d6d398cbe2ac2",
+  "sourceVersion": "1.1.451",
+  "sourceAndroidVersionCode": 576,
+  "includedThroughCommit": "58b54028a1aad3cac736aa313c398325c63bd9b6",
   "lastUpdate": {
     "date": "2026-12-29",
-    "previousVersion": "1.1.449",
-    "previousVersionCommit": "fdfaea39edc388a6a9edd32792ab44bb30d25b8d",
-    "previousIncludedThroughCommit": "12c8f289c8b7a63d2a70dab296ee14733ca51fc7",
+    "previousVersion": "1.1.450",
+    "previousVersionCommit": "d7bfb7989230f83a77813cee4e1305235698e4b2",
+    "previousIncludedThroughCommit": "72fa2ee52197bd55fb6f936b6a3d6d398cbe2ac2",
     "verifiedLatestPushes": [
-      "72fa2ee52197bd55fb6f936b6a3d6d398cbe2ac2"
+      "9169b6883640e21a829ad7c3c9fdc6ab4c6e1b4c",
+      "04d79035a01a506e23b64b389ad2215e2cd4f873",
+      "9ad9b6669c5dd30bf35e8f37c6ced2a6cc1ab0aa",
+      "7d49c06b3b7c0a5974347cf0a5f90d2c317f8752",
+      "f34a8e7f04b83a50ae7f2c6f5744782c5ee47877",
+      "4bdf7425cd8478d27a341c123a9946a586e78013",
+      "821d3aa8362f85baa5a39c5dec9b946a36d70df7",
+      "279c8517f811d3ffababa675907d1e57e5ca6e8f",
+      "83723a3a6a03dd9ac140ac3810ffbc86cefdbc6d",
+      "888cda1ef26561e33833d92b16c57664c38f1aa9",
+      "6e0e2ebe179fc80880d8ae6f83adaf241ea0fa69",
+      "ce04d22c1eb609730c115da289251a049efb3cf0",
+      "8b4f8e4b65fb2eef0eaa784a571c8040993f40fb",
+      "58b54028a1aad3cac736aa313c398325c63bd9b6"
     ],
-    "checkpointReason": "为长文档阅读与编辑补上纯本地正文查找，按字面量忽略大小写统计并前后循环定位，支持从预览返回正文；查询按文档隔离，保存期间禁用定位，旧会话操作不能污染新文档，查找不编辑正文、不保存、不调用模型。Web选区按textarea规范归一化换行，定位测量不改正文与撤销历史；支持Enter、Shift+Enter及Escape并避开输入法组合键。文档编辑、工具栏、匹配与定位辅助4组273项、类型、产品体验兼容及模块边界通过。真实Web探针已确认原始选区不能自动滚至远处；修正后真实Web滚动与焦点、完整应用、Android真机及读屏还没验证，浏览器bootstrap故障且未获MCP配置授权。按长文档可定位性的用户收益更新补丁版本；不构建或上传安装包，不运行CI。"
+    "checkpointReason": "任务总览可跨会话管理已保存计划，支持撤回待派发的一次性任务、移除计划与核对未确认的创建结果。前台恢复和停止请求及时反馈；新计划绑定助手修订与内容，运行前复核，避免误用已变更或恢复的助手。选择恢复模型配置时不再用旧确认覆盖新配置。按计划可控性、执行与数据正确性更新补丁版本。计划管理、调度、SQLite 重启与合成 Harness 回归、备份选择及数据恢复、版本契约、类型与架构检查通过。主机合成基线覆盖三种周期、100 个计划和 1000 条历史记录，不代表真机性能。缺少可运行的隔离应用与设备，原生重启恢复、真机交互及代表性性能还没验证。仅更新源码，不创建标签、Release 或安装包。"
   },
   "lastPublication": {
     "date": "2026-12-29",

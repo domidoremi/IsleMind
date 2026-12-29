@@ -45,12 +45,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.450.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.451.md)
 
 ### What’s new in the source
 
-- Find text locally in the document editor, see the match count, and cycle through matches in either direction.
-- Find from the preview and jump back to the matching text in the editor without changing or saving the document.
+- Manage all saved plans and check their latest results in the task overview, even if the original conversation was deleted.
+- Withdraw a pending one-time task before dispatch. Removing a plan keeps its run history.
 
 ## Documentation
 

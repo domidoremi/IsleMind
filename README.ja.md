@@ -45,12 +45,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.450.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.451.md)
 
 ### 現在のソースの主な変更
 
-- 文書エディターで本文をローカル検索し、一致件数を確認しながら前後の一致箇所を循環して移動できます。
-- プレビューから検索し、文書を変更・保存せずに本文の一致箇所へ戻れます。
+- タスク一覧で保存済みのすべての予定を管理し、直近の結果を確認できます。元の会話を削除した予定も表示されます。
+- 実行依頼が送られる前に、待機中の単発タスクを取り下げられます。予定を削除しても実行履歴は残ります。
 
 ## ドキュメント
 

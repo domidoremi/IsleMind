@@ -45,12 +45,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.450.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.451.md)
 
 ### 当前源码更新亮点
 
-- 文档编辑器支持纯本地正文查找，可查看匹配数量并前后循环定位。
-- 在预览中查找后可直接返回正文定位匹配内容，无需修改或重新保存文档。
+- 在任务总览集中管理所有已保存的计划、查看最近结果，即使来源会话已删除也能找到计划。
+- 可在派发前撤回等待中的一次性任务。移除计划会保留已有执行记录。
 
 ## 文档
 
