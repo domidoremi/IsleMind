@@ -24,9 +24,11 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import type { McpServerConfig } from '@/types/mcpContracts'
 import type { LanguagePreferenceSource } from '@/i18n/languagePreference'
 import {
+  KnowledgeImportOwnershipError,
   KnowledgeSnapshotConflictError,
   type KnowledgeRepositorySnapshot,
   type PortableKnowledgeSnapshot,
+  type SelectiveKnowledgeRestoreTargets,
 } from '@/modules/knowledge'
 import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableBackupSelection, type PortableDataImportOptions, type PortableDataRecoveryResult } from '@/modules/data-management'
 import {
@@ -138,6 +140,7 @@ export interface PortableApplicationImportPlan {
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
+  readonly reviewedKnowledgeTargets?: SelectiveKnowledgeRestoreTargets
   readonly usage?: UsagePortableSnapshot
   readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
@@ -926,15 +929,26 @@ function createKnowledgeParticipant(
       // Older backups can omit knowledge. Only an explicit empty snapshot clears it.
       if (isPortableCategorySelected(plan, 'knowledge') && plan.knowledge !== undefined) {
         const current = await knowledgeRepository.loadSnapshot({ signal })
+        const reviewed = plan.reviewedKnowledgeTargets
         // Check after the read: later edits are guarded by the replacement transaction.
-        if (plan.reviewedKnowledgeRevision !== undefined &&
-            await knowledgeRepository.loadRestoreRevision({ signal }) !== plan.reviewedKnowledgeRevision) {
-          throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+        if (plan.reviewedKnowledgeRevision !== undefined) {
+          const revision = await knowledgeRepository.loadRestoreRevision({ signal, selective: reviewed }).catch(error => {
+            // An ID may now belong to a different memory scope or document.
+            if (error instanceof KnowledgeImportOwnershipError) {
+              throw new PortableImportPreviewChangedError('A knowledge record changed owner while preparing the import.')
+            }
+            throw error
+          })
+          if (revision !== plan.reviewedKnowledgeRevision) {
+            throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+          }
         }
         source = canonicalKnowledgeSnapshot(current)
         // Merge against the exact snapshot the atomic replacement will check.
         target = canonicalKnowledgeSnapshot(
-          portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, plan.selection.mode === 'selective' ? current : undefined),
+          reviewed
+            ? portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, { ...current, reviewedAt: reviewed.reviewedAt })
+            : portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, plan.selection.mode === 'selective' ? current : undefined),
         )
       }
       throwIfCancelled(signal)

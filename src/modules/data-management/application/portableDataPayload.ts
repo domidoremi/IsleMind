@@ -37,7 +37,11 @@ import {
   type TavernWorkspaceRestoreSource,
   type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
-import { assertPortableKnowledgeSnapshot, KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
+import {
+  assertPortableKnowledgeSnapshot, KnowledgeImportOwnershipError, KnowledgeRepositoryCancelledError,
+  selectiveKnowledgeRestoreTargets,
+  type KnowledgeRestoreRevisionOptions, type PortableKnowledgeSnapshot, type SelectiveKnowledgeRestoreTargets,
+} from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
 import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
@@ -120,7 +124,7 @@ export interface PortableDataConversationSourcePort {
 }
 
 export interface PortableDataKnowledgePort {
-  loadRestoreRevision(options?: Pick<PortableDataImportOptions, 'signal'>): Promise<string>
+  loadRestoreRevision(options?: KnowledgeRestoreRevisionOptions): Promise<string>
   exportSnapshot(options?: Pick<PortableDataExportOptions, 'signal'>): Promise<PortableKnowledgeSnapshot>
   importMemoriesForReview(
     memories: ReturnType<typeof importMem0Memories>,
@@ -160,6 +164,7 @@ export interface PortableDataApplicationImportPlan {
   /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
+  readonly reviewedKnowledgeTargets?: SelectiveKnowledgeRestoreTargets
   readonly usage?: UsagePortableSnapshot
   readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
@@ -457,6 +462,7 @@ export function createPortableDataPayloadRuntime(
         let reviewedConversations: Map<string, string> | undefined
         let reviewedFullConversations: readonly Conversation[] | undefined
         let reviewedKnowledgeRevision: string | undefined
+        let reviewedKnowledgeTargets: SelectiveKnowledgeRestoreTargets | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
@@ -513,9 +519,13 @@ export function createPortableDataPayloadRuntime(
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
-            if (knowledge !== undefined) {
-              reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({ signal: options.signal })
-            }
+          }
+          if (has('knowledge') && knowledge !== undefined) {
+            if (selective) reviewedKnowledgeTargets = selectiveKnowledgeRestoreTargets(knowledge, dependencies.now())
+            reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({
+              signal: options.signal,
+              selective: reviewedKnowledgeTargets,
+            })
           }
           if (has('usage') && importedUsage) {
             try {
@@ -630,6 +640,7 @@ export function createPortableDataPayloadRuntime(
               mcpServerMergeBase: current?.mcpServers,
               knowledge,
               reviewedKnowledgeRevision,
+              reviewedKnowledgeTargets,
               usage: importedUsage,
               reviewedUsage,
               savedDocuments: importedDocuments,
@@ -680,6 +691,9 @@ export function createPortableDataPayloadRuntime(
           ...(recovery.settingsRefreshPending ? { settingsRefreshPending: true as const } : {}),
         }
       } catch (error) {
+        if (error instanceof KnowledgeImportOwnershipError) {
+          return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+        }
         await dependencies.reportFailure({
           operation: 'import',
           detail: 'portableDataPayload:persistence',
