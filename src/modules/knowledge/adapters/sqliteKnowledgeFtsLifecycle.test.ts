@@ -1,5 +1,6 @@
 import { expect, it } from '@jest/globals'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { selectiveKnowledgeRestoreTargets } from '../application/portableKnowledgeSnapshot'
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeFtsSearchHit,
@@ -99,6 +100,45 @@ async function fixture(chunkCount = 1) {
     close: () => native.close(),
   }
 }
+
+it('reviews all old chunks and document metadata, even for a replacement without chunks', async () => {
+  const f = await fixture(2)
+  try {
+    const revision = (documentIds: string[]) => f.repository.loadRestoreRevision({
+      selective: { documentIds, chunkOwners: new Map(), memories: [], reviewedAt: 1_000 },
+    })
+    const opens = f.opens()
+    const empty = await revision([])
+    expect(f.opens()).toBe(opens)
+    const initial = await revision(['a'])
+    await f.save('b', 2)
+    await f.repository.markFtsHits(f.hits)
+    expect(await revision(['a'])).toBe(initial)
+    await f.database.run('UPDATE knowledge_documents SET title = ? WHERE id = ?', ['Renamed', 'a'])
+    const renamed = await revision(['a'])
+    expect(renamed).not.toBe(initial)
+    await f.database.run('UPDATE knowledge_chunks SET content = ? WHERE id = ?', ['New text', 'a-chunk-1'])
+    expect(await revision(['a'])).not.toBe(renamed)
+    expect(await revision([])).toBe(empty)
+  } finally { f.close() }
+})
+
+it('checks normalized incoming chunk IDs against other documents without tracking their unrelated changes', async () => {
+  const f = await fixture()
+  try {
+    const selective = selectiveKnowledgeRestoreTargets({
+      documents: [{ id: ' a ', title: 'Notes', mimeType: 'text/plain', size: 12, chunkCount: 1,
+        status: 'ready', createdAt: 1, updatedAt: 1 }],
+      chunks: [{ id: ' new   chunk ', documentId: ' a ', title: 'Notes', content: 'Restored', ordinal: 0, createdAt: 1 }],
+    }, 1_000)
+    const review = () => f.repository.loadRestoreRevision({ selective })
+    const initial = await review()
+    await f.save('b', 2)
+    expect(await review()).toBe(initial)
+    await f.database.run('UPDATE knowledge_chunks SET id = ? WHERE id = ?', ['new chunk', 'b-chunk-1'])
+    await expect(review()).rejects.toThrow('another document')
+  } finally { f.close() }
+})
 
 it.each(['new IDs', 'reused ID', 'no chunks'] as const)(
   'replaces a selected document and all its old searchable text with %s', async mode => {

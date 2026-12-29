@@ -9,14 +9,17 @@ import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import {
+  buildExactKnowledgeScope,
   buildKnowledgeScope,
   createSqliteKnowledgeRepository,
+  KnowledgeRepositoryConflictError,
   type KnowledgeMemoryRecord,
   type KnowledgeMemoryWrite,
 } from '@/modules/knowledge'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
+import type { Conversation } from '@/types/chatContracts'
 import { CANONICAL_THEME_IDS } from '@/types/settingsContracts'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
@@ -31,6 +34,9 @@ import {
 } from './knowledgeRepository'
 import { loadRagDebugSnapshot, loadRagEmbeddingJobSummary } from './knowledgeRagEvaluation'
 import { loadCapabilityReferenceCatalog } from './settingsReferenceCatalog'
+import { retrieveConversationFlareContext, retrieveConversationKnowledgeContext } from './knowledgeContextRuntime'
+import { searchKnowledgeWithFallback } from './knowledgeRetrievalRuntime'
+import { createManualMemoryDraft, saveManualMemory } from './manualMemory'
 
 let mockDatabase: SqliteDatabase
 const mockNavigationDispatch = jest.fn()
@@ -401,6 +407,40 @@ it('loads nonempty real memory and knowledge catalogs, SQL diagnostics and pause
   expect(debug.indexingJobs.every(job => job.status === 'done')).toBe(true)
   expect(writes('FROM embedding_jobs').length).toBeGreaterThan(0)
   expect(writes('FROM indexing_jobs').length).toBeGreaterThan(0)
+})
+
+it('fills supplemental FLARE evidence from real SQLite after excluding the original citations', async () => {
+  const { document } = await seed()
+  const [template] = await knowledgeRepository.listChunks(document.id)
+  const chunks = Array.from({ length: 8 }, (_, index) => ({
+    ...template, id: `flare-chunk-${index}`, ordinal: index, chunkIndex: index,
+    content: `Quartzmarker local research observation ${index}.`,
+  }))
+  await knowledgeRepository.saveDocument({ ...document, chunkCount: chunks.length }, chunks)
+  await knowledgeRepository.saveDocument({ ...document, id: 'outside-flare-scope', title: 'Quartzmarker', chunkCount: 1 }, [{
+    ...template, id: 'outside-flare-chunk', documentId: 'outside-flare-scope', title: 'Quartzmarker', content: 'Quartzmarker',
+  }])
+  const query = 'Quartzmarker'
+  const original = await searchKnowledgeWithFallback({
+    query, limit: 4, ragMode: 'fts', embeddingMode: 'local', knowledgeScope: buildExactKnowledgeScope([document.id]),
+  })
+  expect(original).toHaveLength(4)
+  const excluded = original.map(source => source.chunkId!)
+  const chat: Conversation = {
+    id: 'flare-chat', title: 'Research', messages: [], knowledgeSources: [document.id],
+    providerId: null, model: null, systemPrompt: '', temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 1,
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' },
+  }
+  const result = await retrieveConversationFlareContext({
+    conversation: chat, query, followupQuery: query, excludeChunkIds: excluded, limit: 4,
+    settings: { ...useSettingsStore.getState().settings, knowledgeEnabled: true },
+  })
+  expect(result.sources).toHaveLength(4)
+  expect(new Set(result.sources.map(source => source.chunkId))).toEqual(new Set(chunks.map(chunk => chunk.id).filter(id => !excluded.includes(id))))
+  expect(result.sources.every(source => source.documentId === document.id)).toBe(true)
+  expect(result.quality).toMatchObject({ sourceCount: 4, candidateCount: 8, missingEvidence: false })
+  expect(result.prompt).toBeTruthy()
+  expect(result.trace[0].status).toBe('done')
 })
 
 it('skips a cancelled embedding summary and reports cancellation during a SQLite read as AbortError', async () => {
@@ -1882,6 +1922,456 @@ it('distinguishes an actual canonical knowledge deletion from failed catalog rea
   await waitFor(() => expect(screen.getByText('contextPanel.noKnowledgeFiles')).toBeTruthy())
   expect(writes('DELETE FROM knowledge_documents')).toHaveLength(before)
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
+})
+
+it('cancels cooperative import preparation without changing durable sources or blocking a fresh local import', async () => {
+  await seed()
+  const before = await knowledgeRepository.loadSnapshot()
+  const controller = new AbortController()
+  const prepared = jest.fn()
+  const timer = setTimeout(() => controller.abort(), 0)
+  try {
+    await expect(importKnowledgePlainText('Cancelled preparation', 'The original note remains local。'.repeat(40_000), undefined, {
+      signal: controller.signal, settings: useSettingsStore.getState().settings, onDocumentPrepared: prepared,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(prepared).not.toHaveBeenCalled()
+    expect(await freshRepository().loadSnapshot()).toEqual(before)
+    await expect(importKnowledgePlainText('Fresh local import', 'A new local source remains searchable.', undefined, {
+      signal: new AbortController().signal, settings: useSettingsStore.getState().settings,
+    })).resolves.toMatchObject({ ok: true })
+    expect((await freshRepository().listDocuments()).map(document => document.title).sort()).toEqual([
+      ...before.documents.map(document => document.title), 'Fresh local import',
+    ].sort())
+  } finally { clearTimeout(timer) }
+})
+
+describe('manual memory creation', () => {
+  it('adds a user-authored memory to review without enabling memory or invoking a provider', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    expect(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' })).toBeDisabled()
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), '  I prefer concise weekly summaries.  ')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' }))
+    await ready(screen, 'I prefer concise weekly summaries.')
+    const saved = await freshRepository().listMemories()
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      content: 'I prefer concise weekly summaries.', status: 'pending', sourceKind: 'manual',
+      scope: { kind: 'user', id: 'local-user' }, sensitivity: 'normal', sourceMessageIds: [],
+    })
+    expect(useSettingsStore.getState().settings.memoryEnabled).toBe(false)
+    expect(screen.queryByLabelText('contextPanel.manualMemoryContent')).toBeNull()
+    const searchable = await freshRepository().searchMemories({
+      query: 'weekly summaries', limit: 5, statuses: ['pending'], scopes: [{ kind: 'user', id: 'local-user' }],
+    })
+    expect(searchable.map(item => item.id)).toEqual([saved[0].id])
+    expect(await freshRepository().searchMemories({
+      query: 'weekly summaries', limit: 5, statuses: ['active'], scopes: [saved[0].scope],
+    })).toEqual([])
+    await fireEvent.press(itemRow(screen, saved[0].content).getByLabelText('contextPanel.confirmMemory'))
+    await waitFor(() => expect(itemRow(screen, saved[0].content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+    expect(await persistedMemory(saved[0].id)).toMatchObject({ status: 'active', sourceKind: 'manual' })
+    expect(useSettingsStore.getState().settings.memoryEnabled).toBe(false)
+  })
+
+  it('guards an unsaved manual memory when leaving and does not persist a declined draft', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'Keep this draft local until I save.')
+    await removal(screen, { type: 'GO_BACK', source: 'manual-memory-route' })
+    await waitFor(() => expect(screen.getByText('settingsWorkspace.discardTitle')).toBeTruthy())
+    await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
+    expect(screen.getByLabelText('contextPanel.manualMemoryContent').props.value).toBe('Keep this draft local until I save.')
+    expect(await freshRepository().listMemories()).toEqual([])
+    expect(mockNavigationDispatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps a failed draft and reuses its creation ID only after an explicit retry', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'Retry this exact local memory.')
+    const save = jest.spyOn(knowledgeRepository, 'saveMemory').mockRejectedValueOnce(new Error('Storage unavailable'))
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' }))
+      await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' })).not.toBeDisabled())
+      expect(screen.getByLabelText('contextPanel.manualMemoryContent').props.value).toBe('Retry this exact local memory.')
+      expect(await freshRepository().listMemories()).toEqual([])
+      expect(save).toHaveBeenCalledTimes(1)
+      await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' }))
+      await ready(screen, 'Retry this exact local memory.')
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(save.mock.calls[1][0].id).toBe(save.mock.calls[0][0].id)
+      expect(await freshRepository().listMemories()).toHaveLength(1)
+    } finally { save.mockRestore() }
+  })
+
+  it('reads back a committed creation with a lost receipt instead of saving a duplicate', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'Keep the acknowledged local memory.')
+    const original = knowledgeRepository.saveMemory
+    const save = jest.spyOn(knowledgeRepository, 'saveMemory').mockImplementationOnce(async (...args) => {
+      await original(...args)
+      throw new Error('Creation receipt was lost')
+    })
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' }))
+      await ready(screen, 'Keep the acknowledged local memory.')
+      expect(screen.queryByLabelText('contextPanel.manualMemoryContent')).toBeNull()
+      expect(await freshRepository().listMemories()).toHaveLength(1)
+      expect(save).toHaveBeenCalledTimes(1)
+    } finally { save.mockRestore() }
+  })
+
+  it('refuses create-only writes and retries without changing a memory that was reviewed meanwhile', async () => {
+    const draft = createManualMemoryDraft('Prefer morning updates.')
+    const signal = new AbortController().signal
+    await saveManualMemory(draft, signal)
+    const created = (await freshRepository().listMemories())[0]
+    await knowledgeRepository.updateMemoryStatus(created.id, 'active')
+    const active = (await freshRepository().listMemories())[0]
+    await expect(knowledgeRepository.saveMemory({ ...created, content: 'Never overwrite the reviewed content.' }, { createOnly: true }))
+      .rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
+    await saveManualMemory(draft, signal)
+    expect(await freshRepository().listMemories()).toEqual([active])
+    expect((await freshRepository().searchMemories({
+      query: 'morning', limit: 5, statuses: ['active'], scopes: [active.scope],
+    })).map(item => item.id)).toEqual([active.id])
+  })
+
+  it('retries only the catalog after a successful creation cannot be read back', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'Read this saved memory back.')
+    let written = false, fail = true
+    host.hooks.afterSql = async source => { if (source.includes('INSERT INTO memories')) written = true }
+    host.hooks.beforeSql = async source => {
+      if (written && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Catalog read unavailable') }
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' }))
+    await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
+    expect(screen.queryByLabelText('contextPanel.manualMemoryContent')).toBeNull()
+    expect(await freshRepository().listMemories()).toHaveLength(1)
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'Another draft must wait.')
+    expect(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' })).toBeDisabled()
+    const before = writes('INSERT INTO memories').length
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    await ready(screen, 'Read this saved memory back.')
+    expect(writes('INSERT INTO memories')).toHaveLength(before)
+    expect(screen.getByLabelText('contextPanel.manualMemoryContent').props.value).toBe('Another draft must wait.')
+    expect(screen.getByRole('button', { name: 'contextPanel.saveManualMemory' })).not.toBeDisabled()
+  })
+
+  it('confirms discarding a manual draft without creating a memory', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'This is not a saved preference.')
+    await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+    await waitFor(() => expect(screen.getByText('settingsWorkspace.discardTitle')).toBeTruthy())
+    await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'settingsWorkspace.discard' }))
+    await waitFor(() => expect(screen.queryByLabelText('contextPanel.manualMemoryContent')).toBeNull())
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    expect(screen.getByLabelText('contextPanel.manualMemoryContent').props.value).toBe('')
+    expect(await freshRepository().listMemories()).toEqual([])
+  })
+
+  it('deduplicates rapid saves and rolls back an in-flight creation when its owning screen unmounts', async () => {
+    const screen = await managementScreen()
+    await ready(screen, 'contextPanel.noMemories')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.addMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.manualMemoryContent'), 'The editor owns this pending save.')
+    const entered = deferred<void>(), release = deferred<void>()
+    host.hooks.beforeSql = async source => {
+      if (source.includes('INSERT INTO memories')) { entered.resolve(); await release.promise }
+    }
+    try {
+      const button = screen.getByRole('button', { name: 'contextPanel.saveManualMemory' })
+      await fireEvent.press(button)
+      await entered.promise
+      await fireEvent.press(button)
+      expect(screen.getByLabelText('contextPanel.manualMemoryContent').props.editable).toBe(false)
+      await screen.unmount()
+      release.resolve()
+      await host.idle()
+      await settledTurn()
+      expect(await freshRepository().listMemories()).toEqual([])
+      expect(writes('INSERT INTO memories')).toHaveLength(1)
+      expect(host.events.some(event => event.sql === 'ROLLBACK')).toBe(true)
+    } finally { release.resolve(); await host.idle() }
+  })
+})
+
+describe('memory text correction', () => {
+  it.each(['pending', 'active', 'disabled'] as const)('corrects a %s memory without changing its authority or creating another record', async status => {
+    const saved = await knowledgeRepository.saveMemory(memory('correct-me', {
+      content: 'I prefer obsolete weekly summaries.', status, sourceKind: 'model', confidence: 0.8,
+      scope: { kind: 'conversation', id: 'local-conversation' }, conversationId: 'local-conversation',
+      sensitivity: 'sensitive', sourceMessageIds: ['original-message'],
+    }))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    const input = screen.getByLabelText('contextPanel.memoryCorrectionText')
+    expect(input.props.value).toBe(saved.content)
+    expect(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' })).toBeDisabled()
+    await fireEvent.changeText(input, 'I prefer concise monthly summaries.')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await ready(screen, 'I prefer concise monthly summaries.')
+    const records = await freshRepository().listMemories()
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({
+      id: saved.id, content: 'I prefer concise monthly summaries.', status, sourceKind: 'manual',
+      scope: saved.scope, conversationId: saved.conversationId, sensitivity: saved.sensitivity,
+      sourceMessageIds: saved.sourceMessageIds, createdAt: saved.createdAt,
+    })
+    expect(records[0].confidence).toBeUndefined()
+    expect(useSettingsStore.getState().settings.memoryEnabled).toBe(false)
+    expect(screen.queryByLabelText('contextPanel.memoryCorrectionText')).toBeNull()
+    expect(await freshRepository().searchMemories({ query: 'obsolete', limit: 5, statuses: [status], scopes: [saved.scope] })).toEqual([])
+    expect((await freshRepository().searchMemories({ query: 'concise monthly', limit: 5, statuses: [status], scopes: [saved.scope] })).map(item => item.id)).toEqual([saved.id])
+  })
+
+  it('keeps a structured pending correction separate from an active fact with the same new value', async () => {
+    const active = await knowledgeRepository.saveMemory(memory('active-fact', { status: 'active', subject: 'User', key: 'color', value: 'Blue' }))
+    const pending = await knowledgeRepository.saveMemory(memory('pending-fact', { subject: 'User', key: 'color', value: 'Amber' }))
+    const screen = await managementScreen()
+    await ready(screen, pending.content)
+    await fireEvent.press(itemRow(screen, pending.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    const input = screen.getByLabelText('contextPanel.memoryCorrectionValue')
+    expect(input.props.value).toBe('Amber')
+    await fireEvent.changeText(input, 'Blue')
+    expect(screen.getByTestId('memory-correction-preview')).toHaveTextContent('User · color: Blue')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await ready(screen, 'User · color: Blue')
+    expect(await persistedMemory(active.id)).toEqual(active)
+    expect(await persistedMemory(pending.id)).toMatchObject({ status: 'pending', subject: 'User', key: 'color', value: 'Blue', content: 'User · color: Blue' })
+    expect(await freshRepository().listMemories()).toHaveLength(2)
+  })
+
+  it('preserves an unsaved correction and refuses to overwrite a record changed elsewhere', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('concurrent-correction'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'My retained local correction.')
+    const changed = await freshRepository().saveMemory({ ...saved, content: 'A newer saved correction.' })
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
+    expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.value).toBe('My retained local correction.')
+    expect(await persistedMemory(saved.id)).toEqual(changed)
+    expect(screen.getByText('contextPanel.memoryCorrectionChanged')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' })).toBeDisabled()
+  })
+
+  it('retains a failed correction for explicit retry without changing the original memory', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('failed-correction'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'Retry this correction.')
+    let fail = true
+    host.hooks.beforeSql = async source => {
+      if (fail && source.includes('INSERT INTO memory_fts')) { fail = false; throw new Error('Index write unavailable') }
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+    expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.value).toBe('Retry this correction.')
+    expect(await persistedMemory(saved.id)).toEqual(saved)
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await ready(screen, 'Retry this correction.')
+    expect(await freshRepository().listMemories()).toHaveLength(1)
+  })
+
+  it('does not replay a correction after a committed write loses its receipt', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('uncertain-correction'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'Saved before the receipt was lost.')
+    const original = knowledgeRepository.updateMemoryText
+    const update = jest.spyOn(knowledgeRepository, 'updateMemoryText').mockImplementationOnce(async (...args) => {
+      await original(...args)
+      throw new Error('Receipt unavailable')
+    })
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+      await waitFor(() => expect(screen.getByText('contextPanel.memoryCorrectionChanged')).toBeTruthy())
+      expect(await persistedMemory(saved.id)).toMatchObject({ content: 'Saved before the receipt was lost.' })
+      expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.value).toBe('Saved before the receipt was lost.')
+      await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+      expect(update).toHaveBeenCalledTimes(1)
+    } finally { update.mockRestore() }
+  })
+
+  it('does not replay a successful correction when catalog readback fails', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('correction-readback'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'Read this corrected memory back.')
+    let written = false, fail = true
+    host.hooks.afterSql = async source => { if (source.includes('INSERT INTO memories')) written = true }
+    host.hooks.beforeSql = async source => {
+      if (written && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Catalog read unavailable') }
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
+    expect(screen.queryByLabelText('contextPanel.memoryCorrectionText')).toBeNull()
+    expect(await persistedMemory(saved.id)).toMatchObject({ content: 'Read this corrected memory back.' })
+    const before = writes('INSERT INTO memories').length
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    await ready(screen, 'Read this corrected memory back.')
+    expect(writes('INSERT INTO memories')).toHaveLength(before)
+    expect(await freshRepository().listMemories()).toHaveLength(1)
+  })
+
+  it('protects a correction across filtering and declined navigation, and only discards it after confirmation', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('unsaved-correction'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'Keep this unsaved correction.')
+    await fireEvent.changeText(screen.getByTestId('memory-search'), 'no matching saved memory')
+    expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.value).toBe('Keep this unsaved correction.')
+    await removal(screen, { type: 'GO_BACK', source: 'memory-correction-route' })
+    await waitFor(() => expect(screen.getByText('settingsWorkspace.discardTitle')).toBeTruthy())
+    await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
+    expect(mockNavigationDispatch).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.value).toBe('Keep this unsaved correction.')
+    await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+    await waitFor(() => expect(screen.getByText('settingsWorkspace.discardTitle')).toBeTruthy())
+    await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'settingsWorkspace.discard' }))
+    await waitFor(() => expect(screen.queryByLabelText('contextPanel.memoryCorrectionText')).toBeNull())
+    expect(await persistedMemory(saved.id)).toEqual(saved)
+  })
+
+  it('deduplicates rapid correction saves and rolls back when the owning editor unmounts', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('owned-correction'))
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionText'), 'Do not save this abandoned correction.')
+    const entered = deferred<void>(), release = deferred<void>()
+    host.hooks.beforeSql = async source => {
+      if (source.includes('INSERT INTO memories')) { entered.resolve(); await release.promise }
+    }
+    try {
+      const button = screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' })
+      await fireEvent.press(button)
+      await entered.promise
+      await fireEvent.press(button)
+      expect(screen.getByLabelText('contextPanel.memoryCorrectionText').props.editable).toBe(false)
+      await screen.unmount()
+      release.resolve()
+      await host.idle()
+      await settledTurn()
+      expect(await persistedMemory(saved.id)).toEqual(saved)
+      expect(writes('INSERT INTO memories')).toHaveLength(2) // seed plus the rolled-back correction
+      expect(host.events.some(event => event.sql === 'ROLLBACK')).toBe(true)
+    } finally { release.resolve(); await host.idle() }
+  })
+
+  it('refreshes search text and retires old retrieval hits while preserving structured identity and validity', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('indexed-correction', {
+      content: 'I prefer obsolete choices.', status: 'active', subject: 'User', key: 'color', value: 'Obsolete',
+      sourceKind: 'model', sourceDetail: 'old model inference', confidence: 0.9,
+      validFrom: 100, validUntil: Date.now() + 60_000,
+    }))
+    const hits = await knowledgeRepository.searchMemories({ query: 'Obsolete', limit: 5, statuses: ['active'], scopes: [saved.scope] })
+    expect(hits).toHaveLength(1)
+    const corrected = await knowledgeRepository.updateMemoryText(saved.id, 'Turquoise', { expectedMemory: saved })
+    expect(corrected).toMatchObject({
+      id: saved.id, content: 'User · color: Turquoise', value: 'Turquoise', subject: 'User', key: 'color',
+      status: 'active', validFrom: saved.validFrom, validUntil: saved.validUntil, sourceKind: 'manual',
+    })
+    expect(corrected.lastHitAt).toBeUndefined()
+    expect(corrected.sourceDetail).toBeUndefined()
+    expect(corrected.confidence).toBeUndefined()
+    expect(corrected.lastConfirmedAt).toBeGreaterThan(saved.updatedAt)
+    expect(await knowledgeRepository.filterCurrentContextHits({ memoryHits: hits, ftsHits: [] })).toEqual({ memoryHits: [], ftsHits: [] })
+    expect(await knowledgeRepository.searchMemories({ query: 'Obsolete', limit: 5, statuses: ['active'], scopes: [saved.scope] })).toEqual([])
+    expect((await knowledgeRepository.searchMemories({ query: 'Turquoise', limit: 5, statuses: ['active'], scopes: [saved.scope] })).map(item => item.id)).toEqual([saved.id])
+  })
+
+  it('uses a UI correction in the next real local chat retrieval instead of reusing the old fact', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('chat-correction', {
+      content: 'My favorite color is Obsolete.', status: 'active', subject: 'User', key: 'favorite color', value: 'Obsolete',
+    }))
+    const chat: Conversation = {
+      id: 'local-memory-chat', title: 'Favorite color', messages: [], providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 1,
+    }
+    const settings = { ...useSettingsStore.getState().settings, memoryEnabled: true, knowledgeEnabled: false }
+    const retrieve = () => retrieveConversationKnowledgeContext(chat, {
+      id: 'memory-question', role: 'user', content: 'favorite color', timestamp: 1, status: 'done',
+    }, undefined, { settings, recordRagEvaluation: false })
+    const screen = await managementScreen()
+    await ready(screen, saved.content)
+    await fireEvent.press(itemRow(screen, saved.content).getByRole('button', { name: 'contextPanel.editMemory' }))
+    expect((await retrieve()).prompt).toContain('Obsolete')
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.memoryCorrectionValue'), 'Turquoise')
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.saveMemoryCorrection' }))
+    await ready(screen, 'User · favorite color: Turquoise')
+    const next = await retrieve()
+    expect(next.sources).toHaveLength(1)
+    expect(next.sources[0]).toMatchObject({ id: saved.id, type: 'memory', content: 'User · favorite color: Turquoise' })
+    expect(next.prompt).toContain('Turquoise')
+    expect(next.prompt).not.toContain('Obsolete')
+    expect(next.sources[0].sourceReason).toContain('source=manual')
+  })
+
+  it.each(['', '   ', 'x'.repeat(4001)])('rejects invalid correction text without changing storage (%#)', async text => {
+    const saved = await knowledgeRepository.saveMemory(memory('invalid-correction'))
+    await expect(knowledgeRepository.updateMemoryText(saved.id, text, { expectedMemory: saved })).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+    expect(await persistedMemory(saved.id)).toEqual(saved)
+  })
+
+  it('validates the structured preview length and refuses deleted or superseded memories', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('structured-limit', { subject: 'User', key: 'color', value: 'Old' }))
+    await expect(knowledgeRepository.updateMemoryText(saved.id, 'x'.repeat(4000), { expectedMemory: saved })).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+    expect(await persistedMemory(saved.id)).toEqual(saved)
+    await knowledgeRepository.deleteMemory(saved.id)
+    await expect(knowledgeRepository.updateMemoryText(saved.id, 'Never resurrect', { expectedMemory: saved })).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
+    const historical = await knowledgeRepository.saveMemory(memory('historical-correction', { status: 'superseded' }))
+    await expect(knowledgeRepository.updateMemoryText(historical.id, 'Never rewrite history', { expectedMemory: historical })).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
+    expect(await persistedMemory(historical.id)).toEqual(historical)
+  })
+
+  it('captures the reviewed record before waiting for database admission', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('queued-correction'))
+    const expected = { ...saved, scope: { ...saved.scope }, sourceMessageIds: [...saved.sourceMessageIds] }
+    const changed = await knowledgeRepository.saveMemory({ ...saved, content: 'A newer queued value.' })
+    const entered = deferred<void>(), release = deferred<void>()
+    const queued = createSqliteKnowledgeRepository({ get: async () => { entered.resolve(); await release.promise; return host.database } })
+    const pending = queued.updateMemoryText(saved.id, 'Do not overwrite newer work.', { expectedMemory: expected })
+    const rejected = expect(pending).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
+    try {
+      await entered.promise
+      Object.assign(expected, changed)
+      release.resolve()
+      await rejected
+      expect(await persistedMemory(saved.id)).toEqual(changed)
+    } finally { release.resolve(); await pending.catch(() => undefined) }
+  })
+
+  it('does not open storage for an already cancelled correction', async () => {
+    const saved = await knowledgeRepository.saveMemory(memory('cancelled-correction'))
+    let opens = 0
+    const unopened = createSqliteKnowledgeRepository({ get: async () => { opens += 1; return host.database } })
+    const controller = new AbortController()
+    controller.abort()
+    await expect(unopened.updateMemoryText(saved.id, 'Do not start this correction.', { expectedMemory: saved, signal: controller.signal })).rejects.toThrow()
+    expect(opens).toBe(0)
+    expect(await persistedMemory(saved.id)).toEqual(saved)
+  })
 })
 
 describe.each(CANONICAL_THEME_IDS)('actual %s knowledge/memory host controls', family => {

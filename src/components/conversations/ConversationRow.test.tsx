@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { createContext } from 'react'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
+import { IslePressable } from '@/components/ui/isle'
 import type { Conversation } from '@/types/chatContracts'
 import { notifyConversationEditorInvalidation } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { ConversationRenameDrafts } from './ConversationRenameDrafts'
@@ -36,7 +37,7 @@ jest.mock('@/components/ui/AppText', () => {
   return { Text, TextInput }
 })
 jest.mock('@/components/ui/isle', () => ({
-  IslePressable: require('react-native').Pressable,
+  IslePressable: jest.fn((props: object) => require('react').createElement(require('react-native').Pressable, props)),
   useIsleDialog: () => ({ confirm: mockConfirm, toast: mockToast }),
 }))
 jest.mock('@/hooks/useAppTheme', () => ({
@@ -59,6 +60,12 @@ function row(props: { interactionDisabled?: boolean; onOpen?: (id: string) => vo
 
 function button(name: string) {
   return screen.getByRole('button', { name })
+}
+
+function retainedPress(name: string) {
+  const handler = jest.mocked(IslePressable).mock.calls.filter(([props]) => props.accessibilityLabel === name).at(-1)?.[0].onPress
+  if (!handler) throw new Error(`Missing press handler: ${name}`)
+  return handler
 }
 
 async function editTitle(value = 'Revised notes') {
@@ -232,6 +239,57 @@ it('identifies the conversation on both rename start and input focus after the r
   await view.rerender(renderRow(1))
   await fireEvent(screen.getByLabelText(renameLabel), 'focus')
   expect(onRenameFocus).toHaveBeenCalledWith(1, conversation.id)
+})
+
+it.each(['save', 'submit'] as const)('saves the latest input when %s arrives before the next render', async action => {
+  await render(row())
+  const input = await editTitle('Intermediate title')
+  const change = input.props.onChangeText
+  const submit = action === 'save' ? retainedPress('common.save') : input.props.onSubmitEditing
+  await act(() => {
+    change('First pending title')
+    change('  Final title · 最新 😀  ')
+    submit(submitEvent)
+    submit(submitEvent)
+  })
+  expect(mockRename.mock.calls).toEqual([[conversation.id, 'Final title · 最新 😀']])
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+})
+
+it('retains the latest unrendered title after a failed rename and saves it on explicit retry', async () => {
+  mockRename.mockResolvedValueOnce(false)
+  await render(row())
+  const input = await editTitle('Intermediate title')
+  const change = input.props.onChangeText
+  const submit = input.props.onSubmitEditing
+  await act(() => { change('  Latest draft  '); submit(submitEvent) })
+  expect(mockRename.mock.calls).toEqual([[conversation.id, 'Latest draft']])
+  expect(screen.getByDisplayValue('  Latest draft  ')).toBeEnabled()
+  await fireEvent.press(button('common.save'))
+  expect(mockRename.mock.calls).toEqual([[conversation.id, 'Latest draft'], [conversation.id, 'Latest draft']])
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+})
+
+it('closes an unchanged rename using the latest input without writing an intermediate title', async () => {
+  await render(row())
+  const input = await editTitle('Intermediate title')
+  const change = input.props.onChangeText
+  const submit = input.props.onSubmitEditing
+  await act(() => { change(conversation.title); submit(submitEvent) })
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+})
+
+it.each(['save', 'submit', 'cancel'] as const)('ignores a retained %s event from a replaced rename editor', async action => {
+  await render(<ConversationRenameDrafts>{row()}</ConversationRenameDrafts>)
+  const input = await editTitle('First editor title')
+  const retained = action === 'submit' ? input.props.onSubmitEditing
+    : retainedPress(action === 'save' ? 'common.save' : 'common.cancel')
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id])))
+  await editTitle('New editor title')
+  await act(() => retained(submitEvent))
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(screen.getByDisplayValue('New editor title')).toBeEnabled()
 })
 
 it.each([true, false])('refreshes search without restoring focus only on a committed rename after row recycling (saved: %s)', async saved => {

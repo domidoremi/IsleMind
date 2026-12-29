@@ -1064,6 +1064,61 @@ it.each(['parameter', 'deployment'] as const)('rejects a live invalid %s overrid
   expect(screen.getByRole('alert')).toHaveTextContent(kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid')
 })
 
+it.each(['parameter', 'deployment'] as const)('retains every %s field when multiple edits precede the same-batch Save', async kind => {
+  useSettingsStore.setState({ providers: [{ ...fixture(),
+    modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: {
+      'fixture-model': { temperature: 0.2, maxTokens: 512 }, other: { maxTokens: 4096 },
+    } },
+    modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: {
+      'fixture-model': { contextWindow: 12000, maxOutputTokens: 1024 }, other: { contextWindow: 32000 },
+    } },
+  }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  if (kind === 'deployment') await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const prefix = `provider-${kind}`
+  const firstId = `${prefix}-${kind === 'parameter' ? 'temperature' : 'contextWindow'}`
+  await fireEvent.changeText(screen.getByTestId(firstId), kind === 'parameter' ? '0.5' : '14000')
+  const first = screen.getByTestId(firstId).props.onChangeText
+  const second = screen.getByTestId(`${prefix}-${kind === 'parameter' ? 'maxTokens' : 'maxOutputTokens'}`).props.onChangeText
+  const save = mockEditorPresses['common.save']
+  expect(save).toEqual(expect.any(Function))
+  await act(async () => {
+    first(kind === 'parameter' ? '0.72' : '16000')
+    second('2048')
+    expect(mockUpdate).not.toHaveBeenCalled()
+    save(mockEditorPressEvent)
+  })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  const patch = mockUpdate.mock.calls[0][1]
+  expect(kind === 'parameter' ? patch.modelParameterOverrides.models : patch.modelDeploymentOverrides.models).toEqual(kind === 'parameter'
+    ? { 'fixture-model': { temperature: 0.72, maxTokens: 2048 }, other: { maxTokens: 4096 } }
+    : { 'fixture-model': { contextWindow: 16000, maxOutputTokens: 2048 }, other: { contextWindow: 32000 } })
+})
+
+it.each(['parameter', 'deployment'] as const)('retains an invalid %s field when another edit precedes the same-batch Save', async kind => {
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  if (kind === 'deployment') await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const prefix = `provider-${kind}`
+  const firstId = `${prefix}-${kind === 'parameter' ? 'temperature' : 'contextWindow'}`
+  await fireEvent.changeText(screen.getByTestId(firstId), kind === 'parameter' ? '0.5' : '14000')
+  const first = screen.getByTestId(firstId).props.onChangeText
+  const second = screen.getByTestId(`${prefix}-${kind === 'parameter' ? 'maxTokens' : 'maxOutputTokens'}`).props.onChangeText
+  const save = mockEditorPresses['common.save']
+  expect(save).toEqual(expect.any(Function))
+  const invalid = kind === 'parameter' ? '2.5' : '-2'
+  await act(async () => {
+    first(invalid)
+    second('2048')
+    save(mockEditorPressEvent)
+  })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(screen.getByTestId(firstId)).toHaveProp('value', invalid)
+  expect(screen.getByRole('alert')).toHaveTextContent(kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid')
+})
+
 it.each([false, true])('requires fresh Save consent after a live credential edit during origin confirmation (restored: %s)', async restored => {
   let approve!: (accepted: boolean) => void
   mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))

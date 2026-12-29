@@ -16,6 +16,7 @@ import {
 import { lockConversation } from '@/services/conversationLock'
 import { useChatStore } from '@/store/chatStore'
 import { writeClipboardText } from '@/platform/native/clipboard'
+import * as BrowserFileDownload from '@/platform/native/browserFileDownload'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
 import { MessageMultiSelectBar } from './MessageMultiSelectBar'
 import { ChatActiveControlsLayer } from './ChatActiveControlsLayer'
@@ -186,11 +187,13 @@ describe('selected-message copy and export', () => {
   beforeEach(() => {
     jest.replaceProperty(Platform, 'OS', 'web')
     jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+    jest.spyOn(BrowserFileDownload, 'downloadBrowserTextFile').mockImplementation(() => { throw new Error('Download unavailable; testing clipboard fallback') })
   })
   afterEach(() => jest.restoreAllMocks())
 
-  it('keeps export busy through native file writing and sharing, then allows a fresh export', async () => {
+  it.each([true, false])('keeps export busy through native file writing and sharing without copying (clipboard available: %s)', async copied => {
     jest.replaceProperty(Platform, 'OS', 'android')
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValue(copied)
     let finishWrite!: () => void, closeShare!: () => void
     jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
     jest.mocked(FileSystem.makeDirectoryAsync).mockResolvedValue(undefined)
@@ -222,11 +225,12 @@ describe('selected-message copy and export', () => {
       expect(await queuedExport()).toBe(false)
       await act(() => closeShare())
       expect(exportButton()).toBeEnabled()
-      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
       expect(FileSystem.makeDirectoryAsync).toHaveBeenCalledTimes(1)
       expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
       expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
       expect(options.dialog.toast).toHaveBeenCalledTimes(1)
+      expect(options.dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'messageBubble.export', tone: 'mint' }))
       await fireEvent.press(exportButton())
       expect(Sharing.shareAsync).toHaveBeenCalledTimes(2)
     } finally {
@@ -319,6 +323,8 @@ describe('selected-message copy and export', () => {
       await act(() => view.result.current.startMessageMultiSelect(secondMessage))
       await act(async () => { expect(await view.result.current.exportSelectedMessages()).toBe(false) })
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(options.dialog.toast).toHaveBeenLastCalledWith({ title: 'messageBubble.multiSelectExportFailed', tone: 'amber' })
+      jest.mocked(options.dialog.toast).mockClear()
       if (outcome === 'rejection') fail(new Error('Clipboard unavailable'))
       else finish(outcome === 'success')
       expect(await exporting).toBe(false)

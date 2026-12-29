@@ -89,6 +89,76 @@ it('keeps ordinary Copy formatting, response precedence and empty-response behav
   expect(formatSelectedMessagesForExport([], t, { includeSources: true })).toBe('')
 })
 
+describe('attachment names in selected-message transcripts', () => {
+  const question: Message = {
+    ...message, id: 'question', role: 'user', content: '', responseText: undefined, citations: undefined,
+    attachments: [
+      { id: 'pdf', type: 'pdf', name: '年度资料.pdf', mimeType: 'application/pdf', size: 18, uri: 'file:///local-only/report.pdf', base64: 'private-file-bytes' },
+      { id: 'snapshot', type: 'text', name: 'Meeting `notes`', mimeType: 'text/plain', size: 20, uri: '', textSnapshot: {
+        schema: 'islemind.document-attachment.v1', documentId: 'private-document-id', revision: 'private-revision',
+        title: 'Meeting `notes`', text: 'Private snapshot body', updatedAt: 1,
+      } },
+      { id: 'second-pdf', type: 'pdf', name: '年度资料.pdf', mimeType: 'application/pdf', size: 25, uri: 'https://example.com/private-file' },
+    ],
+  }
+
+  it.each([false, true])('retains names in order without file contents or handles (sources=%s)', includeSources => {
+    const before = JSON.stringify(question)
+    const text = formatSelectedMessagesForExport([question], t, { includeSources })
+    expect(text).toContain('### Attachments')
+    expect(text).toContain(t('messageBubble.exportAttachmentsNotice'))
+    expect(text).toContain('- ` 年度资料.pdf `\n- `` Meeting `notes` ``\n- ` 年度资料.pdf `')
+    expect(text).not.toContain(t('messageBubble.emptyResponse'))
+    expect(text).not.toMatch(/private-file|local-only|Private snapshot|private-document|private-revision/)
+    expect(JSON.stringify(question)).toBe(before)
+    const html = new MarkdownIt().render(text)
+    expect(html).toContain('<code>Meeting `notes`</code>')
+  })
+
+  it('closes an unfinished message fence before its attachment list', () => {
+    const text = formatSelectedMessagesForExport([{ ...question, content: '```text\nPlease review this file.' }], t)
+    expect(text).toContain('Please review this file.\n```\n\n### Attachments')
+    const blocks: ExportBlock[] = new MarkdownIt().parse(text, {})
+    expect(blocks.find(block => block.type === 'fence')?.content).toBe('Please review this file.\n')
+    expect(blocks.some(block => block.type === 'inline' && block.content === 'Attachments')).toBe(true)
+  })
+
+  it('keeps written text, attachment names and optional sources with their original message', () => {
+    const source: Message = { ...question, content: 'Please compare these documents.', citations: message.citations }
+    const copy = formatSelectedMessagesForExport([source, { ...message, id: 'next', citations: undefined }], t)
+    const exported = formatSelectedMessagesForExport([source, { ...message, id: 'next', citations: undefined }], t, { includeSources: true })
+    for (const text of [copy, exported]) {
+      const [first, second] = text.split('\n\n---\n\n')
+      expect(first).toContain('Please compare these documents.\n\n### Attachments')
+      expect(first).toContain('Meeting `notes`')
+      expect(second).toContain('Answer [1].')
+      expect(second).not.toContain('Attachments')
+    }
+    expect(copy).not.toContain('Atlas pilot policy')
+    expect(exported).toContain('- ` 年度资料.pdf `\n\n### Captured sources for this message')
+  })
+
+  it('ignores empty names and uncaptured composer selections', () => {
+    const uncaptured: Message = { ...question, attachments: [
+      { ...question.attachments![0], name: '   ' },
+      { ...question.attachments![0], name: 'Unsent document choice', savedDocumentId: 'not-captured' },
+    ] }
+    const text = formatSelectedMessagesForExport([uncaptured], t)
+    expect(text).toContain(t('messageBubble.emptyResponse'))
+    expect(text).not.toContain('Unsent document choice')
+    expect(text).not.toContain(t('messageBubble.exportAttachmentsTitle'))
+  })
+
+  it.each(['en', 'ja', 'zh-CN'])('explains the metadata-only attachment list in %s', language => {
+    const translate = i18n.getFixedT(language)
+    const text = formatSelectedMessagesForExport([question], translate, { language })
+    for (const key of ['exportAttachmentsTitle', 'exportAttachmentsNotice']) {
+      expect(text).toContain(translate(`messageBubble.${key}`))
+      expect(translate(`messageBubble.${key}`)).not.toBe(`messageBubble.${key}`)
+    }
+  })
+})
+
 it.each(['en', 'ja', 'zh-CN'])('formats selected-message dates in the requested %s application language', language => {
   const before = JSON.stringify(message)
   const translate = i18n.getFixedT(language)

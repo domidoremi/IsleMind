@@ -24,9 +24,11 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import type { McpServerConfig } from '@/types/mcpContracts'
 import type { LanguagePreferenceSource } from '@/i18n/languagePreference'
 import {
+  KnowledgeImportOwnershipError,
   KnowledgeSnapshotConflictError,
   type KnowledgeRepositorySnapshot,
   type PortableKnowledgeSnapshot,
+  type SelectiveKnowledgeRestoreTargets,
 } from '@/modules/knowledge'
 import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableBackupSelection, type PortableDataImportOptions, type PortableDataRecoveryResult } from '@/modules/data-management'
 import {
@@ -138,11 +140,13 @@ export interface PortableApplicationImportPlan {
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
+  readonly reviewedKnowledgeTargets?: SelectiveKnowledgeRestoreTargets
   readonly usage?: UsagePortableSnapshot
   readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
+  readonly reviewedAgentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
     readonly snapshot: Partial<TavernSnapshot> | undefined
@@ -926,15 +930,26 @@ function createKnowledgeParticipant(
       // Older backups can omit knowledge. Only an explicit empty snapshot clears it.
       if (isPortableCategorySelected(plan, 'knowledge') && plan.knowledge !== undefined) {
         const current = await knowledgeRepository.loadSnapshot({ signal })
+        const reviewed = plan.reviewedKnowledgeTargets
         // Check after the read: later edits are guarded by the replacement transaction.
-        if (plan.reviewedKnowledgeRevision !== undefined &&
-            await knowledgeRepository.loadRestoreRevision({ signal }) !== plan.reviewedKnowledgeRevision) {
-          throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+        if (plan.reviewedKnowledgeRevision !== undefined) {
+          const revision = await knowledgeRepository.loadRestoreRevision({ signal, selective: reviewed }).catch(error => {
+            // An ID may now belong to a different memory scope or document.
+            if (error instanceof KnowledgeImportOwnershipError) {
+              throw new PortableImportPreviewChangedError('A knowledge record changed owner while preparing the import.')
+            }
+            throw error
+          })
+          if (revision !== plan.reviewedKnowledgeRevision) {
+            throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+          }
         }
         source = canonicalKnowledgeSnapshot(current)
         // Merge against the exact snapshot the atomic replacement will check.
         target = canonicalKnowledgeSnapshot(
-          portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, plan.selection.mode === 'selective' ? current : undefined),
+          reviewed
+            ? portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, { ...current, reviewedAt: reviewed.reviewedAt })
+            : portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, plan.selection.mode === 'selective' ? current : undefined),
         )
       }
       throwIfCancelled(signal)
@@ -1083,8 +1098,16 @@ function createAgentDefinitionParticipant(store: PortableImportRecoveryStore): P
       // Agent configuration belongs to settings; absent legacy snapshots never erase it.
       if (isPortableCategorySelected(plan, 'settings') && plan.agentDefinitions !== undefined) {
         const source = await agentDefinitionRepository.loadSnapshot()
-        const sourceById = new Map(source.map((definition) => [definition.id, definition]))
         const incoming = parseAgentDefinitions(plan.agentDefinitions)
+        if (plan.reviewedAgentDefinitions) {
+          const incomingIds = new Set(incoming.map(({ id }) => id))
+          const reviewedSource = plan.selection.mode === 'selective'
+            ? source.filter(({ id }) => incomingIds.has(id)) : source
+          if (JSON.stringify(reviewedSource) !== JSON.stringify(plan.reviewedAgentDefinitions)) {
+            throw new PortableImportPreviewChangedError('Reviewed Agent configuration changed while preparing the import.')
+          }
+        }
+        const sourceById = new Map(source.map((definition) => [definition.id, definition]))
         const pins = incoming.length ? await readSqliteAgentTaskRevisionPins(recoveryDatabase, signal) : undefined
         const imported = incoming.map((definition) => ({ ...definition,
           // Invalidate existing editors and avoid reusing a deleted Agent's scheduled revision.

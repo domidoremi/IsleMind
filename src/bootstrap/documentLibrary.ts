@@ -4,6 +4,9 @@ import { createSqliteDocumentRepository } from '@/modules/documents'
 import { downloadBrowserTextFile } from '@/platform/native/browserFileDownload'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 
+export { shareDocumentMarkdown } from '@/platform/native/documentMarkdownShare'
+export { pickDocumentTextFile } from './documentTextImport'
+
 export const documentLibrary = createSqliteDocumentRepository({
   databaseProvider: createExpoSqliteDatabaseProvider(),
   createId: () => Crypto.randomUUID(),

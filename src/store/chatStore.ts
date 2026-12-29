@@ -1173,12 +1173,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // A failed clear must restore the state after sends, renames and answer choices settle.
       if (pendingConversationProjectionWrites.size) await Promise.allSettled(pendingConversationProjectionWrites)
       assertConversationRestoreAllowsWrites(restoreRevision)
-      const previous = get()
       const selectionRevision = getActiveConversationSelectionRevision()
       conversationReadRevision++
       // Old reads may still finish, but must not hold up fresh post-clear hydration.
       pendingChatHydration = undefined
       stopConversationWork()
+      // Stopping commits buffered output and settles live replies synchronously.
+      // A failed clear must keep that output without reviving the stopped stream.
+      const previous = get()
       const empty: Conversation[] = []
       const emptyHistory: ConversationHistoryRow[] = []
       set({

@@ -71,6 +71,9 @@ import { KnowledgeImportSection } from '@/components/settings/KnowledgeImportSec
 import { runContextSelfTest as runContextSelfTestScenario, type ContextSelfTestStep } from '@/services/contextSelfTest'
 import { ContextDiagnosticsSection } from '@/components/settings/ContextDiagnosticsSection'
 import { MemoryReviewSection } from '@/components/settings/MemoryReviewSection'
+import { ManualMemorySection } from '@/components/settings/ManualMemorySection'
+import { MemoryCorrectionSection } from '@/components/settings/MemoryCorrectionSection'
+import { saveManualMemory } from '@/bootstrap/manualMemory'
 import { MemoryBatchReview } from './MemoryBatchReview'
 import { SettingsSummaryStrip, type SettingsSummaryItem } from '@/components/settings/SettingsSummaryStrip'
 import { ContextSettingsLead } from '@/components/settings/theme-experiences/ContextSettingsExperiences'
@@ -402,6 +405,9 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
   const [selfTestReadbackRequired, setSelfTestReadbackRequired] = useState(false)
   const selfTestReadbackRequiredRef = useRef(false)
   const [confirmingMemories, setConfirmingMemories] = useState(false)
+  const [editingMemory, setEditingMemory] = useState<KnowledgeMemoryRecord | null>(null)
+  const editingMemoryRef = useRef<KnowledgeMemoryRecord | null>(null)
+  function closeMemoryEditor() { editingMemoryRef.current = null; setEditingMemory(null) }
   const [showAllMemories, setShowAllMemories] = useState(false)
   const [showAllKnowledge, setShowAllKnowledge] = useState(false)
   const [memoryFilter, setMemoryFilter] = useState('')
@@ -2056,8 +2062,31 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       ]} /> : null}
       {knowledgeImportControls}
 
+      {showMemory && editingMemory ? <MemoryCorrectionSection key={editingMemory.id} memory={editingMemory}
+        currentMemory={memories.find(memory => memory.id === editingMemory.id)}
+        blocked={assetsBlocked || catalogState !== 'ready'} onClose={closeMemoryEditor} onSave={async (memory, text, editorSignal) => {
+          let saved = false
+          await mutateAssets(async signal => {
+            await knowledgeRepository.updateMemoryText(memory.id, text, { expectedMemory: memory, signal: editorSignal })
+            if (signal.aborted) return
+            saved = true
+            await refreshAfterAssetWrite(signal)
+          })
+          return saved
+        }} /> : null}
+      {showMemory ? <ManualMemorySection blocked={assetsBlocked || !!editingMemory || catalogState !== 'ready'} onSave={async draft => {
+        let saved = false
+        await mutateAssets(async signal => {
+          await saveManualMemory(draft, signal)
+          if (signal.aborted) return
+          saved = true
+          resetMemoryAssetView()
+          await refreshAfterAssetWrite(signal)
+        })
+        return saved
+      }} /> : null}
       {showMemory && catalogState === 'ready' ? <ContextList
-        disabled={assetsBlocked}
+        disabled={assetsBlocked || !!editingMemory}
         title={t('contextPanel.memoryCount', { count: memories.length })}
         empty={t('contextPanel.noMemories')}
         emptyDetail={t('contextPanel.noMemoriesDetail')}
@@ -2084,7 +2113,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
           hasMemoryFilters={hasMemoryFilters}
           canConfirmFilteredMemories={canConfirmFilteredMemories}
           canRejectFilteredMemories={canRejectFilteredMemories}
-          confirmingMemories={confirmingMemories || assetsBlocked}
+          confirmingMemories={confirmingMemories || assetsBlocked || !!editingMemory}
           memoryPreviewLimit={memoryPreviewLimit}
           showAllMemories={showAllMemories}
           contextChipPressableStyle={contextChipPressableStyle}
@@ -2109,10 +2138,10 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
             await refreshAfterAssetWrite(signal)
           })}
           renderDebugStat={(label, value) => <DebugStat label={label} value={value} />}
-          renderItemRow={({ key, title, description, meta, deleteName, trailing, onToggle, onDelete }) => (
+          renderItemRow={({ memory, key, title, description, meta, deleteName, trailing, onToggle, onDelete }) => (
             <ItemRow
               key={key}
-              disabled={assetsBlocked}
+              disabled={assetsBlocked || !!editingMemory}
               testID={`memory-item-${key}`}
               title={title}
               description={description}
@@ -2121,6 +2150,12 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
               trailing={trailing}
               onToggle={onToggle}
               onDelete={onDelete}
+              onEdit={() => {
+                if (assetLock.current || editingMemoryRef.current || lifetime.current?.signal.aborted) return
+                const reviewed = snapshotKnowledgeMemory(memory)
+                editingMemoryRef.current = reviewed
+                setEditingMemory(reviewed)
+              }}
             />
           )}
         />

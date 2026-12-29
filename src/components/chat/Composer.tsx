@@ -325,6 +325,11 @@ export function Composer({
     if (recording) void voiceInput.stop()
     else if (!isDraftEditingLocked() && (!setupDraft || (!sendBusy && !sendingRef.current))) void voiceInput.begin()
   }
+  function handleVoiceRetry() {
+    if (isDraftEditingLocked() || (setupDraft && (sendBusy || sendingRef.current))) return
+    if (voiceInput.canRetryTranscription) void voiceInput.retry()
+    else handleVoicePress()
+  }
   const voiceHardUnavailable = voiceInput.state.phase === 'error' && (
     voiceInput.state.kind === 'unavailable' ||
     voiceInput.state.kind === 'web-insecure' ||
@@ -335,6 +340,7 @@ export function Composer({
     voiceStartLocked ||
     !isMultimodalEntryAvailable('voice') ||
     voiceBusy ||
+    voiceInput.canRetryTranscription ||
     voiceInput.state.phase === 'success' ||
     voiceHardUnavailable
   )
@@ -923,11 +929,20 @@ export function Composer({
         style={{ color: hasUnavailableFiles ? colors.ui.tone.warning.foreground : colors.textSecondary, fontSize: 11, lineHeight: 16, paddingHorizontal: 12, paddingTop: 6 }}>
         {t(hasUnavailableFiles ? 'chat.composerReselectAttachments' : 'chat.composerTemporaryAttachments')}
       </Text> : null}
-      {pickingAttachment ? <View accessible accessibilityRole="progressbar" accessibilityLabel={t('chat.attachmentPickerPending')}
-        accessibilityState={{ busy: true }} accessibilityLiveRegion="polite"
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
-        <HighFrameSpinner color={colors.textSecondary} size={14} />
-        <Text style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, flexShrink: 1 }}>{t('chat.attachmentPickerPending')}</Text>
+      {pickingAttachment ? <View
+        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
+        <View accessible accessibilityRole="progressbar" accessibilityLabel={t('chat.attachmentPickerPending')}
+          accessibilityState={{ busy: true }} accessibilityLiveRegion="polite"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexGrow: 1, flexBasis: 140 }}>
+          <HighFrameSpinner color={colors.textSecondary} size={14} />
+          <Text style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, flexShrink: 1 }}>{t('chat.attachmentPickerPending')}</Text>
+        </View>
+        <IsleButton compact label={t('chat.cancelAttachmentSelection')} onPress={() => {
+          if (!ownsAttachmentPicker?.() || attachmentPickerOwnerRef.current !== ownsAttachmentPicker) return
+          attachmentPickerOwnerRef.current = null
+          attachmentSelectionRef.current?.controller.abort()
+          setAttachmentPickerOwner(undefined)
+        }} />
       </View> : null}
       {(attachmentsOpen || utilitiesOpen) ? (
         <View
@@ -1033,9 +1048,10 @@ export function Composer({
       ) : null}
       <ComposerVoiceStatus
         state={voiceInput.state}
+        canRetryTranscription={voiceInput.canRetryTranscription}
         onStop={() => void voiceInput.stop()}
         onCancel={() => void voiceInput.cancel()}
-        onRetry={voiceStartLocked ? undefined : handleVoicePress}
+        onRetry={voiceStartLocked ? undefined : handleVoiceRetry}
         onOpenSettings={() => void voiceInput.openSettings()}
       />
       {showCommandPanel ? (
@@ -1311,12 +1327,14 @@ export function Composer({
 
 function ComposerVoiceStatus({
   state,
+  canRetryTranscription = false,
   onStop,
   onCancel,
   onRetry,
   onOpenSettings,
 }: {
   state: ComposerVoiceState
+  canRetryTranscription?: boolean
   onStop: () => void
   onCancel: () => void
   onRetry?: () => void
@@ -1371,7 +1389,8 @@ function ComposerVoiceStatus({
     message = t('chat.voiceUnavailableMessage')
   } else {
     title = t('chat.voiceFailed')
-    message = state.kind === 'transcription' ? t('chat.voiceTranscriptionFailedMessage') : t('chat.voiceFailedMessage')
+    message = canRetryTranscription ? t('chat.voiceTranscriptionRetryMessage')
+      : state.kind === 'transcription' ? t('chat.voiceTranscriptionFailedMessage') : t('chat.voiceFailedMessage')
   }
 
   return (
@@ -1427,7 +1446,7 @@ function ComposerVoiceStatus({
               </Text>
             ) : null}
           </View>
-          <Text numberOfLines={settingsOpenFailed ? undefined : 2} style={{ color: colors.textTertiary, fontSize: 10.5, lineHeight: 14, fontWeight: '600' }}>
+          <Text numberOfLines={settingsOpenFailed || canRetryTranscription ? undefined : 2} style={{ color: colors.textTertiary, fontSize: 10.5, lineHeight: 14, fontWeight: '600' }}>
             {message}
           </Text>
         </View>
@@ -1439,7 +1458,9 @@ function ComposerVoiceStatus({
             <ComposerVoiceAction label={t('chat.stopRecording')} hint={t('chat.stopRecordingAccessibilityHint')} icon="stop" emphasized onPress={onStop} />
           ) : null}
           {canRetry && onRetry ? (
-            <ComposerVoiceAction label={t('chat.retryVoiceInput')} hint={t('chat.retryVoiceInputAccessibilityHint')} icon="retry" emphasized onPress={onRetry} />
+            <ComposerVoiceAction label={t(canRetryTranscription ? 'chat.retryVoiceTranscription' : 'chat.retryVoiceInput')}
+              hint={t(canRetryTranscription ? 'chat.retryVoiceTranscriptionAccessibilityHint' : 'chat.retryVoiceInputAccessibilityHint')}
+              icon="retry" emphasized onPress={onRetry} />
           ) : null}
           {needsSettings ? (
             <ComposerVoiceAction label={t('chat.openMicrophoneSettings')} hint={t('chat.openMicrophoneSettingsAccessibilityHint')}
@@ -1447,8 +1468,8 @@ function ComposerVoiceStatus({
           ) : null}
           {canCancel || isError ? (
             <ComposerVoiceAction
-              label={isError ? t('chat.dismissVoiceError') : t('chat.cancelVoiceInput')}
-              hint={isError ? t('chat.dismissVoiceErrorAccessibilityHint') : t('chat.cancelVoiceInputAccessibilityHint')}
+              label={t(canRetryTranscription ? 'chat.discardVoiceRecording' : isError ? 'chat.dismissVoiceError' : 'chat.cancelVoiceInput')}
+              hint={t(canRetryTranscription ? 'chat.discardVoiceRecordingAccessibilityHint' : isError ? 'chat.dismissVoiceErrorAccessibilityHint' : 'chat.cancelVoiceInputAccessibilityHint')}
               icon="close"
               onPress={onCancel}
             />

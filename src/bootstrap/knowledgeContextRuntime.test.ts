@@ -467,6 +467,43 @@ it('captures FLARE query, scope, exclusions and settings before its local queue 
   expect(mockHydrate).not.toHaveBeenCalled()
 })
 
+it.each([1, 4])('finds %s new FLARE sources beyond the already-cited top results', async available => {
+  const cited = Array.from({ length: 4 }, (_, index) => ({
+    id: `cited-${index}`, chunkId: `cited-${index}`, type: 'knowledge', content: `Cited note ${index}`,
+  }))
+  const supplemental = Array.from({ length: available }, (_, index) => ({
+    id: `new-${index}`, chunkId: `new-${index}`, type: 'knowledge', content: `New note ${index}`,
+  }))
+  const ranked = [...cited, ...supplemental]
+  mockSearchKnowledge.mockImplementation(async ({ limit }: { limit: number }) => ranked.slice(0, limit))
+  const controller = new AbortController()
+  const result = await retrieveConversationFlareContext({
+    conversation: conversation(), query: 'Query', followupQuery: 'Followup', limit: 4,
+    excludeChunkIds: [...cited.map(source => source.chunkId), cited[0].chunkId], signal: controller.signal,
+  })
+  expect(result.sources).toEqual(supplemental)
+  expect(result.quality).toMatchObject({ sourceCount: available, candidateCount: ranked.length, missingEvidence: false })
+  expect(result.trace[0].status).toBe('done')
+  expect(mockSearchKnowledge).toHaveBeenCalledTimes(1)
+  expect(mockSearchKnowledge).toHaveBeenCalledWith(expect.objectContaining({
+    limit: 8, ragMode: 'fts', signal: controller.signal, knowledgeScope: { sources: ['reviewed-document'] },
+  }))
+  expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it('keeps the FLARE output limit when the follow-up ranking contains none of the cited chunks', async () => {
+  const ranked = Array.from({ length: 6 }, (_, index) => ({
+    id: `new-${index}`, chunkId: `new-${index}`, type: 'knowledge', content: `New note ${index}`,
+  }))
+  mockSearchKnowledge.mockImplementation(async ({ limit }: { limit: number }) => ranked.slice(0, limit))
+  const result = await retrieveConversationFlareContext({
+    conversation: conversation(), query: 'Query', followupQuery: 'Followup', limit: 2,
+    excludeChunkIds: ['old-0', 'old-1', 'old-2'],
+  })
+  expect(result.sources).toEqual(ranked.slice(0, 2))
+  expect(result.quality).toMatchObject({ sourceCount: 2, candidateCount: 5 })
+})
+
 it('retains the original FLARE cancellation signal when a caller replaces it during local search', async () => {
   const gate = deferred<[]>(), controller = new AbortController()
   mockSearchKnowledge.mockReturnValueOnce(gate.promise)

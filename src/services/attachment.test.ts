@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import { Platform } from 'react-native'
 import { MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
+import { buildAnthropicAttachmentPart, buildGoogleAttachmentPart, buildOpenAIChatAttachmentPart, buildOpenAIResponsesAttachmentPart } from '@/modules/providers/providerAttachments'
 import { smartCompressImage } from './imageCompression'
 import { pickDocument, pickImage, takePhoto } from './attachment'
 
@@ -18,6 +19,20 @@ jest.mock('expo-file-system/legacy', () => ({
 const picker = jest.mocked(DocumentPicker.getDocumentAsync)
 const readNative = jest.mocked(FileSystem.readAsStringAsync)
 const blobUri = 'blob:synthetic-chat-document'
+const documentMimeCases = [
+  { name: 'README.MD', mimeType: '', expectedType: 'text', expectedMime: 'text/markdown' },
+  { name: 'notes.Markdown', mimeType: 'application/octet-stream', expectedType: 'text', expectedMime: 'text/markdown' },
+  { name: 'REPORT.PDF', mimeType: '', expectedType: 'pdf', expectedMime: 'application/pdf' },
+  { name: 'table.csv', mimeType: '', expectedType: 'text', expectedMime: 'text/csv' },
+  { name: 'config.JSON', mimeType: 'application/octet-stream', expectedType: 'text', expectedMime: 'application/json' },
+  { name: 'script.js', mimeType: '', expectedType: 'text', expectedMime: 'application/javascript' },
+  { name: 'config.xml', mimeType: '', expectedType: 'text', expectedMime: 'application/xml' },
+  { name: 'report.pdf', mimeType: 'text/plain', expectedType: 'text', expectedMime: 'text/plain' },
+  { name: 'notes.txt', mimeType: 'application/zip', expectedType: 'document', expectedMime: 'application/zip' },
+  { name: 'unknown.bin', mimeType: '', expectedType: 'document', expectedMime: 'application/octet-stream' },
+  { name: 'README', mimeType: '', expectedType: 'document', expectedMime: 'application/octet-stream' },
+  { name: 'notes.txt.bak', mimeType: 'application/octet-stream', expectedType: 'document', expectedMime: 'application/octet-stream' },
+] as const
 
 function selectWebFile(file: Pick<File, 'size' | 'arrayBuffer'>) {
   picker.mockResolvedValueOnce({ canceled: false, assets: [{
@@ -88,7 +103,7 @@ describe('browser document selection', () => {
     const retired = inputs[0]
     expect(retired.showPicker).toHaveBeenCalledTimes(1)
     expect(retired).toMatchObject({ type: 'file', hidden: true,
-      accept: 'image/*,application/pdf,text/*,application/json,application/javascript,application/xml,text/xml' })
+      accept: 'image/*,application/pdf,text/*,application/json,application/javascript,application/xml,text/xml,.pdf,.txt,.md,.markdown,.csv,.json,.js,.xml' })
     const removed = jest.spyOn(retired, 'removeEventListener')
     if (outcome === 'cancel') retired.dispatchEvent(new Event('cancel'))
     else controller.abort()
@@ -127,6 +142,27 @@ describe('browser document selection', () => {
     await expect(pickDocument(controller.signal as unknown as AbortSignal)).resolves.toBeNull()
     expect(inputs).toHaveLength(0)
     expect(picker).not.toHaveBeenCalled()
+  })
+
+  it.each(['', 'application/octet-stream'])('recognizes a selected text file when the browser supplies %s as its MIME', async mimeType => {
+    const file = new File(['Notes'], 'notes.txt', { type: mimeType })
+    const operation = pickDocument()
+    select(inputs[0], file)
+    const attachment = await operation
+    expect(attachment).toMatchObject({ type: 'text', name: 'notes.txt', mimeType: 'text/plain', base64: 'Tm90ZXM=' })
+    expect(buildAnthropicAttachmentPart(attachment!)).toMatchObject({ type: 'document', source: { media_type: 'text/plain', data: 'Tm90ZXM=' } })
+    expect(buildGoogleAttachmentPart(attachment!)).toEqual({ inline_data: { mime_type: 'text/plain', data: 'Tm90ZXM=' } })
+    expect(buildOpenAIChatAttachmentPart(attachment!)).toEqual({ type: 'file', file: { filename: 'notes.txt', file_data: 'data:text/plain;base64,Tm90ZXM=' } })
+    expect(buildOpenAIResponsesAttachmentPart(attachment!)).toEqual({ type: 'input_file', filename: 'notes.txt', file_data: 'data:text/plain;base64,Tm90ZXM=' })
+    expect(attached.size).toBe(0)
+  })
+
+  it.each(documentMimeCases)('resolves browser $name ($mimeType) without replacing an explicit MIME', async ({ name, mimeType, expectedType, expectedMime }) => {
+    const operation = pickDocument()
+    select(inputs[0], new File(['Notes'], name, { type: mimeType }))
+    await expect(operation).resolves.toMatchObject({ name, type: expectedType, mimeType: expectedMime, size: 5, base64: 'Tm90ZXM=' })
+    expect(attached.size).toBe(0)
+    expect(readNative).not.toHaveBeenCalled()
   })
 
   it('stops before Base64 encoding when cancelled during the selected File read', async () => {
@@ -366,6 +402,27 @@ it('keeps the native cache-file path and removes the temporary copy after readin
 
   await expect(pickDocument()).resolves.toMatchObject({ type: 'pdf', base64: 'JVBERg==', size: 4 })
   expect(readNative).toHaveBeenCalledWith(uri, { encoding: 'base64' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each([undefined, '', 'application/octet-stream'])('recognizes native text attachments with %s MIME instead of omitting their protocol part', async mimeType => {
+  const uri = 'file:///cache/notes.txt'
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'notes.txt', mimeType, size: 5, lastModified: 1 }] })
+  readNative.mockResolvedValueOnce('Tm90ZXM=')
+  const attachment = await pickDocument()
+  expect(attachment).toMatchObject({ type: 'text', name: 'notes.txt', mimeType: 'text/plain', base64: 'Tm90ZXM=' })
+  expect(buildAnthropicAttachmentPart(attachment!)).toMatchObject({ type: 'document', source: { media_type: 'text/plain', data: 'Tm90ZXM=' } })
+  expect(buildGoogleAttachmentPart(attachment!)).toEqual({ inline_data: { mime_type: 'text/plain', data: 'Tm90ZXM=' } })
+  expect(buildOpenAIChatAttachmentPart(attachment!)).toEqual({ type: 'file', file: { filename: 'notes.txt', file_data: 'data:text/plain;base64,Tm90ZXM=' } })
+  expect(buildOpenAIResponsesAttachmentPart(attachment!)).toEqual({ type: 'input_file', filename: 'notes.txt', file_data: 'data:text/plain;base64,Tm90ZXM=' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each(documentMimeCases)('resolves native $name ($mimeType) without replacing an explicit MIME', async ({ name, mimeType, expectedType, expectedMime }) => {
+  const uri = `file:///cache/${name}`
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name, mimeType, size: 5, lastModified: 1 }] })
+  readNative.mockResolvedValueOnce('Tm90ZXM=')
+  await expect(pickDocument()).resolves.toMatchObject({ name, type: expectedType, mimeType: expectedMime, size: 5, base64: 'Tm90ZXM=' })
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
 })
 

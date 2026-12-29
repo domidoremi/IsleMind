@@ -111,15 +111,13 @@ export function createDocumentRevisionService(dependencies: {
       const instruction = request.instruction.trim()
       const target = { ...request.target }
       const sources = request.sources.map((source) => ({ ...source }))
-      if (!instruction || instruction.length > DOCUMENT_REVISION_INSTRUCTION_LIMIT || sources.length > DOCUMENT_REVIEW_SOURCE_LIMIT) throw new DocumentRevisionError('invalidRequest')
-      const sourceKeys = sources.map((source) => `${source.type}:${source.documentId ?? source.citationId}`)
-      if (new Set(sourceKeys).size !== sourceKeys.length) throw new DocumentRevisionError('invalidRequest')
+      if (!instruction) throw new DocumentRevisionError('invalidRequest')
+      const input = prepareRevisionInput(draft, instruction, sources)
+      if (input.error) throw new DocumentRevisionError(input.error)
       const assertTarget = () => {
         if (!dependencies.listTargets().some((item) => sameDocumentRevisionTarget(item, target))) throw new DocumentRevisionError('targetChanged')
       }
       assertTarget()
-      const prompt = buildDocumentRevisionPrompt(draft, instruction, sources)
-      if (prompt.systemPrompt.length + prompt.userPrompt.length > DOCUMENT_REVISION_INPUT_LIMIT) throw new DocumentRevisionError('inputTooLong')
       const sourceChecks: (() => void)[] = []
       for (const selected of sources) {
         if (!draft.origin) throw new DocumentRevisionError('sourceUnavailable')
@@ -132,7 +130,7 @@ export function createDocumentRevisionService(dependencies: {
       // Another read, model preparation and dispatch can each yield to a scene change.
       const assertSourcesCurrent = () => { for (const check of sourceChecks) check() }
       assertSourcesCurrent()
-      const body = await dependencies.generate({ target, ...prompt, signal, assertSourcesCurrent })
+      const body = await dependencies.generate({ target, ...input.prompt, signal, assertSourcesCurrent })
       checkAbort(signal)
       assertTarget()
       assertSourcesCurrent()
@@ -140,6 +138,28 @@ export function createDocumentRevisionService(dependencies: {
       return body
     },
   }
+}
+
+/** Local character budget only. The live target, source permissions and model limits still apply at dispatch. */
+export function previewDocumentRevisionInput(draft: DocumentDraft, instruction: string, sources: readonly DocumentRevisionSource[]) {
+  // The editor can temporarily hold a blank title; parseDocumentDraft cannot.
+  if (!draft.title.trim()) return { error: 'titleRequired' as const }
+  const { error, characters } = prepareRevisionInput(draft, instruction.trim(), sources)
+  return { error, characters }
+}
+
+function prepareRevisionInput(draft: DocumentDraft, instruction: string, sources: readonly DocumentRevisionSource[]) {
+  if (instruction.length > DOCUMENT_REVISION_INSTRUCTION_LIMIT || sources.length > DOCUMENT_REVIEW_SOURCE_LIMIT) return { error: 'invalidRequest' as const }
+  const sourceKeys = sources.map((source) => `${source.type}:${source.documentId ?? source.citationId}`)
+  if (new Set(sourceKeys).size !== sourceKeys.length) return { error: 'invalidRequest' as const }
+  // Avoid serializing a million-character draft on every keystroke. For inputs
+  // that could fit, include JSON escaping, labels and the system instructions.
+  const raw = sources.reduce((total, source) => total + source.text.length, draft.body.length)
+  if (raw > DOCUMENT_REVISION_INPUT_LIMIT) return { error: 'inputTooLong' as const }
+  const prompt = buildDocumentRevisionPrompt(draft, instruction, sources)
+  const characters = prompt.systemPrompt.length + prompt.userPrompt.length
+  if (characters > DOCUMENT_REVISION_INPUT_LIMIT) return { error: 'inputTooLong' as const }
+  return { characters, prompt }
 }
 
 export function buildDocumentRevisionPrompt(draft: DocumentDraft, instruction: string, sources: readonly DocumentRevisionSource[]) {

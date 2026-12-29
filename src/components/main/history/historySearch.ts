@@ -6,7 +6,7 @@ import { toConversationRowData, type ConversationRowData } from '@/components/co
 import { scanHistoryMessageText } from './historyAssistantText'
 import { scanHistoryTextMatch } from './historyTextSearch'
 
-const FIELD_WEIGHT = { title: 520, model: 320, provider: 280, message: 180, systemPrompt: 140 }
+const FIELD_WEIGHT = { title: 520, model: 320, provider: 280, message: 180, document: 180, attachment: 180, systemPrompt: 140 }
 const FIRST_MESSAGE_COUNT = 2
 const RECENT_MESSAGE_COUNT = 8
 const EXACT_BOOST = 240
@@ -14,11 +14,13 @@ const PREFIX_BOOST = 120
 const POSITION_BOOST = 90
 
 type SearchField = keyof typeof FIELD_WEIGHT
-type SearchFieldReader = [Exclude<SearchField, 'message'>, () => string | undefined]
+type MessageSearchField = 'message' | 'document' | 'attachment'
+type SearchFieldReader = [Exclude<SearchField, MessageSearchField>, () => string | undefined]
   | ['model', Generator<void, string>] | ['message', Message]
+  | ['document', Pick<Message, 'id' | 'content'>] | ['attachment', Pick<Message, 'id' | 'content'>]
 type SearchMatch = { preview: string; score: number } & (
-  | { field: 'message'; messageId: string }
-  | { field: Exclude<SearchField, 'message'>; messageId?: never }
+  | { field: MessageSearchField; messageId: string }
+  | { field: Exclude<SearchField, MessageSearchField>; messageId?: never }
 )
 export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
 type SearchProvider = Pick<AIProvider, 'name' | 'type' | 'modelAliases' | 'modelConfigs'>
@@ -29,6 +31,8 @@ const FIELD_LABEL: Record<SearchField, string> = {
   model: 'conversation.searchMatchModel',
   systemPrompt: 'conversation.searchMatchSystemPrompt',
   message: 'conversation.searchMatchMessage',
+  document: 'conversation.searchMatchDocument',
+  attachment: 'conversation.searchMatchAttachment',
 }
 
 export function historySearchFieldLabel(field: SearchField) {
@@ -93,18 +97,19 @@ function* scanConversation(fields: Iterable<SearchFieldReader>, query: string,
   for (const [field, source] of fields) {
     const weight = FIELD_WEIGHT[field]
     if (best && best.score >= weight + EXACT_BOOST + PREFIX_BOOST + POSITION_BOOST) {
-      // All message fields share a weight and come last. Once none can outrank the winner, stop.
-      if (field === 'message') break
+      // Message bodies, document snapshots and attachment names share a weight and come last.
+      if (field === 'message' || field === 'document' || field === 'attachment') break
       continue
     }
     const text = field === 'message' ? (yield* scanHistoryMessageText(source, translate))
+      : field === 'document' || field === 'attachment' ? source.content
       : typeof source === 'function' ? source() : (yield* source)
     const match = yield* scanHistoryTextMatch(text, query)
     if (match) {
       const score = weight + (match.exact ? EXACT_BOOST : 0) + (match.offset === 0 ? PREFIX_BOOST : 0)
         + Math.max(0, POSITION_BOOST - match.offset)
       if (!best || score > best.score) {
-        best = field === 'message'
+        best = field === 'message' || field === 'document' || field === 'attachment'
           ? { field, score, preview: match.preview, messageId: source.id }
           : { field, score, preview: match.preview }
       }
@@ -127,7 +132,22 @@ function* conversationFields(conversation: Conversation, provider: SearchProvide
   const { messages } = conversation
   const firstEnd = Math.min(FIRST_MESSAGE_COUNT, messages.length)
   const recentStart = Math.max(firstEnd, messages.length - RECENT_MESSAGE_COUNT)
-  for (let index = 0; index < firstEnd; index++) yield ['message', messages[index]]
-  for (let index = recentStart; index < messages.length; index++) yield ['message', messages[index]]
-  for (let index = recentStart - 1; index >= firstEnd; index--) yield ['message', messages[index]]
+  for (let index = 0; index < firstEnd; index++) yield* messageFields(messages[index])
+  for (let index = recentStart; index < messages.length; index++) yield* messageFields(messages[index])
+  for (let index = recentStart - 1; index >= firstEnd; index--) yield* messageFields(messages[index])
+}
+
+function* messageFields(message: Message): Generator<SearchFieldReader> {
+  yield ['message', message]
+  for (const attachment of message.attachments ?? []) {
+    const snapshot = attachment.textSnapshot
+    // An unresolved Composer selection is not a sent file attachment.
+    if (!snapshot && attachment.savedDocumentId) continue
+    if (snapshot) {
+      // Search only the visible, captured source, never a live document or transport data.
+      yield ['document', { id: message.id, content: snapshot.title }]
+      yield ['document', { id: message.id, content: snapshot.text }]
+    }
+    yield ['attachment', { id: message.id, content: attachment.name }]
+  }
 }

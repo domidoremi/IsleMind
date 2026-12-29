@@ -1,8 +1,111 @@
-import { createMemoryExtractionUseCase, parseMemoryExtractionItems } from './memoryExtraction'
+import { createMemoryExtractionUseCase, parseMemoryExtractionItems, type MemoryExtractionInput } from './memoryExtraction'
 import { createMemoryCandidatePersistenceUseCase } from './memoryCandidatePersistence'
 import { extractDeterministicStructuredMemoryCandidates } from '../domain/memoryCandidatePolicy'
 import type { MemoryCandidateMessage } from '../domain/memoryCandidatePolicy'
 import type { PendingMemoryCandidate } from '../contracts'
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<Value>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+const flushMemoryWork = () => new Promise<void>(resolve => setImmediate(resolve))
+
+function failedModelFixture() {
+  const failure = new Error('Synthetic model extraction failure')
+  const diagnostic = deferred<void>(), started = deferred<void>()
+  const controller = new AbortController()
+  const persist = jest.fn(async () => ['用户偏好：逐项解释'])
+  const extraction = createMemoryExtractionUseCase({ persist })
+  const input: MemoryExtractionInput = {
+    conversationId: 'conversation', memoryEnabled: true, signal: controller.signal,
+    messages: [{ id: 'user', role: 'user', status: 'done', content: '我喜欢逐项解释。' }],
+    modelExtraction: {
+      generate: jest.fn(async () => { throw failure }),
+      onFailure: jest.fn(() => { started.resolve(); return diagnostic.promise }),
+    },
+    sourceDetails: { deterministic: 'deterministic', model: 'model' },
+  }
+  return { extraction, input, persist, failure, diagnostic, started, controller }
+}
+
+it.each(['resolve', 'reject'] as const)('persists deterministic candidates without waiting for diagnostics to %s', async finish => {
+  const f = failedModelFixture()
+  const request = f.extraction.extract(f.input)
+  try {
+    await f.started.promise
+    await flushMemoryWork()
+    expect(f.persist).toHaveBeenCalledWith(expect.objectContaining({
+      candidates: [expect.objectContaining({ content: '用户偏好：逐项解释', sourceKind: 'deterministic', sourceMessageIds: ['user'] })],
+      cancellationSignal: f.controller.signal,
+    }))
+    await expect(request).resolves.toEqual(['用户偏好：逐项解释'])
+    await expect(f.extraction.extract(f.input)).resolves.toEqual(['用户偏好：逐项解释'])
+    expect(f.input.modelExtraction?.onFailure).toHaveBeenCalledTimes(2)
+    expect(f.input.modelExtraction?.onFailure).toHaveBeenCalledWith(f.failure)
+  } finally {
+    if (finish === 'reject') f.diagnostic.reject(new Error('Late diagnostic failure'))
+    else f.diagnostic.resolve()
+    await request
+    await flushMemoryWork()
+  }
+})
+
+it.each(['cancelled', 'storage-failure'] as const)('reports %s without waiting for diagnostic settlement', async mode => {
+  const f = failedModelFixture()
+  const storageFailure = new Error('Synthetic memory storage failure')
+  if (mode === 'storage-failure') f.persist.mockRejectedValueOnce(storageFailure)
+  else f.input.modelExtraction!.onFailure = () => {
+    f.controller.abort()
+    f.started.resolve()
+    return f.diagnostic.promise
+  }
+  let settled = false, outcome: unknown
+  const request = f.extraction.extract(f.input).then(
+    value => { settled = true; outcome = value },
+    error => { settled = true; outcome = error },
+  )
+  try {
+    await f.started.promise
+    await flushMemoryWork()
+    expect(settled).toBe(true)
+    if (mode === 'cancelled') {
+      expect(outcome).toMatchObject({ name: 'AbortError' })
+      expect(f.persist).not.toHaveBeenCalled()
+    } else {
+      expect(outcome).toBe(storageFailure)
+      expect(f.persist).toHaveBeenCalledTimes(1)
+    }
+  } finally {
+    f.diagnostic.resolve()
+    await request
+  }
+})
+
+it.each(['model', 'persistence'] as const)('continues to await admitted %s work after cancellation', async stage => {
+  const f = failedModelFixture()
+  const native = deferred<void>(), started = deferred<void>()
+  if (stage === 'model') f.input.modelExtraction!.generate = async () => { started.resolve(); await native.promise; return '[]' }
+  else {
+    f.input.modelExtraction!.generate = async () => '[]'
+    f.persist.mockImplementationOnce(async () => { started.resolve(); await native.promise; return [] })
+  }
+  let settled = false
+  const request = f.extraction.extract(f.input).then(() => { settled = true }, () => { settled = true })
+  try {
+    await started.promise
+    f.controller.abort()
+    await flushMemoryWork()
+    expect(settled).toBe(false)
+  } finally {
+    native.resolve()
+    f.diagnostic.resolve()
+    await request
+  }
+  if (stage === 'model') expect(f.persist).not.toHaveBeenCalled()
+})
 
 function fixture(existing: string[] = []) {
   const writes: PendingMemoryCandidate[] = []

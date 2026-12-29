@@ -8,6 +8,9 @@ import { IsleButton, IsleInput, IsleToggle } from '@/components/ui/isle'
 import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { useActionFeedback } from '@/hooks/useActionFeedback'
+import { ActionFeedback } from '@/components/ui/ActionFeedback'
+import { writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
 import { runBudgetTotals, type RunBudgetSnapshot } from '@/modules/assistant-runtime'
@@ -29,9 +32,10 @@ function outputPageBoundary(output: string, offset: number): number {
   return previousCodePoint !== undefined && previousCodePoint > 0xffff ? offset - 1 : offset
 }
 
-export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenConversation, loadWorkspaceEditReview }: {
+export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenConversation, onOpenDocument, loadWorkspaceEditReview }: {
   runtime: AgentTaskPort; runId: string; onFreshRun(conversationId: string): void; onOpenRun(id: string): void
   onOpenConversation?(conversationId: string, messageId?: string): void
+  onOpenDocument?(id: string): void
   loadWorkspaceEditReview?: (pending: Pick<PendingModelOperation, 'operationId' | 'continuationState'>, signal: AbortSignal) => Promise<string | undefined>
 }) {
   const { t, i18n } = useTranslation(); const { colors } = useAppTheme()
@@ -44,6 +48,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const [busy, setBusy] = useState(false); const [feedback, setFeedback] = useState<{ key: string; detail?: string; target: CommandFeedbackTarget }>()
   const [now, setNow] = useState(() => Date.now())
   const [steering, setSteering] = useState(''); const [title, setTitle] = useState(''); const [page, setPage] = useState(0)
+  const [savedDocument, setSavedDocument] = useState<{ runId: string; id: string; title: string; output: string }>()
   const [background, setBackground] = useState(false)
   const refresh = useRef<(() => void) | undefined>(undefined)
   const latestSequence = useRef(-1)
@@ -101,7 +106,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       locked.current = undefined; setBusy(false)
       setRun(undefined); setBudget(undefined); setSources([]); setPage(0)
       setFailed(false); setDetailsFailed(false)
-      setSteering(''); setTitle(''); setFeedback(undefined)
+      setSteering(''); setTitle(''); setFeedback(undefined); setSavedDocument(undefined)
     }
     const unsubscribe = runtime.subscribe(({ run: value, journalEntry }) => {
       if (epoch !== lifetime.current || value.id !== runId || value.journalSequence < latestSequence.current) return
@@ -151,7 +156,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const typography = colors.design!.semantic.typography
   const body = [typography.body, { color: colors.textSecondary }]
   const row = { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8 }
-  async function command(work: () => Promise<unknown>, success?: string, target: CommandFeedbackTarget = 'run', onSuccess?: () => void) {
+  async function command<T,>(work: () => Promise<T>, success?: string, target: CommandFeedbackTarget = 'run', onSuccess?: (result: T) => void) {
     if (locked.current) return
     const token = { recheck: false }
     locked.current = token; setBusy(true); setFeedback(undefined)
@@ -163,7 +168,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       }
       // A covered route still owns this result; a different run or unmount does not.
       if (locked.current === token) {
-        onSuccess?.()
+        onSuccess?.(result)
         setBackground(runtime.backgroundEnabled(runId))
         if (success) setFeedback({ key: success, target })
       }
@@ -191,12 +196,16 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const totals = budget ? runBudgetTotals(budget, Date.now()) : undefined
   const rawOutput = run?.result?.outputText ?? run?.checkpoint?.outputText ?? ''
   const output = useMemo(() => stripPrivateProtocolText(rawOutput), [rawOutput])
+  const copyIdentity = useMemo(() => ({ runtime, runId, output }), [runtime, runId, output])
+  const outputCopy = useActionFeedback(copyIdentity)
   const lastOutputPage = Math.max(0, Math.ceil(output.length / PAGE) - 1)
   useEffect(() => {
     setPage(current => Math.min(current, lastOutputPage))
   }, [lastOutputPage])
   const hasOutput = Boolean(output.trim())
-  const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
+  const isPartialOutput = run?.status === 'failed' || run?.status === 'cancelled'
+  const canSaveOutput = (isPartialOutput || run?.status === 'succeeded' && run.result !== undefined) && hasOutput
+  const savedOutput = savedDocument?.runId === runId && savedDocument.title === title.trim() && savedDocument.output === output ? savedDocument : undefined
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
   const executionUnconfirmed = !!run && agentExecutionNeedsReview(run, runtime.hasUnconfirmedExecution)
   const canAdjust = controlsAvailable && !executionUnconfirmed
@@ -310,19 +319,35 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         </AgentSection> : null}
       </> : null}
       {hasOutput ? <WorkspaceSurface role="reading" testID="agent-run-output" style={{ gap: 12 }}>
-        <Text style={[typography.label, { color: colors.text }]}>{t('agentTasks.output')}</Text>
+        <View style={[row, { alignItems: 'center', justifyContent: 'space-between' }]}>
+          <Text style={[typography.label, { color: colors.text }]}>{t('agentTasks.output')}</Text>
+          <IsleButton key={runId} compact testID="agent-run-copy-output" label={t(outputCopy.phase === 'success' ? 'common.copied' : 'agentTasks.copyOutput')}
+            busy={outputCopy.phase === 'pending'} disabled={outputCopy.phase === 'pending'} onPress={() => {
+              if (refresh.current && run.id === runId) void outputCopy.run(() => writeClipboardText(output))
+            }} />
+        </View>
+        {isPartialOutput || !canSaveOutput ? <Text style={body}>{t(isPartialOutput ? 'agentTasks.partialOutputSaveHint' : 'agentTasks.partialOutputHint')}</Text> : null}
+        <ActionFeedback phase={outputCopy.phase} successLabel={t('common.copied')} errorLabel={t('chat.clipboardUnavailable')} />
         <Text selectable style={[typography.body, { color: colors.text }]}>{outputPage}</Text>
         {offset > 0 || offset + PAGE < output.length ? <View style={row}>
           {offset > 0 ? <IsleButton label={t('agentTasks.previousPage')} onPress={() => setPage((n) => Math.max(0, n - 1))} /> : null}
           {offset + PAGE < output.length ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => setPage((n) => n + 1)} /> : null}
         </View> : null}
         {!canSaveOutput && feedbackTarget === 'output' ? feedbackNotice : null}
-        {canSaveOutput ? <AgentSection key={run.id} title={t('agentTasks.saveDocument')} testID="agent-run-save"
+        {canSaveOutput ? <AgentSection key={run.id} title={t(isPartialOutput ? 'agentTasks.savePartialDocument' : 'agentTasks.saveDocument')} testID="agent-run-save"
           collapsedFeedback={feedbackTarget === 'output' ? feedbackNotice : null}>
           <IsleInput label={t('agentTasks.documentTitle')} accessibilityLabel={t('agentTasks.documentTitle')} value={title} onChangeText={setTitle} maxLength={200} editable={!busy} />
           {feedbackTarget === 'output' ? feedbackNotice : null}
-          <IsleButton label={t('common.save')} disabled={busy || !title.trim()} onPress={() => { void command(() => runtime.saveDocument(runId, title), 'saved', 'output') }} />
+          <IsleButton label={t('common.save')} disabled={busy || !title.trim() || !!savedOutput} onPress={() => {
+            if (!refresh.current || loadedRunId.current !== runId || savedOutput || !title.trim()) return
+            void command(() => runtime.saveDocument(runId, title), 'saved', 'output', document => {
+              setSavedDocument({ runId, id: document.id, title: title.trim(), output })
+            })
+          }} />
         </AgentSection> : null}
+        {savedOutput && onOpenDocument ? <IsleButton testID="agent-run-open-document" label={t('agentTasks.openDocument')} onPress={() => {
+          if (refresh.current && loadedRunId.current === runId) onOpenDocument(savedOutput.id)
+        }} /> : null}
       </WorkspaceSurface> : null}
       <View style={row}>
         {!needsConversation ? openConversation : null}

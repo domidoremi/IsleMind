@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, within } from '@testing-library/rea
 import { router } from 'expo-router'
 import { useImperativeHandle, useLayoutEffect, type Ref } from 'react'
 import type { DocumentRepository, DocumentSummary } from '@/modules/documents'
-import { parseSavedDocument } from '@/modules/documents'
+import { DocumentTextImportError, parseSavedDocument } from '@/modules/documents'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { AppState, FlatList, Platform, type AppStateStatus, type TextInput, type View, type ViewProps } from 'react-native'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
@@ -193,6 +193,76 @@ it.each([
     await fireEvent(list, 'contentSizeChange', 390, 2400)
     expect(scroll).toHaveBeenLastCalledWith({ offset: 0, animated: false })
   } finally { await close() }
+})
+
+it.each([false, true])('offers local text import in the library when existing documents are %s', async existing => {
+  const saved = parseSavedDocument({ schema: 'islemind.saved-document.v2', id: 'import%2F:/?#', revision: 'rev',
+    title: 'Local note', body: ' # note\r\n\nend  \n', createdAt: 1, updatedAt: 1 })
+  const draft = { title: saved.title, body: saved.body }
+  const create = jest.fn().mockResolvedValue(saved)
+  const repo = { list: jest.fn().mockResolvedValue(existing ? summaries() : []), create } as unknown as DocumentRepository
+  const picker = jest.fn().mockResolvedValue(draft)
+  const view = await render(<DocumentLibraryScreen repository={repo} pickTextFile={picker} />)
+  expect(view.getAllByTestId('document-import')).toHaveLength(1)
+  await fireEvent.press(view.getByTestId('document-import'))
+  expect(picker).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), untitledTitle: 'documents.untitled' })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(create).toHaveBeenCalledWith(draft)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/documents/edit', params: { id: encodeURIComponent(saved.id) } })
+})
+
+it('makes a cancelled import retryable before the old read settles and never creates its late document', async () => {
+  let finish!: (value: { title: string; body: string }) => void
+  const saved = parseSavedDocument({ schema: 'islemind.saved-document.v2', id: 'retry-import', revision: 'rev',
+    title: 'New note', body: 'The explicitly retried file', createdAt: 1, updatedAt: 1 })
+  const draft = { title: saved.title, body: saved.body }
+  const picker = jest.fn().mockImplementationOnce(() => new Promise<{ title: string; body: string }>(resolve => { finish = resolve }))
+    .mockResolvedValue(draft)
+  const create = jest.fn().mockResolvedValue(saved), repo = { list: jest.fn().mockResolvedValue([]), create } as unknown as DocumentRepository
+  const view = await render(<DocumentLibraryScreen repository={repo} pickTextFile={picker} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-import'))
+    expect(view.getByTestId('document-import')).toBeDisabled()
+    await fireEvent.press(view.getByTestId('document-import-cancel'))
+    expect(picker.mock.calls[0][0].signal.aborted).toBe(true)
+    expect(view.queryByTestId('document-import-cancel')).toBeNull()
+    expect(view.getByTestId('document-import')).toBeEnabled()
+    expect(create).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+
+    await fireEvent.press(view.getByTestId('document-import'))
+    expect(picker).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenCalledWith(draft)
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/documents/edit', params: { id: saved.id } })
+    await act(async () => { finish({ title: 'Late note', body: 'Unchanged' }); await Promise.resolve() })
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(view.queryByTestId('document-import-cancel')).toBeNull()
+    expect(view.getByTestId('document-import')).toBeEnabled()
+  } finally {
+    await act(async () => { finish({ title: 'Late note', body: 'Unchanged' }); await Promise.resolve() })
+  }
+})
+
+it.each(['unsupported-type', 'too-large', 'read-failed', 'save-failed'] as const)('shows an actionable %s import failure', async reason => {
+  const create = jest.fn().mockRejectedValue(new Error('Synthetic storage failure'))
+  const picker = reason === 'save-failed' ? jest.fn().mockResolvedValue({ title: 'Note', body: 'Text' })
+    : jest.fn().mockRejectedValue(new DocumentTextImportError(reason))
+  const repo = { list: jest.fn().mockResolvedValue([]), create } as unknown as DocumentRepository
+  const view = await render(<DocumentLibraryScreen repository={repo} pickTextFile={picker} />)
+  await fireEvent.press(view.getByTestId('document-import'))
+  const key = { 'unsupported-type': 'documents.importUnsupported', 'too-large': 'documents.importTooLarge',
+    'read-failed': 'documents.importReadFailed', 'save-failed': 'documents.importSaveFailed' }[reason]
+  expect(view.getByRole('alert')).toHaveTextContent(key)
+  expect(view.getByTestId('document-import')).toBeEnabled()
+  expect(create).toHaveBeenCalledTimes(reason === 'save-failed' ? 1 : 0)
+  expect(router.push).not.toHaveBeenCalled()
+  if (reason === 'save-failed') {
+    await fireEvent.press(view.getByTestId('document-import-refresh'))
+    expect(repo.list).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(picker).toHaveBeenCalledTimes(1)
+  }
 })
 
 it('opens the exact same-title document by its distinct accessible name even after sorting', async () => {
