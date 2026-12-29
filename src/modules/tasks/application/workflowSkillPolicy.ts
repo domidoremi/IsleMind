@@ -58,7 +58,10 @@ export type WorkflowRuntimeBlockReason = 'workflow-disabled' | 'workflow-review-
 export interface WorkflowRuntimeBlockState {
   workflowId: string
   reason: WorkflowRuntimeBlockReason
+  snapshotChanged?: true
 }
+
+type WorkflowSkillSnapshot = Pick<SkillSnapshot, 'skillIds' | 'systemPrompt'> & Partial<Pick<SkillSnapshot, 'variables'>>
 
 export interface SelectWorkflowDefinitionOptions {
   enabledWorkflowIds?: Iterable<string>
@@ -128,6 +131,7 @@ export interface WorkflowSkillPolicyDependencies
   extends WorkflowSkillFormattingPolicyDependencies {
   workflowDefinitionPolicy: WorkflowDefinitionPolicy
   persistence: WorkflowSkillPersistencePort
+  renderSkillSystemPrompt?(skill: SkillDefinition, variables: SkillSnapshot['variables']): string
   now(): number
   redactSensitiveText(value: string): string
   clampWorkflowOutput(value: string, limit: number): string
@@ -167,10 +171,10 @@ export interface WorkflowSkillPolicy {
     options?: SelectWorkflowDefinitionOptions,
   ): WorkflowSkillSelection | undefined
   listEnabledWorkflowIdsForSkillSnapshot(
-    snapshot: Pick<SkillSnapshot, 'skillIds' | 'systemPrompt'> | undefined,
+    snapshot: WorkflowSkillSnapshot | undefined,
   ): Promise<string[]>
   listBlockedWorkflowStatesForSkillSnapshot(
-    snapshot: Pick<SkillSnapshot, 'skillIds' | 'systemPrompt'> | undefined,
+    snapshot: WorkflowSkillSnapshot | undefined,
     manifests?: WorkflowDefinitionToolManifest[],
   ): Promise<WorkflowRuntimeBlockState[]>
   createWorkflowSkillSuggestionFromRun(
@@ -226,17 +230,10 @@ export interface WorkflowSkillPolicy {
 
 const WORKFLOW_SKILL_PAYLOAD_CHAR_LIMIT = 24000
 const WORKFLOW_DEFINITION_MARKER = 'Workflow definition:'
-const WORKFLOW_RAG_PROFILE_REQUIREMENT_LIMIT = 180
-const WORKFLOW_SKILL_PROMPT_TEXT_LIMIT = 360
-const WORKFLOW_SKILL_PROMPT_LIST_ITEM_LIMIT = 180
 const WORKFLOW_SKILL_PREVIEW_TEXT_LIMIT = 180
 const WORKFLOW_SKILL_PREVIEW_LIST_ITEM_LIMIT = 140
 const WORKFLOW_APPROVAL_SUMMARY_LINE_LIMIT = 360
 const WORKFLOW_APPROVAL_DESCRIPTION_TEXT_LIMIT = 720
-const RAG_CONTEXT_PACK_TOOL_ID = 'rag:context_pack'
-const RAG_CONTEXT_PACK_TOOL_NAME = 'rag.context_pack'
-const RAG_PROFILE_VALUES = new Set(['fast', 'balanced', 'deep', 'offline'])
-
 interface NormalizedWorkflowSkillSuggestionForSave {
   workflow: WorkflowDefinitionRecord
   skill: SkillDefinition
@@ -255,6 +252,9 @@ export function createWorkflowSkillPolicy(
   const resolveUniqueToolManifest = dependencies.resolveUniqueManifest
   const {
     buildWorkflowApprovalSummary,
+    buildWorkflowSkillDefinition,
+    collectWorkflowToolRefs,
+    collectReusableWorkflowToolArguments,
     collectWorkflowRagProfileRequirements,
   } = createWorkflowSkillFormattingPolicy(dependencies)
 
@@ -290,6 +290,7 @@ function createWorkflowSkillSuggestion(input: CreateWorkflowSkillSuggestionInput
     validation,
     skill: buildWorkflowSkillDefinition({
       workflow,
+      serializedDefinition: workflowDefinitionPolicy.serialize(workflow),
       priority: input.priority,
       createdAt: now,
       updatedAt: now,
@@ -374,49 +375,74 @@ function selectWorkflowDefinitionFromSkillSnapshot(
 }
 
 async function listEnabledWorkflowIdsForSkillSnapshot(
-  snapshot: Pick<SkillSnapshot, 'skillIds' | 'systemPrompt'> | undefined
+  snapshot: WorkflowSkillSnapshot | undefined,
 ): Promise<string[]> {
-  if (!extractWorkflowDefinitionsFromSkillSnapshot(snapshot).length) return []
-  const snapshotSkillIds = new Set(snapshot?.skillIds ?? [])
-  if (!snapshotSkillIds.size) return []
-  const skills = await listSkills()
-  return skills
-    .filter((skill) => snapshotSkillIds.has(skill.id) && isWorkflowSkillEnabled(skill))
-    .map((skill) => extractWorkflowIdFromSkill(skill))
-    .filter((workflowId): workflowId is string => Boolean(workflowId))
+  return (await checkWorkflowSkillSnapshot(snapshot)).enabled
 }
 
 async function listBlockedWorkflowStatesForSkillSnapshot(
-  snapshot: Pick<SkillSnapshot, 'skillIds' | 'systemPrompt'> | undefined,
-  manifests: WorkflowDefinitionToolManifest[] = []
+  snapshot: WorkflowSkillSnapshot | undefined,
+  manifests: WorkflowDefinitionToolManifest[] = [],
 ): Promise<WorkflowRuntimeBlockState[]> {
+  return (await checkWorkflowSkillSnapshot(snapshot, manifests)).blocked
+}
+
+async function checkWorkflowSkillSnapshot(
+  snapshot: WorkflowSkillSnapshot | undefined,
+  manifests?: WorkflowDefinitionToolManifest[],
+) {
+  const enabled: string[] = []
+  const blocked: WorkflowRuntimeBlockState[] = []
   const decodeResults = decodeWorkflowDefinitionsFromSkillSnapshot(snapshot)
-  if (!decodeResults.length) return []
-  const workflows = decodeResults
-    .filter((result): result is Extract<WorkflowDefinitionDecodeResult, { ok: true }> => result.ok)
-    .map((result) => result.definition)
-  const workflowById = new Map(workflows.map((workflow) => [workflow.id, workflow]))
-  const snapshotSkillIds = new Set(snapshot?.skillIds ?? [])
-  if (!snapshotSkillIds.size) return []
-  const skills = await listSkills()
-  return skills
-    .filter((skill) => snapshotSkillIds.has(skill.id) && isWorkflowSkill(skill))
-    .map((skill): WorkflowRuntimeBlockState | undefined => {
-      const workflowId = extractWorkflowIdFromSkill(skill)
-      if (!workflowId) return undefined
-      if (isWorkflowSkillReviewRequired(skill)) {
-        return { workflowId, reason: 'workflow-review-required' }
-      }
-      if (!isWorkflowSkillEnabled(skill)) {
-        return { workflowId, reason: 'workflow-disabled' }
-      }
-      const workflow = workflowById.get(workflowId)
-      if (!workflow || !workflowDefinitionPolicy.validate(workflow, manifests).ok) {
-        return { workflowId, reason: 'workflow-invalid' }
-      }
-      return undefined
-    })
-    .filter((state): state is WorkflowRuntimeBlockState => Boolean(state))
+  if (!snapshot || !decodeResults.length) return { enabled, blocked }
+
+  // IDs identify the selection, not the revision. Never pick the last of two definitions.
+  const workflows = new Map<string, WorkflowDefinitionRecord | undefined>()
+  for (const result of decodeResults) {
+    if (!result.ok) continue
+    const { id } = result.definition
+    workflows.set(id, workflows.has(id) ? undefined : result.definition)
+  }
+  const ids = new Set(snapshot.skillIds)
+  const variables = { ...snapshot.variables }
+  const owners = new Map<string, SkillDefinition | undefined>()
+  for (const skill of ids.size ? await listSkills() : []) {
+    if (!ids.has(skill.id) || !isWorkflowSkill(skill)) continue
+    const id = extractWorkflowIdFromSkill(skill)
+    if (!id) continue
+    owners.set(id, owners.has(id) ? undefined : skill)
+    if (!workflows.has(id)) workflows.set(id, undefined)
+  }
+  for (const [workflowId, workflow] of workflows) {
+    const skill = owners.get(workflowId)
+    if (!owners.has(workflowId)) {
+      blocked.push({ workflowId, reason: 'workflow-disabled' })
+    } else if (!skill) {
+      blocked.push({ workflowId, reason: 'workflow-invalid' })
+    } else if (isWorkflowSkillReviewRequired(skill)) {
+      blocked.push({ workflowId, reason: 'workflow-review-required' })
+    } else if (!isWorkflowSkillEnabled(skill)) {
+      blocked.push({ workflowId, reason: 'workflow-disabled' })
+    } else if (!isValidSelectedWorkflow(workflow, manifests)) {
+      blocked.push({ workflowId, reason: 'workflow-invalid' })
+    } else {
+      const systemPrompt = dependencies.renderSkillSystemPrompt?.(skill, variables) ?? skill.systemPrompt
+      const approved = uniqueWorkflowDefinition({ systemPrompt }, workflowId)
+      if (approved && sameWorkflowDefinition(workflow, approved)) enabled.push(workflowId)
+      else blocked.push({ workflowId, reason: 'workflow-invalid', snapshotChanged: true })
+    }
+  }
+  return { enabled, blocked }
+}
+
+function isValidSelectedWorkflow(
+  workflow: WorkflowDefinitionRecord | undefined,
+  manifests?: WorkflowDefinitionToolManifest[],
+): workflow is WorkflowDefinitionRecord {
+  // Listing enabled IDs precedes catalog admission. An explicit empty catalog still enforces it.
+  if (manifests === undefined) return workflow !== undefined
+  if (!workflow || !workflowDefinitionPolicy.validate(workflow, manifests).ok) return false
+  return true
 }
 
 function createWorkflowSkillSuggestionFromRun(input: CreateWorkflowSkillSuggestionFromRunInput): WorkflowSkillSuggestion | undefined {
@@ -435,7 +461,7 @@ function createWorkflowSkillSuggestionFromRun(input: CreateWorkflowSkillSuggesti
     }))
   if (!reusableSteps.length) return undefined
 
-  const toolRefs = reusableSteps.map((step) => formatToolRequest(step.toolRequest)).filter(Boolean)
+  const toolRefs = reusableSteps.map((step) => formatToolRequestIdentity(step.toolRequest)).filter(Boolean)
   const now = input.now ?? dependencies.now()
   const workflow = workflowDefinitionPolicy.create({
     id: `agent-workflow-${hashString(`${run.intent ?? 'workflow'}:${toolRefs.join('|')}:${run.goal}`).toString(36)}`,
@@ -640,44 +666,6 @@ async function saveApprovedWorkflowSkillState(
   }
 }
 
-function buildWorkflowSkillTags(workflow: WorkflowDefinitionRecord): string[] {
-  return [
-    'agent-workflow',
-    `workflow:${workflow.id}`,
-    workflow.enabled ? 'workflow-status:enabled' : 'workflow-status:disabled',
-    `permission:${workflow.permissionCeiling}`,
-    workflow.expectedOutput ? `output:${workflow.expectedOutput}` : 'output:reply',
-    ...workflow.triggerHints.map((hint) => `trigger:${hint}`).slice(0, 5),
-  ].map((tag) => tag.slice(0, 80))
-}
-
-function buildWorkflowSkillDefinition(input: {
-  workflow: WorkflowDefinitionRecord
-  priority?: number
-  createdAt?: number
-  updatedAt?: number
-}): SkillDefinition {
-  const { workflow } = input
-  const createdAt = isFiniteNumber(input.createdAt) ? input.createdAt : workflow.createdAt
-  const updatedAt = isFiniteNumber(input.updatedAt) ? input.updatedAt : workflow.updatedAt
-  return {
-    schema: 'islemind.skill.v1',
-    id: `skill-${workflow.id}`,
-    name: workflow.name,
-    layer: 'advanced',
-    version: '1.0.0',
-    description: workflow.description ?? `Agentic workflow: ${workflow.name}`,
-    tags: buildWorkflowSkillTags(workflow),
-    priority: isFiniteNumber(input.priority) ? input.priority : 50,
-    systemPrompt: buildWorkflowSkillPrompt(workflow),
-    enabledTools: collectWorkflowToolRefs(workflow),
-    expectedReplyFormat: workflow.expectedOutput ? `agent-workflow-output:${workflow.expectedOutput}` : 'agent-workflow-output:reply',
-    stackPolicy: 'append',
-    createdAt,
-    updatedAt,
-  }
-}
-
 function buildApprovedWorkflowSkillTags(skill: SkillDefinition, approval: WorkflowSkillApproval): string[] {
   const tags = [
     ...skill.tags.filter((tag) => (
@@ -737,18 +725,23 @@ function isSameApprovedWorkflowSkill(existing: SkillDefinition, reviewed: SkillD
     )
 }
 
+function uniqueWorkflowDefinition(snapshot: Pick<SkillSnapshot, 'systemPrompt'>, workflowId: string) {
+  const matches = extractWorkflowDefinitionsFromSkillSnapshot(snapshot).filter(item => item.id === workflowId)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 function validateWorkflowSkillEnableRequest(
   skill: SkillDefinition,
   manifests: WorkflowDefinitionToolManifest[]
 ): WorkflowDefinitionValidationResult {
   const workflowId = extractWorkflowIdFromSkill(skill)
   const workflow = workflowId
-    ? extractWorkflowDefinitionsFromSkillSnapshot(skill).find((item) => item.id === workflowId)
+    ? uniqueWorkflowDefinition(skill, workflowId)
     : undefined
   if (!workflow) {
     return {
       ok: false,
-      errors: ['workflow definition is missing.'],
+      errors: ['workflow definition is missing or ambiguous.'],
       warnings: [],
     }
   }
@@ -762,15 +755,17 @@ function normalizeWorkflowSkillSuggestionForSave(
   const workflow = sanitizeWorkflowDefinitionForSave(suggestion.workflow)
   const validationWorkflow = sanitizeWorkflowDefinitionForSave(suggestion.validation.definition)
   if (!workflow || !validationWorkflow || !sameWorkflowDefinition(workflow, validationWorkflow)) return undefined
-  if (!isWorkflowSuggestionSkillBoundToDefinition(suggestion.skill, workflow)) return undefined
+  const skill = buildWorkflowSkillDefinition({
+    workflow,
+    serializedDefinition: workflowDefinitionPolicy.serialize(workflow),
+    priority: suggestion.skill.priority,
+    createdAt: suggestion.skill.createdAt,
+    updatedAt: suggestion.skill.updatedAt,
+  })
+  if (!isWorkflowSuggestionSkillBoundToDefinition(suggestion.skill, skill)) return undefined
   return {
     workflow,
-    skill: buildWorkflowSkillDefinition({
-      workflow,
-      priority: suggestion.skill.priority,
-      createdAt: suggestion.skill.createdAt,
-      updatedAt: suggestion.skill.updatedAt,
-    }),
+    skill,
     approvalSummary: buildWorkflowApprovalSummary(workflow, suggestion.validation),
   }
 }
@@ -785,31 +780,27 @@ function sameWorkflowDefinition(left: WorkflowDefinitionRecord, right: WorkflowD
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-function isWorkflowSuggestionSkillBoundToDefinition(skill: SkillDefinition, workflow: WorkflowDefinitionRecord): boolean {
+function isWorkflowSuggestionSkillBoundToDefinition(skill: SkillDefinition, expected: SkillDefinition): boolean {
   return (
-    skill.schema === 'islemind.skill.v1' &&
-    skill.id === `skill-${workflow.id}` &&
-    skill.name === workflow.name &&
-    skill.layer === 'advanced' &&
-    skill.version === '1.0.0' &&
-    skill.description === (workflow.description ?? `Agentic workflow: ${workflow.name}`) &&
-    skill.stackPolicy === 'append' &&
+    skill.schema === expected.schema &&
+    skill.id === expected.id &&
+    skill.name === expected.name &&
+    skill.layer === expected.layer &&
+    skill.version === expected.version &&
+    skill.description === expected.description &&
+    skill.stackPolicy === expected.stackPolicy &&
     Number.isFinite(skill.priority) &&
     Number.isFinite(skill.createdAt) &&
     Number.isFinite(skill.updatedAt) &&
-    skill.systemPrompt === buildWorkflowSkillPrompt(workflow) &&
-    skill.expectedReplyFormat === (workflow.expectedOutput ? `agent-workflow-output:${workflow.expectedOutput}` : 'agent-workflow-output:reply') &&
-    sameStringList(skill.tags, buildWorkflowSkillTags(workflow)) &&
-    sameStringList(skill.enabledTools ?? [], collectWorkflowToolRefs(workflow))
+    skill.systemPrompt === expected.systemPrompt &&
+    skill.expectedReplyFormat === expected.expectedReplyFormat &&
+    sameStringList(skill.tags, expected.tags) &&
+    sameStringList(skill.enabledTools ?? [], expected.enabledTools ?? [])
   )
 }
 
 function sameStringList(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index])
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
 }
 
 function extractJsonObjectsAfterMarker(input: string, marker: string): unknown[] {
@@ -955,46 +946,6 @@ function stripWorkflowApprovalDescription(value: string): string {
     .trim()
 }
 
-function buildWorkflowSkillPrompt(workflow: WorkflowDefinitionRecord): string {
-  const ragProfileRequirements = collectWorkflowRagProfileRequirements(workflow)
-  const stepLines = workflow.steps.map((step, index) => {
-    const tool = formatToolRequest(step.toolRequest)
-    const title = safeWorkflowPromptText(step.title, WORKFLOW_SKILL_PROMPT_TEXT_LIMIT) || `Step ${index + 1}`
-    const acceptance = safeWorkflowPromptList(step.acceptance ?? [], WORKFLOW_SKILL_PROMPT_LIST_ITEM_LIMIT)
-    const acceptanceLine = acceptance.length ? ` Acceptance: ${acceptance.join('; ')}.` : ''
-    return `${index + 1}. ${title}${tool ? ` Tool: ${tool}.` : ''}${acceptanceLine}`
-  })
-  const workflowName = safeWorkflowPromptText(workflow.name, WORKFLOW_SKILL_PROMPT_TEXT_LIMIT) || 'Agent workflow'
-  const description = workflow.description
-    ? safeWorkflowPromptText(workflow.description, WORKFLOW_SKILL_PROMPT_TEXT_LIMIT)
-    : ''
-  const acceptanceChecks = safeWorkflowPromptList(workflow.acceptanceChecks, WORKFLOW_SKILL_PROMPT_LIST_ITEM_LIMIT)
-
-  return [
-    `Agentic workflow: ${workflowName}`,
-    description ? `Description: ${description}` : '',
-    `Permission ceiling: ${workflow.permissionCeiling}.`,
-    `Expected output: ${workflow.expectedOutput ?? 'reply'}.`,
-    ragProfileRequirements.length ? `RAG profile requirements: ${ragProfileRequirements.join('; ')}.` : '',
-    'Execution policy: run only when the user selects, enables, or explicitly asks for this workflow. Do not create, modify, enable, or save workflows silently. Respect visible permission gates and preserve trace evidence.',
-    'Steps:',
-    ...stepLines,
-    acceptanceChecks.length ? `Acceptance checks: ${acceptanceChecks.join('; ')}` : '',
-    'Workflow definition:',
-    workflowDefinitionPolicy.serialize(workflow),
-  ].filter(Boolean).join('\n')
-}
-
-function safeWorkflowPromptText(value: string, limit: number): string {
-  return clampWorkflowOutput(redactSensitiveText(value.replace(/\s+/g, ' ').trim()), limit)
-    .replace(/\n\[output truncated\]$/, ' [truncated]')
-    .trim()
-}
-
-function safeWorkflowPromptList(values: readonly string[], limit: number): string[] {
-  return values.map((value) => safeWorkflowPromptText(value, limit)).filter(Boolean)
-}
-
 function safeWorkflowPreviewText(value: string, limit: number): string {
   return clampWorkflowOutput(redactSensitiveText(value.replace(/\s+/g, ' ').trim()), limit)
     .replace(/\n\[output truncated\]$/, ' [truncated]')
@@ -1016,31 +967,6 @@ function safeWorkflowApprovalDescriptionText(value: string): string {
   return safeWorkflowPreviewText(value, WORKFLOW_APPROVAL_DESCRIPTION_TEXT_LIMIT)
 }
 
-function collectWorkflowToolRefs(workflow: WorkflowDefinitionRecord): string[] {
-  const refs = workflow.steps
-    .map((step) => step.toolRequest)
-    .filter((request): request is WorkflowDefinitionToolRequest => Boolean(request))
-    .map(formatToolRequest)
-    .filter(Boolean)
-  return [...new Set(refs)]
-}
-
-function formatToolRequest(request?: WorkflowDefinitionToolRequest): string {
-  return formatToolRequestIdentity(request)
-}
-
-function isRagContextPackToolRequest(
-  request?: WorkflowDefinitionToolRequest,
-): request is WorkflowDefinitionToolRequest {
-  return request?.toolId === RAG_CONTEXT_PACK_TOOL_ID || request?.name === RAG_CONTEXT_PACK_TOOL_NAME
-}
-
-function sanitizeWorkflowRagProfileRequirement(value: string): string {
-  return clampWorkflowOutput(redactSensitiveText(value.replace(/\s+/g, ' ').trim()), WORKFLOW_RAG_PROFILE_REQUIREMENT_LIMIT)
-    .replace(/\n\[output truncated\]$/, ' [truncated]')
-    .trim()
-}
-
 function sanitizeWorkflowToolRequest(
   request?: WorkflowDefinitionToolRequest,
   observation?: WorkflowSkillSuggestionRun['steps'][number]['observation']
@@ -1054,57 +980,6 @@ function sanitizeWorkflowToolRequest(
   }
   const safeArguments = collectReusableWorkflowToolArguments(request, observation)
   return safeArguments ? { ...safeRequest, arguments: safeArguments } : safeRequest
-}
-
-function collectReusableWorkflowToolArguments(
-  request: WorkflowDefinitionToolRequest,
-  observation: WorkflowSkillSuggestionRun['steps'][number]['observation'] | undefined
-): Record<string, unknown> | undefined {
-  if (!isRagContextPackToolRequest(request)) return undefined
-  const output = parseObservationOutputRecord(observation?.output)
-  const profile = readReusableRagProfile(
-    request.arguments?.profile,
-    observation?.diagnostic.metadata?.profile,
-    output?.profile
-  )
-  const profileReason = readReusableRagProfileReason(
-    request.arguments?.profileReason,
-    observation?.diagnostic.metadata?.profileReason,
-    output?.profileReason
-  )
-  const args: Record<string, unknown> = {}
-  if (profile) args.profile = profile
-  if (profileReason) args.profileReason = profileReason
-  return Object.keys(args).length ? args : undefined
-}
-
-function readReusableRagProfile(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    const profile = typeof value === 'string' ? value.trim() : ''
-    if (RAG_PROFILE_VALUES.has(profile)) return profile
-  }
-  return undefined
-}
-
-function readReusableRagProfileReason(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value !== 'string') continue
-    const safe = sanitizeWorkflowRagProfileRequirement(value)
-    if (safe) return safe
-  }
-  return undefined
-}
-
-function parseObservationOutputRecord(output: string | undefined): Record<string, unknown> | undefined {
-  if (!output?.trim()) return undefined
-  try {
-    const parsed = JSON.parse(output)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : undefined
-  } catch {
-    return undefined
-  }
 }
 
 function buildWorkflowNameFromRun(run: WorkflowSkillSuggestionRun): string {

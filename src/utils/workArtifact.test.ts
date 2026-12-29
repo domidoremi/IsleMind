@@ -9,6 +9,86 @@ const template = [
   '## Evidence', '- Example evidence',
 ]
 
+it.each(['-', '*', '+', '•', '1.', '2)', '3、', ''])('preserves a %s checklist and continues only pending actions after copying', marker => {
+  const summary = summarizeWorkArtifact(template.join('\n').replace('- Next step: Verify sample output', [
+    marker + ' [x] Owner: Lee / Next step: Publish the note / Due: Friday',
+    marker + ' [X] Verify publication',
+    marker + ' [ ] Next step: Check the receipt',
+    marker + ' [ ]',
+  ].join('\n')))
+  expect(summary.sections[2].items.map(item => [item.text, item.lineNumber])).toEqual([
+    ['[x] Owner: Lee / Next step: Publish the note / Due: Friday', 6],
+    ['[X] Verify publication', 7],
+    ['[ ] Next step: Check the receipt', 8],
+  ])
+  expect(summary.sections[2].items[0]).toMatchObject({ owner: 'Lee', due: 'Friday' })
+  expect(summary.sections[2].items[0].nextStep).toBeUndefined()
+  expect(summary).toMatchObject({ actionItemCount: 3, executableActionCount: 1, primaryNextStep: 'Check the receipt' })
+  expect(validateWorkArtifactQuality(summary).ok).toBe(true)
+  expect(summary.followUpPrompt).not.toContain('Publish')
+  const copied = summarizeWorkArtifact(summary.shareableText)
+  expect(copied.shareableText).toBe(summary.shareableText)
+  expect(copied.primaryNextStep).toBe(summary.primaryNextStep)
+  expect(copied.executableActionCount).toBe(1)
+})
+
+it('distinguishes compact CJK checklist items from headings and Markdown links', () => {
+  const summary = summarizeWorkArtifact([
+    '摘要', '- 反馈', '行动项', '[x]下一步：发布通知', '[ ]下一步：核对回执', '- [x](link) 验证引用',
+  ].join('\n'))
+  expect(summary).toMatchObject({ actionItemCount: 3, executableActionCount: 2, primaryNextStep: '核对回执' })
+  expect(summary.shareableText).toContain('- [x]下一步：发布通知')
+  expect(summary.shareableText).toContain('- [x](link) 验证引用')
+})
+
+it('recomputes the checklist from the copied body, ignoring the old next step and continuation prompt', () => {
+  const original = summarizeWorkArtifact(template.join('\n').replace('- Next step:', '- [ ] Next step:'))
+  const edited = original.handoffText.replace('- [ ] Next step:', '- [x] Next step:')
+  const summary = summarizeWorkArtifact(edited)
+  expect(summary).toMatchObject({ actionItemCount: 1, executableActionCount: 0, quality: 'partial' })
+  expect(summary.sections[2].items[0].lineNumber).toBe(edited.split('\n').indexOf('- [x] Next step: Verify sample output') + 1)
+  expect(summary.shareableText).toBe(original.shareableText.replace('[ ]', '[x]'))
+  expect(summary.followUpPrompt).not.toContain('Verify sample output')
+  expect(validateWorkArtifactQuality(summary).ok).toBe(false)
+})
+
+it('chooses an executable pending action over a checked step and an unassigned note', () => {
+  const summary = summarizeWorkArtifact([
+    '## Action items: [x] Next step: Publish', '- [ ] Owner: Lee', '- [ ] Verify the receipt',
+    '## Open questions', '- Follow-up?',
+  ].join('\n'))
+  expect(summary.executableActionCount).toBe(1)
+  expect(summary.primaryNextStep).toBe('Verify the receipt')
+})
+
+it.each([
+  { language: 'en', headings: ['Summary', 'Action items'], review: 'Review', avoid: 'Do not repeat' },
+  { language: 'zh-CN', headings: ['摘要', '行动项'], review: '核对', avoid: '不要重复执行' },
+  { language: 'ja', headings: ['要約', 'アクション項目'], review: '確認', avoid: '再実行しない' },
+])('offers review rather than execution for an entirely checked $language list', ({ language, headings, review, avoid }) => {
+  const summary = summarizeWorkArtifact([
+    headings[0], '- Draft', headings[1], '- [X] Next step: Publish the note',
+    '## Evidence', '- Check example', '## Open questions', '- Which date?',
+  ].join('\n'))
+  expect(summary).toMatchObject({ language, quality: 'partial', executableActionCount: 0 })
+  expect(summary.primaryNextStep).toContain(review)
+  expect(summary.followUpPrompt).toContain(avoid)
+  expect(summary.followUpPrompt).not.toContain('Publish')
+  expect(summary.handoffText).toContain('- [X] Next step: Publish the note')
+  expect(summarizeWorkArtifact(summary.handoffText).handoffText).toBe(summary.handoffText)
+  expect(validateWorkArtifactQuality(summary, { requireCompleteCoverage: false }).ok).toBe(false)
+})
+
+it.each([
+  ['Owner: Lee / Next step: Verify https://example.invalid/a/b / Due: 2026/10/03 / Trigger: on A/B', 'Verify https://example.invalid/a/b'],
+  ['负责人：Lee/下一步：核对 /notes/资料/回执.md/截止：2026/10/03/触发条件：on A/B', '核对 /notes/资料/回执.md'],
+  ['担当者：Lee；次の一歩：A/B を確認 | 期限：2026/10/03 / 発火条件：on A/B', 'A/B を確認'],
+])('keeps slashes inside action metadata: %s', (action, nextStep) => {
+  const summary = summarizeWorkArtifact(['## Summary', '- Request', '## Action items', '- ' + action].join('\n'))
+  expect(summary.sections[1].items[0]).toMatchObject({ owner: 'Lee', nextStep, due: '2026/10/03', trigger: 'on A/B' })
+  expect(summary.primaryNextStep).toBe(nextStep)
+})
+
 it.each([
   { name: 'backticks', open: '```markdown', close: '```' },
   { name: 'tildes', open: '~~~markdown', close: '~~~' },

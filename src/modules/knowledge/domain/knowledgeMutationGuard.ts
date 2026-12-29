@@ -152,10 +152,10 @@ export function findCompetingMemoryFacts(selected: readonly KnowledgeMemoryRecor
   }
 }
 
-export function knowledgeMemoryReviewMutationOptions(
-  memory: KnowledgeMemoryRecord,
+export function knowledgeMemoryReviewMutationOptions<T extends KnowledgeMemoryRecord>(
+  memory: T,
   catalog: readonly KnowledgeMemoryRecord[],
-): KnowledgeMemoryMutationOptions {
+) {
   const identity = memoryFactIdentity(memory)
   const active = identity
     ? catalog.find(item => item.id !== memory.id && item.status === 'active' && memoryFactIdentity(item) === identity)
@@ -163,5 +163,5 @@ export function knowledgeMemoryReviewMutationOptions(
   return {
     expectedMemory: snapshotKnowledgeMemory(memory),
     expectedActiveMemory: active ? snapshotKnowledgeMemory(active) : null,
-  }
+  } satisfies KnowledgeMemoryMutationOptions
 }

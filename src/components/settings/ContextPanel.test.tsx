@@ -2644,6 +2644,68 @@ it('waits for every batch write and reads back partial results before enabling r
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.pendingMemoriesConfirmed' }))
 })
 
+it.each(['confirm all', 'confirm filtered', 'reject filtered'] as const)('opens read-only batch review details in displayed order for %s', async action => {
+  const first = { id: 'new', content: 'Same text', status: 'pending', sourceKind: 'imported', createdAt: 1, updatedAt: 20 }
+  const second = { ...first, id: 'old', sourceKind: 'model', updatedAt: 10 }
+  const other = { ...first, id: 'other', content: 'Outside the filter', updatedAt: 5 }
+  mockMemories = [second, { ...first, id: 'active', content: 'Same text active', status: 'active' }, other, first]
+  const answer = deferredModel<boolean>()
+  mockConfirm.mockReturnValueOnce(answer.promise)
+  await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
+  if (action !== 'confirm all') await act(async () => { mockMemoryProps.onSetMemoryFilter('Same text') })
+  await act(async () => {
+    if (action === 'confirm all') mockMemoryProps.onConfirmPendingMemories()
+    else if (action === 'confirm filtered') mockMemoryProps.onConfirmPendingMemories(mockMemoryProps.filteredPendingMemories, true)
+    else mockMemoryProps.onRejectPendingMemories(mockMemoryProps.filteredPendingMemories)
+  })
+  const review = mockConfirm.mock.calls[0][0]
+  expect(review.renderBody).toEqual(expect.any(Function))
+  const body = await render(review.renderBody())
+  const toggle = () => body.getByRole('button', { name: /contextPanel.memoryCount/ })
+  expect(toggle().props.accessibilityState.expanded).toBe(false)
+  expect(body.queryByText(first.content)).toBeNull()
+  await fireEvent.press(toggle())
+  expect(toggle().props.accessibilityState.expanded).toBe(true)
+  expect(body.getAllByText(first.content)).toHaveLength(2)
+  expect(body.queryByText('Same text active')).toBeNull()
+  const meta = body.getAllByText(/contextPanel.memoryCreatedAt/)
+  expect(meta[0]).toHaveTextContent('contextPanel.memorySourceImported', { exact: false })
+  expect(meta[1]).toHaveTextContent('contextPanel.memorySourceModel', { exact: false })
+  if (action === 'confirm all') expect(body.getByText(other.content)).toBeVisible()
+  else expect(body.queryByText(other.content)).toBeNull()
+  await fireEvent.press(toggle())
+  expect(body.queryByText(first.content)).toBeNull()
+  await act(async () => { answer.resolve(false) })
+  expect(mockMemoryUpdate).not.toHaveBeenCalled()
+  expect(mockMemoryClear).not.toHaveBeenCalled()
+  expect(mockListMemories).toHaveBeenCalledTimes(1)
+})
+
+it('expands a long batch in steps without changing which memories are rejected', async () => {
+  const shown = Array.from({ length: 7 }, (_, index) => ({
+    id: String(index), status: 'pending', content: index === 6 ? '資料'.repeat(800) + ' end' : 'Entry ' + index,
+    createdAt: 1, updatedAt: 10 - index,
+  }))
+  mockMemories = shown
+  const answer = deferredModel<boolean>()
+  mockConfirm.mockReturnValueOnce(answer.promise)
+  await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
+  await act(async () => { mockMemoryProps.onRejectPendingMemories(mockMemoryProps.filteredPendingMemories) })
+  const review = mockConfirm.mock.calls[0][0]
+  expect(review.renderBody).toEqual(expect.any(Function))
+  const body = await render(review.renderBody())
+  await fireEvent.press(body.getByRole('button', { name: /contextPanel.memoryCount/ }))
+  expect(body.getAllByText(/^Entry /)).toHaveLength(6)
+  expect(body.queryByText(/ end$/)).toBeNull()
+  await fireEvent.press(body.getByRole('button', { name: /7.*7/ }))
+  expect(body.getByText(shown[6].content)).toBeVisible()
+  expect(body.queryByRole('button', { name: /7.*7/ })).toBeNull()
+  expect(mockMemoryClear).not.toHaveBeenCalled()
+  await act(async () => { answer.resolve(true) })
+  expect(mockMemoryClear).toHaveBeenCalledTimes(1)
+  expect(mockMemoryClear).toHaveBeenCalledWith(expect.objectContaining({ expectedMemories: shown }))
+})
+
 it.each(['confirm', 'reject'] as const)('binds pending-memory %s to the record shown before the asynchronous confirmation', async action => {
   const reviewed = {
     schema: 'islemind.knowledge-memory-record.v1', id: 'reviewed', content: 'Reviewed fact',
@@ -3034,6 +3096,11 @@ it.each(['confirm', 'reject'] as const)('detaches the memory %s target and activ
   reviewed.scope.id = 'other-user'
   reviewed.sourceMessageIds.push('unseen-source')
   active.content = 'Unreviewed active replacement'
+  // A queued dialog must show the same snapshot that will guard the eventual write.
+  const body = await render(mockConfirm.mock.calls[0][0].renderBody())
+  await fireEvent.press(body.getByRole('button', { name: /contextPanel.memoryCount/ }))
+  expect(body.getByText(shown.content)).toBeVisible()
+  expect(body.queryByText(reviewed.content)).toBeNull()
   await act(async () => { answer(true) })
   const operation = action === 'confirm' ? mockMemoryUpdate : mockMemoryClear
   await waitFor(() => expect(operation).toHaveBeenCalledTimes(1))

@@ -35,7 +35,7 @@ import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
-import { CapturedSourceSnapshot, WebSourceSnapshot } from './WebSourceSnapshot'
+import { CapturedSourceSnapshot, capturedSourceTitle, WebSourceSnapshot } from './WebSourceSnapshot'
 import { SourceExcerptAction } from './SourceExcerptAction'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useSourceReadingSession, useSourceReaderPosition, type SourceReadingSession } from './useSourceReadingSession'
@@ -73,22 +73,24 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   const { capturedAt } = params
   const excerptUpdatedAt = excerptScope === 'saved' && (requestedSectionId || citation?.type === 'memory')
     && typeof capturedAt === 'string' && /^[0-9]+$/.test(capturedAt) && Number.isSafeInteger(Number(capturedAt)) ? Number(capturedAt) : undefined
-  const explicitUrl = firstParam(params.url)
+  // Only standalone links own their URL. Answer links always use the captured source.
+  const standalone = !excerptLink && params.conversationId === undefined && params.messageId === undefined && params.citationId === undefined
+  const sourceUrl = safeHttpUrl(standalone ? firstParam(params.url) : citation?.url)
   const isLocalCitation = citation?.type === 'knowledge' || citation?.type === 'memory'
-  const rawWebUrl = excerptLink || (selectedCitationId !== undefined && !citation) || isLocalCitation ? undefined : firstSafeParam(explicitUrl, citation?.url)
   const [webKey, setWebKey] = useState(0)
   const [readerBackgroundState, setReaderBackgroundState] = useState<IsleBackgroundState>('idle')
 
   const mode = !excerptLink && firstParam(params.kind) === 'process' ? 'process' : 'source'
   const webPreviewSupported = Platform.OS !== 'web'
-  const webUrl = mode === 'source' ? safeHttpUrl(rawWebUrl) : undefined
-  const externalUrl = webUrl ?? (mode === 'source' && citation ? safeHttpUrl(citation.url) ?? safeHttpUrl(citation.sourceUri) : undefined)
+  const webUrl = mode === 'source' && !excerptLink && !isLocalCitation ? sourceUrl : undefined
+  const externalUrl = mode === 'source' ? sourceUrl ?? safeHttpUrl(citation?.sourceUri) : undefined
   const waitingForConversation = Boolean(conversationId && !conversation && (conversationRead.id !== conversationId || conversationRead.status !== 'missing'))
   const copyText = useMemo(() => {
     if (waitingForConversation) return ''
     if (mode === 'process') return buildSourceProcessTraceCopyText(traces)
-    return [citation?.title, excerptLink ? externalUrl : citation?.url, citation?.excerpt].filter(text => text?.trim()).join('\n\n') || webUrl || ''
-  }, [citation, excerptLink, externalUrl, mode, traces, waitingForConversation, webUrl])
+    const url = excerptLink || citation?.type === 'web' ? externalUrl : sourceUrl
+    return [capturedSourceTitle(citation), url, citation?.excerpt].filter(text => text?.trim()).join('\n\n')
+  }, [citation, excerptLink, externalUrl, mode, sourceUrl, traces, waitingForConversation])
   const focused = useIsFocused()
   // A new target or Refresh needs fresh state and callback ownership, not just a new WebView URI.
   const webReaderKey = JSON.stringify([conversationId, messageId, citation?.id, webUrl, webKey])
@@ -98,6 +100,8 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   // A return visit can restore its scroll offset, never its old actions or pending open checks.
   const visit = useMemo(() => ({ readingIdentity, copyText, externalUrl, focused }), [readingIdentity, copyText, externalUrl, focused])
   const copyFeedback = useActionFeedback(visit)
+  const opening = useActionFeedback(visit, 0)
+  const openingOriginal = opening.phase === 'pending'
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const committedVisit = useRef<typeof visit | undefined>(undefined)
   useLayoutEffect(() => {
@@ -180,19 +184,22 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
 
   async function openExternal() {
     if (!externalUrl || committedVisit.current !== visit) return
-    try {
-      const canOpen = await Linking.canOpenURL(externalUrl)
-      if (committedVisit.current !== visit) return
-      if (canOpen) {
-        await Linking.openURL(externalUrl)
-        return
+    await opening.run(async () => {
+      try {
+        const canOpen = await Linking.canOpenURL(externalUrl)
+        if (committedVisit.current !== visit) return false
+        if (canOpen) {
+          await Linking.openURL(externalUrl)
+          return true
+        }
+      } catch {
+        // Capability checks and launch attempts can both reject.
       }
-    } catch {
-      // Capability checks and launch attempts can both reject.
-    }
-    if (committedVisit.current === visit) {
-      dialog.toast({ title: t('source.cannotOpen'), message: t('source.cannotOpenMessage'), tone: 'danger' })
-    }
+      if (committedVisit.current === visit) {
+        dialog.toast({ title: t('source.cannotOpen'), message: t('source.cannotOpenMessage'), tone: 'danger' })
+      }
+      return false
+    })
   }
 
   function selectSource(id: string) {
@@ -230,7 +237,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
               </IsleIconButton>
           ) : null}
           {externalUrl ? (
-              <IsleIconButton label={t('source.openOriginal')} size="sm" onPress={() => void openExternal()}>
+              <IsleIconButton label={t('source.openOriginal')} size="sm" disabled={openingOriginal} onPress={() => void openExternal()}>
                 {foreground => <AppIcon name="external-link" color={foreground} size={17} strokeWidth={appIconStroke.fine} />}
               </IsleIconButton>
           ) : null}
@@ -267,7 +274,10 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
             </CapturedSourceSnapshot>
           ) : webUrl ? (
             <WebReader key={webReaderKey} reading={reading} url={webUrl} citation={citation} context={capturedActions}
-              previewSupported={webPreviewSupported} onOpenExternal={openExternal} onBackgroundStateChange={setReaderBackgroundState} />
+              previewSupported={webPreviewSupported} openingOriginal={openingOriginal} onOpenExternal={openExternal} onBackgroundStateChange={setReaderBackgroundState} />
+          ) : citation?.type === 'web' ? (
+            <WebSourceSnapshot url={externalUrl} citation={citation} reading={reading} context={capturedActions}
+              nativeFailure={false} openingOriginal={openingOriginal} onOpenExternal={openExternal} />
           ) : (
             <LocalSourceReader reading={reading} citation={citation} context={capturedActions} conversationId={conversationId} messageId={messageId} messageTimestamp={message?.timestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} />
           )}
@@ -291,6 +301,7 @@ function WebReader({
   url,
   citation,
   previewSupported,
+  openingOriginal,
   onOpenExternal,
   onBackgroundStateChange,
   context,
@@ -299,6 +310,7 @@ function WebReader({
   url: string
   citation?: MessageCitation
   previewSupported: boolean
+  openingOriginal: boolean
   onOpenExternal: () => Promise<void>
   onBackgroundStateChange: (state: IsleBackgroundState) => void
   context?: ReactNode
@@ -335,7 +347,7 @@ function WebReader({
   }, [failed, loading, onBackgroundStateChange, previewSupported, WebViewComponent])
 
   if (!previewSupported || failed) return <WebSourceSnapshot url={url} citation={citation}
-    nativeFailure={previewSupported} onOpenExternal={onOpenExternal} context={context} reading={reading} />
+    nativeFailure={previewSupported} openingOriginal={openingOriginal} onOpenExternal={onOpenExternal} context={context} reading={reading} />
 
   return (
     <View style={{ flex: 1 }}>
@@ -399,7 +411,6 @@ function LocalSourceReader({ citation, conversationId, messageId, messageTimesta
   const [metadataKey, setMetadataKey] = useState<string>()
   const key = JSON.stringify([conversationId, messageId, citation?.type, citation?.id, citation?.documentId, citation?.chunkId])
   const metadataOpen = metadataKey === key
-  if (citation?.type === 'web') return <WebSourceSnapshot citation={citation} nativeFailure={false} context={context} reading={reading} />
   if (!citation || !conversationId || !messageId || messageTimestamp === undefined) {
     return (
       <IsleEmptyState title={t('source.noSource')} description={t('source.noSourceMessage')} icon="source" />
@@ -696,8 +707,4 @@ function hostFromUrl(url: string): string {
 function firstParam(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0]
   return value
-}
-
-function firstSafeParam(...values: Array<string | undefined>): string | undefined {
-  return values.find((value) => typeof value === 'string' && Boolean(value.trim()))
 }

@@ -76,6 +76,55 @@ function suggestionFixture() {
   return { policy, listSkills, upsertSkill, suggest, save, get: () => copy(skills), replace: (value: SkillDefinition[]) => { skills = copy(value) } }
 }
 
+it('requires reapplying a workflow after approving different steps under the same id', async () => {
+  const f = suggestionFixture()
+  await f.save()
+  const saved = f.get()[0]
+  const oldSnapshot = { skillIds: [saved.id], systemPrompt: saved.systemPrompt }
+  const replacement = f.suggest({ steps: [{ id: 'review', title: 'Read source B', acceptance: ['Source B checked'] }] })
+  const workflowId = replacement.workflow.id
+  const edited = f.policy.buildWorkflowSkillReviewRequiredEdit(saved, {
+    ...saved, systemPrompt: replacement.skill!.systemPrompt,
+  })
+  f.replace([edited])
+  await expect(f.policy.listBlockedWorkflowStatesForSkillSnapshot(oldSnapshot)).resolves.toEqual([
+    { workflowId, reason: 'workflow-review-required' },
+  ])
+  const approved = await f.policy.saveApprovedWorkflowSkillState({
+    skill: edited, state: 'enabled', approval: { approved: true }, now: 30,
+  })
+  expect(approved.status).toBe('saved')
+  const freshSnapshot = { ...oldSnapshot, systemPrompt: approved.skill!.systemPrompt }
+  f.upsertSkill.mockClear()
+  await expect(f.policy.listEnabledWorkflowIdsForSkillSnapshot(oldSnapshot)).resolves.toEqual([])
+  await expect(f.policy.listBlockedWorkflowStatesForSkillSnapshot(oldSnapshot)).resolves.toMatchObject([
+    { workflowId, reason: 'workflow-invalid' },
+  ])
+  await expect(f.policy.listEnabledWorkflowIdsForSkillSnapshot(freshSnapshot)).resolves.toEqual([workflowId])
+  await expect(f.policy.listBlockedWorkflowStatesForSkillSnapshot(freshSnapshot)).resolves.toEqual([])
+  expect(f.upsertSkill).not.toHaveBeenCalled()
+})
+
+it('compares decoded workflow definitions, not prompt wrappers or approval times, and rejects duplicate revisions in either order', async () => {
+  const f = suggestionFixture()
+  await f.save()
+  const saved = f.get()[0]
+  const snapshot = { skillIds: [saved.id], systemPrompt: 'Other skill instructions\n' + saved.systemPrompt.replace(
+    'islemind.workflow.v2', 'islemind.agent.workflow.v1',
+  ) }
+  const other = f.suggest({ permissionCeiling: 'read-write' })
+  const workflowId = other.workflow.id
+  f.replace([{ ...saved, updatedAt: 35, tags: [...saved.tags, 'approved-at:35'] }])
+  await expect(f.policy.listEnabledWorkflowIdsForSkillSnapshot(snapshot)).resolves.toEqual([workflowId])
+  for (const prompts of [[snapshot.systemPrompt, other.skill!.systemPrompt], [other.skill!.systemPrompt, snapshot.systemPrompt]]) {
+    const ambiguous = { ...snapshot, systemPrompt: prompts.join('\n\n') }
+    await expect(f.policy.listEnabledWorkflowIdsForSkillSnapshot(ambiguous)).resolves.toEqual([])
+    await expect(f.policy.listBlockedWorkflowStatesForSkillSnapshot(ambiguous)).resolves.toMatchObject([
+      { workflowId, reason: 'workflow-invalid' },
+    ])
+  }
+})
+
 it.each<[string, Partial<WorkflowDefinitionRecord>]>([
   ['steps', { steps: [{ id: 'review', title: 'Read source B', acceptance: ['Source B checked'] }] }],
   ['acceptance', { acceptanceChecks: ['Verify both sources before answering'] }],

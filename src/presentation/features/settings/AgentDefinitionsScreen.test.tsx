@@ -3,7 +3,8 @@ import { createAgentDefinition, createAgentDefinitionManagement } from '@/module
 import { AgentDefinitionConflictError, type AgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
-import type { ComponentProps } from 'react'
+import { useImperativeHandle, type ComponentProps } from 'react'
+import { Text } from '@/components/ui/AppText'
 import { Platform, Pressable } from 'react-native'
 import { useNavigationLeave } from '@/presentation/app-shell/AppNavigationContext'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
@@ -635,6 +636,117 @@ it('counts and saves manually entered references with full-width commas as displ
   expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ knowledgeIds: ['notes', 'guide'] }), original, expect.anything())
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
   await view.unmount()
+})
+
+describe('editable Agent copies', () => {
+  it.each(['focused', 'outside', 'failed'] as const)('announces a prepared copy without losing or stealing Web focus: %s', async outcome => {
+    const { management } = fixture()
+    const body = {}, outside = {}
+    const listeners = new Set<(event: { target: object }) => void>()
+    const ownerDocument = { body, activeElement: body,
+      addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+      removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+    }
+    const trigger = { ownerDocument }
+    const preview = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = preview }) }
+    const native = require('react-native') as typeof import('react-native')
+    const OriginalText = native.Text
+    function PreviewFocusHost({ ref, ...props }: ComponentProps<typeof Text>) {
+      useImperativeHandle(ref, () => preview as unknown as import('react-native').Text)
+      return <OriginalText {...props} />
+    }
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const text = jest.spyOn(native, 'Text', 'get').mockReturnValue(function FocusHost(props: ComponentProps<typeof Text>) {
+      return props.children === 'agents.copyPreview' ? <PreviewFocusHost {...props} /> : <OriginalText {...props} />
+    } as unknown as typeof native.Text)
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<AgentDefinitionsScreen management={management} />)
+      await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+      ownerDocument.activeElement = outcome === 'outside' ? outside : trigger
+      if (outcome === 'failed') management.newDraft.mockImplementationOnce(() => { throw new Error('Identity unavailable') })
+      await fireEvent(view.getByRole('button', { name: 'agents.editCopy' }), 'press', { currentTarget: trigger, nativeEvent: { type: 'click', detail: 0 } })
+      expect(preview.focus).toHaveBeenCalledTimes(outcome === 'focused' ? 1 : 0)
+      expect(listeners.size).toBe(0)
+      expect(management.save).not.toHaveBeenCalled()
+      if (outcome === 'failed') expect(view.getByRole('alert')).toHaveTextContent('agents.copyFailed')
+      else expect(view.getByText('agents.copyPreview')).toBeTruthy()
+    } finally { await view?.unmount(); text.mockRestore(); platform.restore() }
+  })
+
+  it.each([false, true])('prepares an independent unsaved copy of an existing definition, including live edits: %s', async edited => {
+    const { original, management } = fixture()
+    Object.assign(original, {
+      revision: 3, instructions: 'Original instructions', allowedToolIds: ['search'], knowledgeIds: ['notes'], skillIds: ['skill'],
+      delegateAgentIds: ['delegate'], reviewerPolicy: { mode: 'read_only', agentId: 'reviewer', maxReviews: 2 },
+      budget: { modelRequests: 6, tools: 8, tokens: 1200, activeMs: 120000, amountUsd: 1.5 },
+      children: { maxConcurrent: 1, maxTotal: 2, maxDepth: 1 },
+    })
+    const before = JSON.stringify(original)
+    const view = await render(<AgentDefinitionsScreen management={management} />)
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+    if (edited) {
+      await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Research variation')
+      await fireEvent.changeText(view.getByLabelText('agents.fields.instructions'), 'Draft instructions')
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+    expect(view.getByText('agents.copyPreview')).toBeTruthy()
+    expect(view.queryByRole('button', { name: 'agents.editCopy' })).toBeNull()
+    expect(management.newDraft).toHaveBeenCalledTimes(1)
+    expect(management.save).not.toHaveBeenCalled()
+    expect(management.remove).not.toHaveBeenCalled()
+    expect(management.importDraft).not.toHaveBeenCalled()
+    expect(management.exportSaved).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+    expect(management.save).toHaveBeenCalledTimes(1)
+    expect(management.save).toHaveBeenCalledWith({ ...original, id: 'new-agent', revision: 1,
+      ...(edited ? { name: 'Research variation', instructions: 'Draft instructions' } : {}),
+    }, undefined, expect.any(AbortSignal))
+    expect(JSON.stringify(original)).toBe(before)
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
+    await view.unmount()
+  })
+
+  it('guards and discards a copied draft without changing its original or the catalog query', async () => {
+    const { management } = fixture()
+    const view = await render(<AgentDefinitionsScreen management={management} />)
+    await fireEvent.changeText(view.getByTestId('agent-definitions-search'), 'Research')
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+    mockConfirm.mockResolvedValueOnce(false)
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    expect(view.getByLabelText('agents.fields.name').props.value).toBe('Research')
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    expect(view.getByTestId('agent-definitions-search').props.value).toBe('Research')
+    expect(view.getByText('Research')).toBeTruthy()
+    expect(management.save).not.toHaveBeenCalled()
+    expect(management.remove).not.toHaveBeenCalled()
+    await view.unmount()
+  })
+
+  it('blocks copying during a save and keeps the original draft retryable when copy preparation fails', async () => {
+    const { management } = fixture()
+    let reject!: (reason: Error) => void
+    management.save.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    const view = await render(<AgentDefinitionsScreen management={management} />)
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+    await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Unsaved variation')
+    await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+    expect(view.getByRole('button', { name: 'agents.editCopy' })).toBeDisabled()
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+    expect(management.newDraft).not.toHaveBeenCalled()
+    await act(() => reject(new Error('Save unavailable')))
+    management.newDraft.mockImplementationOnce(() => { throw new Error('Identity unavailable') })
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+    expect(view.getByRole('alert')).toHaveTextContent('agents.copyFailed')
+    expect(view.getByLabelText('agents.fields.name').props.value).toBe('Unsaved variation')
+    expect(management.save).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+    expect(view.getByText('agents.copyPreview')).toBeTruthy()
+    expect(view.getByLabelText('agents.fields.name').props.value).toBe('Unsaved variation')
+    expect(management.save).toHaveBeenCalledTimes(1)
+    await view.unmount()
+  })
 })
 
 it('rejects invalid draft budgets locally and preserves a conflicted edit instead of overwriting', async () => {

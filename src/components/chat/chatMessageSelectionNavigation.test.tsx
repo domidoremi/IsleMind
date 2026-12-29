@@ -1202,13 +1202,13 @@ it.each([
       id, name: id.replace(':', '.'), source: index ? 'builtin' as const : 'rag' as const,
       description: 'Synthetic review', permission: 'read-only' as const, enabled: true,
     }))
-    const acceptanceChecks = ['Check sources', 'Check dates', 'Check conclusions', 'Check ' + 'each citation and its supporting source. '.repeat(3).trim()]
+    const acceptanceChecks = ['Check sources', 'Check dates', 'Check conclusions', 'Check ' + 'each citation and its supporting source. '.repeat(5).trim()]
     const workflow = workflowDefinitionPolicy.create({
-      id: 'review', name: 'Review all sources and their publication dates before writing the final report',
+      id: 'review', name: 'Review all sources and their publication dates. '.repeat(4) + 'Keep only signed reports.',
       description: 'Compare the selected local notes before preparing a report.',
       enabled: true, permissionCeiling: 'read-only', expectedOutput: 'rag-evidence', acceptanceChecks, now: 1,
       steps: [...manifests, manifests[0]].map(({ id, name, source }, index) => ({
-        id: 'step-' + index, title: name, acceptance: ['Verify the retained result for step ' + (index + 1)], toolRequest: { toolId: id, name, source, arguments: {
+        id: 'step-' + index, title: 'Review sources', acceptance: ['Verify the retained result for step ' + (index + 1)], toolRequest: { toolId: id, name, source, arguments: {
           query: 'Internal query not part of the preview',
           ...(source === 'rag' ? { profile: index ? 'offline' : 'fast', profileReason: index ? 'Reuse local sources' : 'Initial scan' } : {}),
         } },
@@ -1227,8 +1227,15 @@ it.each([
     expect(view.getByText(permission)).toBeVisible()
     expect(view.getByText(output)).toBeVisible()
     expect(view.getByRole('header', { name: mockTranslationInstance.t('messageBubble.saveAgentWorkflowStepCount', { count: 5 }) })).toBeVisible()
+    const toolLines = [...manifests, manifests[0]].map(({ id }, index) => {
+      const tool = mockTranslationInstance!.t('trace.meta.workflowRequiredTools', { value: id })
+      if (id !== 'rag:context_pack') return tool
+      const value = mockTranslationInstance!.t(index ? 'contextPanel.ragProfiles.offline' : 'contextPanel.ragProfiles.fast')
+      const reason = mockTranslationInstance!.t('trace.meta.ragProfileReason', { value: index ? 'Reuse local sources' : 'Initial scan' })
+      return tool + ' · ' + mockTranslationInstance!.t('trace.meta.ragProfile', { value }) + ' · ' + reason
+    })
     expect(view.getAllByText(/^\d+\. /).map(item => item.props.children)).toEqual(workflow.steps.map((step, index) =>
-      `${index + 1}. ${step.title}\n• Verify the retained result for step ${index + 1}`))
+      `${index + 1}. ${step.title}\n${toolLines[index]}\n• Verify the retained result for step ${index + 1}`))
     for (const line of view.getAllByText(/^\d+\. /)) {
       expect(line.props.numberOfLines).toBeUndefined()
       expect(line.props.selectable).toBe(true)
