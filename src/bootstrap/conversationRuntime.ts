@@ -89,6 +89,13 @@ export interface PlainChatRuntimeInput {
   }
 }
 
+export function captureResponseSteering(conversationId: string, responseMessageId: string) {
+  const target = () => applicationAssistantRuntime.getSteerableResponse?.(conversationId, responseMessageId)
+  const id = target()
+  if (!id) return undefined
+  return async (text: string) => target() === id && (await applicationAssistantRuntime.steer(id, text)).ok
+}
+
 /** Read-only reconstruction; looking up a terminal run never resumes its effects. */
 export function getLatestConversationResponseRun(conversationId: string, responseMessageId: string) {
   return runPersistence.getLatestForResponseMessage(conversationId, responseMessageId)

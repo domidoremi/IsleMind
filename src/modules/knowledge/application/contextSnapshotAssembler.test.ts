@@ -15,7 +15,22 @@ it('persists a fresh Agent task snapshot without inventing conversation history'
     snapshot: expect.objectContaining({ conversationMessageIds: [] }), providerContext: '', sources: [], citations: [] }), { signal: undefined })
 })
 
+it('keeps the reviewed attachment ahead of retrieved sources without creating citations or duplicating its text', async () => {
+  const { assembler, repository } = fixture({ retriever: { retrieve: async () => ({ providerContext: '',
+    sources: Array.from({ length: 64 }, (_, i) => ({ kind: 'tool' as const, id: String(i) })) }) } })
+  const input = { conversationId: 'chat', conversationMessageIds: [], requestText: 'Only the task',
+    capturedAttachments: [{ id: 'd:r1', title: 'Notes', text: 'never indexed' }] }
+  const result = await assembler.assemble(input)
+  expect(result).toMatchObject({ ok: true, value: { snapshot: { attachmentIds: ['d:r1'] }, providerContext: '', citations: [] } })
+  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ sources: expect.arrayContaining([
+    { kind: 'attachment', id: 'd:r1', title: 'Notes' },
+  ]) }), { signal: undefined })
+  expect(JSON.stringify(repository.save.mock.calls)).not.toContain('never indexed')
+})
+
 it.each([
+  { conversationId: 'chat', conversationMessageIds: [], requestText: 'task', capturedAttachments: [{ id: '  ' }] },
+  { conversationId: 'chat', conversationMessageIds: [], requestText: 'task', capturedAttachments: [{ id: 'a'.repeat(257) }] },
   { conversationId: 'chat', conversationMessageIds: [], requestText: '  ' },
   { conversationId: '  ', conversationMessageIds: [], requestText: 'Do this new task' },
 ])('rejects an empty task or missing conversation without saving', async (input) => {

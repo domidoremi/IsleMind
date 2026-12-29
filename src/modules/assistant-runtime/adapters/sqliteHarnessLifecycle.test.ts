@@ -12,6 +12,7 @@ import {
 } from '@/modules/workspaces'
 import { createAssistantRuntime } from '../runtime'
 import { createAgentDefinition } from '../agentDefinition'
+import { resolveAgentTaskScope } from '../application/agentTaskScope'
 import { createHarnessCheckpoint, projectRunSnapshot } from '../harnessCheckpoint'
 import { createAssistantConversationWorkspaceWritebackRecoveryRuntime } from '../application/assistantConversationWorkspaceWritebackRecoveryRuntime'
 import type { AssistantConversationWorkspaceWritebackOutcomeProjection } from '../application/assistantConversationFinalizationRuntime'
@@ -118,6 +119,22 @@ describe('Harness lifecycle (real SQLite)', () => {
       expect(older[2]).not.toHaveProperty('agentName')
       expect(await fx.persistence.listRuns!({ conversationId: 'another-conversation', limit: 51 })).toEqual([])
       await expect(fx.persistence.listRuns!({ limit: 52 })).rejects.toThrow('Invalid run history query')
+      for (const id of ['earlier', 'later']) {
+        await fx.persistence.save({ id: asAssistantRunId(id), engineVersion: 'islemind.harness.v1', kind: 'chat',
+          conversationId: request.conversationId, providerId: request.providerId, model: request.model, contextSnapshotId: context.id,
+          status: 'paused', createdAt: 10, journalSequence: 1, ...(id === 'earlier' ? { agentDefinition: definition } : {}),
+          lifecycleCheckpoint: createHarnessCheckpoint({ request, stepIndex: 0, outputText: '', streamEventCount: 0,
+            phase: 'provider', effectCertainty: 'none', recovery: 'resumable', requiresOperationSession: false, steering: [] }),
+        })
+      }
+      const scoped = { conversationId: request.conversationId, statuses: ['paused', 'awaiting-confirmation'] as const, limit: 1 }
+      const [paused] = await fx.persistence.listRuns!(scoped)
+      expect(paused).toMatchObject({ id: 'later', progress: 'chatPaused' })
+      expect(paused).not.toHaveProperty('lifecycleCheckpoint')
+      expect(await fx.persistence.listRuns!({ ...scoped, before: paused })).toMatchObject([{ id: 'earlier', progress: 'paused' }])
+      expect(await fx.persistence.listRuns!({ ...scoped, conversationId: 'elsewhere' })).toEqual([])
+      await expect(fx.persistence.listRuns!({ statuses: [] })).rejects.toThrow('Invalid run history query')
+      await expect(fx.persistence.listRuns!({ statuses: ['invalid' as never] })).rejects.toThrow('Invalid run history query')
     } finally { fx.native.close() }
   })
 
@@ -653,6 +670,47 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { release.resolve(); await execution; fx.native.close() }
   })
 
+  it('keeps a document task text-only through SQLite restart, steering and an explicit resume', async () => {
+    const fx = fixture(), entered = deferred(), release = deferred()
+    const runId = asAssistantRunId('document-task')
+    const agent = definition()
+    agent.modelBinding.actionCapability = 'native_tool_calling'
+    agent.allowedToolIds = ['write']; agent.delegateAgentIds = ['child']
+    const scope = resolveAgentTaskScope(agent, { document: { documentId: 'note', revision: 'first', title: 'Notes' } })
+    if (scope.blocked) throw new Error(scope.blocked)
+    const initial = fx.runtime({ describe: () => undefined, async *stream() {
+      entered.resolve(); await release.promise; yield { type: 'text-delta', text: 'discarded' }
+    } })
+    try {
+      const completion = initial.execute({ runId, request, context, agentDefinition: scope.definition })
+      await entered.promise
+      expect((await initial.pause(runId)).ok).toBe(true)
+      await completion
+      const reopened = fixture(undefined, fx.native.serialize())
+      try {
+        const requests: ChatRequest[] = []
+        const runtime = reopened.runtime(finalGateway(value => requests.push(value)))
+        const paused = await reopened.persistence.get(runId)
+        expect(paused?.agentDefinition).toMatchObject({ modelBinding: { actionCapability: 'text_only' },
+          allowedToolIds: [], delegateAgentIds: [], children: { maxDepth: 0 } })
+        const steered = await runtime.steer(runId, 'Only list deadlines')
+        if (!steered.ok) throw new Error(steered.error.message)
+        expect((await runtime.resume({ runId, expectedJournalSequence: paused!.journalSequence })).ok).toBe(false)
+        let sessionBindings = 0
+        const operations = { ...session(async () => ({ kind: 'no-operation' })), async forAgent() { sessionBindings++; return this } }
+        const done = deferred<AssistantRun | undefined>()
+        const resumed = await runtime.resume({ runId, expectedJournalSequence: steered.value.journalSequence,
+          modelOperationSession: operations, onSettled: result => done.resolve(result.ok ? result.value : undefined) })
+        expect(resumed.ok).toBe(true)
+        expect((await done.promise)?.status).toBe('succeeded')
+        expect(sessionBindings).toBe(0)
+        expect(requests).toHaveLength(1)
+        expect(requests[0].toolDefinitions ?? []).toEqual([])
+        expect(requests[0].messages.at(-1)?.text).toBe('Only list deadlines')
+      } finally { reopened.native.close() }
+    } finally { release.resolve(); fx.native.close() }
+  })
+
   it('dynamically delegates two independent children through the same kernel and persists scope and links', async () => {
     const fx = fixture(); const entered = deferred(); const release = deferred(); let childCount = 0; let rootCalls = 0
     const root = definition(); root.modelBinding.actionCapability = 'native_tool_calling'; root.delegateAgentIds = ['child']
@@ -1130,11 +1188,17 @@ describe('Harness lifecycle (real SQLite)', () => {
     } })
     const runId = asAssistantRunId('steer-text')
     try {
-      const completion = runtime.execute({ runId, request, context }); await entered.promise
-      expect((await runtime.steer(runId, 'shorter please')).ok).toBe(true); release.resolve()
+      const completion = runtime.execute({ runId, request, context, responseMessageId: 'reply' }); await entered.promise
+      expect(runtime.getSteerableResponse?.(request.conversationId, 'reply')).toBe(runId)
+      expect(runtime.getSteerableResponse?.('other', 'reply')).toBeUndefined()
+      expect(runtime.getSteerableResponse?.(request.conversationId, 'old')).toBeUndefined()
+      const accepted = await Promise.all([runtime.steer(runId, 'shorter please'), runtime.steer(runId, 'in French')])
+      expect(accepted.map(value => value.ok)).toEqual([true, true]); release.resolve()
       const result = await completion
       expect(requests).toHaveLength(2)
-      expect(requests[1].messages.at(-1)?.text).toBe('shorter please')
+      expect(requests[1].messages.slice(-2).map(message => message.text)).toEqual(['shorter please', 'in French'])
+      expect(requests[1].messages.at(-1)?.id).not.toBe(requests[1].messages.at(-2)?.id)
+      expect(runtime.getSteerableResponse?.(request.conversationId, 'reply')).toBeUndefined()
       expect(result.ok && result.value.result?.outputText).toBe('revised answer')
       expect(result.ok && result.value.lifecycleCheckpoint?.steering).toHaveLength(0)
     } finally { release.resolve(); fx.native.close() }

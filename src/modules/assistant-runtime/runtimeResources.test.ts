@@ -194,6 +194,20 @@ describe('Harness run ID admission', () => {
     },
   )
 
+  it('does not accept steering on a self-contained external activity that can finish without another dispatch', async () => {
+    const fx = fixture({ describe: () => undefined, async *stream() {} })
+    const entered = deferred(); const release = deferred()
+    const execution = fx.runtime.executeActivity({ runId: id, kind: 'chat', conversationId: request.conversationId,
+      providerId: request.providerId, model: request.model, request, context,
+      executor: { async execute() { entered.resolve(); await release.promise; return { outputText: 'original' } } } })
+    await entered.promise
+    try {
+      expect(fx.runtime.canSteerLiveRun?.(id)).toBe(false)
+      expect(await fx.runtime.steer(id, 'do not lose this')).toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+    } finally { release.resolve() }
+    expect(await execution).toMatchObject({ ok: true, value: { status: 'succeeded' } })
+  })
+
   it('releases the reserved ID when persistence lookup fails so the same ID can be retried', async () => {
     const fx = fixture({ describe: () => undefined, async *stream() {} })
     const get = fx.persistence.get

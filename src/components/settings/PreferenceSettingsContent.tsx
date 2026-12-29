@@ -1,4 +1,5 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
+import { DeviceToolCapabilities } from './DeviceToolCapabilities'
 import { usePreferenceUndo } from './usePreferenceUndo'
 import { SettingsValueSlider } from './SettingsValueSlider'
 import { SavedSettingsField, SettingsFieldReceipt, useSettingsFieldSession } from './SettingsFieldSession'
@@ -184,6 +185,8 @@ export function PreferenceSettingsContent() {
       { id: 'generation', title: t('preferences.generation'), description: t('settingsUx.generationHint'), icon: 'settings-sliders', targets: ['generation-temperature', 'generation-tokens'], content: <SettingsSection id="generation">{generationSection}</SettingsSection> },
       { id: 'interaction', title: t('preferences.interaction'), description: t('settingsUx.interactionHint'), icon: 'command', content: <SettingsSection id="interaction">{interactionSection}</SettingsSection> },
       { id: 'workflow', title: t('preferences.agentWorkflow'), description: t('settingsUx.workflowHint'), icon: 'workflow', targets: ['workflow-steps', 'workflow-tools', 'workflow-output'], content: <SettingsSection id="workflow">{workflowSection}</SettingsSection> },
+      { id: 'device-capabilities', title: t('deviceCapabilities.title'), description: t('deviceCapabilities.scope'), icon: 'device',
+        content: <SettingsSection id="device-capabilities"><DeviceToolCapabilities settings={settings} /></SettingsSection> },
     ]} />
     </View>
   )

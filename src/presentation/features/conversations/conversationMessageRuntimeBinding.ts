@@ -49,6 +49,7 @@ export interface ConversationMessageRuntime {
   startAfterHistoryProjection: ConversationReplyRuntimeStart
   startConfirmedWorkflowReply: ConversationConfirmedWorkflowReplyRuntimeStart
   getLatestResponseRun(conversationId: string, responseMessageId: string): Promise<AssistantRun | undefined>
+  captureResponseSteering?(conversationId: string, responseMessageId: string): ((text: string) => Promise<boolean>) | undefined
   cancelResponseRun(runId: AssistantRun['id']): Promise<AssistantRun>
   resumePausedResponse?: (
     conversationId: string,
@@ -91,6 +92,7 @@ export function bindConversationMessageRuntime(
       startAfterHistoryProjection: nextRuntime.startAfterHistoryProjection,
       startConfirmedWorkflowReply: nextRuntime.startConfirmedWorkflowReply,
       getLatestResponseRun: nextRuntime.getLatestResponseRun,
+      captureResponseSteering: nextRuntime.captureResponseSteering,
       cancelResponseRun: nextRuntime.cancelResponseRun,
       resumePausedResponse: nextRuntime.resumePausedResponse,
       resumePendingModelOperation: nextRuntime.resumePendingModelOperation,
@@ -231,6 +233,13 @@ export async function getLatestConversationResponseRunRuntime(
   return read(conversationId, responseMessageId)
 }
 
+export function captureResponseSteeringRuntime(conversationId: string, responseMessageId: string) {
+  const owner = runtime
+  const send = owner?.captureResponseSteering?.(conversationId, responseMessageId)
+  if (!send) return undefined
+  return async (text: string) => owner === runtime && send(text)
+}
+
 export async function cancelConversationResponseRunRuntime(runId: AssistantRun['id']): Promise<AssistantRun> {
   const cancel = runtime?.cancelResponseRun
   if (!cancel) throw new Error(CONVERSATION_MESSAGE_RUNTIME_UNINITIALIZED_ERROR)
@@ -246,6 +255,7 @@ function hasSameRuntimeMethods(
     && currentRuntime.startAfterHistoryProjection === nextRuntime.startAfterHistoryProjection
     && currentRuntime.startConfirmedWorkflowReply === nextRuntime.startConfirmedWorkflowReply
     && currentRuntime.getLatestResponseRun === nextRuntime.getLatestResponseRun
+    && currentRuntime.captureResponseSteering === nextRuntime.captureResponseSteering
     && currentRuntime.cancelResponseRun === nextRuntime.cancelResponseRun
     && currentRuntime.resumePausedResponse === nextRuntime.resumePausedResponse
     && currentRuntime.resumePendingModelOperation === nextRuntime.resumePendingModelOperation

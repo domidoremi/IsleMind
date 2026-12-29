@@ -42,6 +42,7 @@ const mockRemovalGuards = new Map<string, RemovalGuard>()
 const mockNavigationEvents = new Map<string, Set<() => void>>()
 const mockNavigation = {
   dispatch: mockDispatch,
+  isFocused: () => true,
   getState: () => ({ index: mockStackLength - 1 }),
   addListener(name: string, listener: () => void) {
     const listeners = mockNavigationEvents.get(name) ?? new Set<() => void>()

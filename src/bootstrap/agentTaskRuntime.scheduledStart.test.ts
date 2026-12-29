@@ -25,7 +25,8 @@ jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'manual-fixture') })
 jest.mock('@/modules/assistant-runtime', () => {
   const actual = jest.requireActual<typeof import('@/modules/assistant-runtime')>('@/modules/assistant-runtime')
   return { createAgentDefinition: actual.createAgentDefinition, freezeAgentDefinition: actual.freezeAgentDefinition,
-    encodeAgentDefinition: actual.encodeAgentDefinition, agentDefinitionDigest: actual.agentDefinitionDigest }
+    encodeAgentDefinition: actual.encodeAgentDefinition, agentDefinitionDigest: actual.agentDefinitionDigest,
+    resolveAgentTaskScope: actual.resolveAgentTaskScope, agentTaskDelegateCount: actual.agentTaskDelegateCount }
 })
 jest.mock('@/modules/knowledge', () => ({
   createContextSnapshotAssembler: jest.fn(() => ({ assemble: (...args: unknown[]) => mockAssemble(...args) })),
@@ -58,7 +59,7 @@ jest.mock('./contextPacking', () => ({ packChatMessages: jest.fn() }))
 jest.mock('./documentLibrary', () => ({ documentLibrary: { create: jest.fn() } }))
 jest.mock('./taskRuntime', () => ({ taskEffectHistory: {} }))
 
-const input = { conversationId: 'fixture-conversation', agentId: 'fixture-agent', text: '  inspect the fixture  ' }
+const input = { conversationId: 'fixture-conversation', agentId: 'fixture-agent', agentRevision: 4, text: '  inspect the fixture  ' }
 const fixedRunId = asAssistantRunId('run-scheduled-fixture')
 const context = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('fixture-context'), createdAt: 1000,
   conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
@@ -120,7 +121,7 @@ test('manual start keeps a fresh UUID, normal session and bound Harness', async 
     agentDefinition: definition, context, modelOperationSession: unscopedSession, taskKind: 'research',
     request: expect.objectContaining({ conversationId: input.conversationId,
       messages: [expect.objectContaining({ text: 'inspect the fixture' })] }),
-    agentResolver: expect.objectContaining({ resolve: agentDefinitionManagement.get, bind: expect.any(Function) }) }))
+    agentResolver: undefined }))
   expect(mockForAgent).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
   expect(mockGateway.stream).not.toHaveBeenCalled()

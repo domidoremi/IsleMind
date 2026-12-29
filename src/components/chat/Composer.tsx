@@ -515,6 +515,8 @@ export function Composer({
   const showSendFailure = useCallback((error: unknown, files: Attachment[], replay = false) => {
     if (error instanceof Error && error.message === 'streaming_draft_already_pending') {
       dialog.toast({ title: t('chat.streamingDraftAlreadyPending'), tone: 'warning', dedupeKey: 'streaming-draft-pending' })
+    } else if (error instanceof Error && error.message === 'streaming_guide_unavailable') {
+      dialog.toast({ title: t('chat.guideUnavailable'), tone: 'warning', dedupeKey: 'streaming-guide-unavailable' })
     } else if (error instanceof Error && error.message === 'composer_queue_not_saved') {
       dialog.toast({ title: t('chat.streamingQueueNotSaved'), tone: 'danger', dedupeKey: 'streaming-queue-not-saved' })
     } else if (error instanceof Error && error.message === 'composer_submission_not_saved') {
@@ -764,6 +766,7 @@ export function Composer({
         editor.beginOptimisticSend()
         setAttachments(current => current.filter(item => !files.includes(item)))
       }
+      if (result === 'steered') dialog.toast({ title: t('agentTasks.steered'), tone: 'success' })
       editor.completeSuccessfulSend()
       const nextAppliedInitialDraftKey =
         resolveAppliedInitialDraftKeyAfterSuccessfulSend(

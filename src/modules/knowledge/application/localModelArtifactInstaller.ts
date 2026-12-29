@@ -91,6 +91,7 @@ export function createLocalModelArtifactInstaller(
   dependencies: LocalModelArtifactInstallerDependencies = {},
 ): LocalModelArtifactInstaller {
   const now = dependencies.now ?? Date.now
+  const filesystemTurns = new Map<string, Promise<void>>()
 
   async function install(
     model: LocalModelArtifactDescriptor,
@@ -100,9 +101,16 @@ export function createLocalModelArtifactInstaller(
       throw new Error(`Model ${model.id} does not have a complete download manifest.`)
     }
     if (!options.rootDirectory) throw new Error('File storage is unavailable.')
+    return withModelFilesystemLock(model.id, options.rootDirectory, options.signal, () => installLocked(model, options))
+  }
+
+  async function installLocked(
+    model: LocalModelArtifactDescriptor,
+    options: LocalModelArtifactInstallOptions,
+  ): Promise<LocalModelArtifactInstallResult> {
     throwIfAborted(options.signal)
     await port.ensureDirectory(options.rootDirectory, options.signal)
-    await cleanupStaleDirectories(model.id, options.rootDirectory, options.signal)
+    await cleanupStaleDirectoriesLocked(model.id, options.rootDirectory, options.signal)
     const temporaryDirectory = `${options.rootDirectory}${model.id}.tmp-${now()}/`
     const finalDirectory = `${options.rootDirectory}${model.id}/`
     await port.delete(temporaryDirectory, options.signal)
@@ -170,6 +178,10 @@ export function createLocalModelArtifactInstaller(
       const lastFile = model.files[model.files.length - 1]
       emit(lastFile, model.files.length - 1, 'finalizing', '')
       await replaceStagedDirectory(model.id, options.rootDirectory, temporaryDirectory, finalDirectory, options.signal)
+      // Before publication an orphaned backup may be the only recoverable
+      // copy of a prior install. Once the verified replacement is live, it is
+      // safe to remove those stale backups.
+      await cleanupStaleDirectoriesLocked(model.id, options.rootDirectory)
       return {
         modelId: model.id,
         directoryUri: finalDirectory,
@@ -264,6 +276,15 @@ export function createLocalModelArtifactInstaller(
     modelId: string,
     rootDirectory: string,
     signal?: AbortSignal,
+  ): Promise<void> {
+    await withModelFilesystemLock(modelId, rootDirectory, signal, () =>
+      cleanupStaleDirectoriesLocked(modelId, rootDirectory, signal))
+  }
+
+  async function cleanupStaleDirectoriesLocked(
+    modelId: string,
+    rootDirectory: string,
+    signal?: AbortSignal,
     preserveRecoverableBackup = true,
   ): Promise<void> {
     if (!rootDirectory.startsWith('file://')) return
@@ -275,8 +296,16 @@ export function createLocalModelArtifactInstaller(
       throwIfAborted(signal)
       return
     }
-    const finalExists = preserveRecoverableBackup && entries.some(name => name.startsWith(`${modelId}.bak-`))
-      ? (await port.getInfo(`${rootDirectory}${modelId}/`, signal)).exists : false
+    let finalExists = false
+    if (preserveRecoverableBackup && entries.some(name => name.startsWith(`${modelId}.bak-`))) {
+      try {
+        finalExists = (await port.getInfo(`${rootDirectory}${modelId}/`, signal)).exists
+      } catch {
+        // If the active install cannot be verified, retain a possible recovery
+        // copy and continue cleaning independent staging directories.
+        throwIfAborted(signal)
+      }
+    }
     const staleNames = entries.filter((name) => isStaleLocalModelDirectoryName(modelId, name)
       && (!preserveRecoverableBackup || finalExists || !name.startsWith(`${modelId}.bak-`)))
     // Best-effort cleanup still has to drain deletes already sent to the filesystem.
@@ -289,9 +318,44 @@ export function createLocalModelArtifactInstaller(
     rootDirectory: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    await withModelFilesystemLock(modelId, rootDirectory, signal, () => deleteInstalledModelLocked(modelId, rootDirectory, signal))
+  }
+
+  async function deleteInstalledModelLocked(
+    modelId: string,
+    rootDirectory: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     throwIfAborted(signal)
     await port.delete(`${rootDirectory}${modelId}/`, signal)
-    await cleanupStaleDirectories(modelId, rootDirectory, signal, false)
+    await cleanupStaleDirectoriesLocked(modelId, rootDirectory, signal, false)
+  }
+
+  async function withModelFilesystemLock<T>(
+    modelId: string,
+    rootDirectory: string,
+    signal: AbortSignal | undefined,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${rootDirectory}\0${modelId}`
+    const previous = filesystemTurns.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const turn = new Promise<void>((resolve) => { release = resolve })
+    filesystemTurns.set(key, turn)
+    let acquired = false
+    try {
+      await waitForFilesystemTurn(previous, signal)
+      acquired = true
+      throwIfAborted(signal)
+      return await operation()
+    } finally {
+      const releaseTurn = () => {
+        release()
+        if (filesystemTurns.get(key) === turn) filesystemTurns.delete(key)
+      }
+      if (acquired) releaseTurn()
+      else void previous.then(releaseTurn)
+    }
   }
 
   return { install, cleanupStaleDirectories, deleteInstalledModel }
@@ -345,7 +409,30 @@ function errorMessage(error: unknown): string {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return
+  throw createAbortError()
+}
+
+function waitForFilesystemTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return previous
+  throwIfAborted(signal)
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const onAbort = () => {
+      cleanup()
+      reject(createAbortError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    previous.then(() => {
+      cleanup()
+      if (signal.aborted) reject(createAbortError())
+      else resolve()
+    })
+    if (signal.aborted) onAbort()
+  })
+}
+
+function createAbortError(): Error {
   const error = new Error('The operation was aborted.')
   error.name = 'AbortError'
-  throw error
+  return error
 }

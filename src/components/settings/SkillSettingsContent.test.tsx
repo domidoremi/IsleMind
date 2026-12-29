@@ -174,6 +174,52 @@ async function renderLiveSkillDraft() {
   return screen
 }
 
+it.each(['meeting', 'weekly', 'resume', 'compare', 'planner'])('offers %s as an editable personal draft without enrolling tools or data', async id => {
+  mockEnabled = false
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  expect(screen.getByText('skills.personalTemplates.examples')).toBeTruthy()
+  await fireEvent.press(screen.getByTestId('settings-task-edit'))
+  const key = `skills.personalTemplates.${id}`
+  await fireEvent.press(screen.getByLabelText(`${key}.name`))
+  expect(screen.getByLabelText('skills.name')).toHaveProp('value', `${key}.name`)
+  expect(screen.getByLabelText('skills.description')).toHaveProp('value', `${key}.description`)
+  expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', `${key}.prompt\n\nskills.personalTemplates.sourceRules`)
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'My revised instructions')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({
+    name: `${key}.name`, systemPrompt: 'My revised instructions', layer: 'base',
+    enabledTools: undefined, knowledgeSources: undefined, providerId: undefined, firstUserMessage: undefined,
+  }), { expectedSkill: null, signal: expect.any(AbortSignal) })
+  expect(mockReferences).not.toHaveBeenCalled()
+  expect(mockToolchainRegister).not.toHaveBeenCalled()
+  expect(mockWorkflowSuggestionSave).not.toHaveBeenCalled()
+  expect(screen.getByText('settingsSubsystem.paused')).toBeTruthy()
+})
+
+it('only replaces a changed draft after consent and never offers templates over a saved skill', async () => {
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-edit'))
+  await fireEvent.press(screen.getByLabelText('skills.personalTemplates.meeting.name'))
+  await fireEvent.press(screen.getByLabelText('skills.personalTemplates.weekly.name'))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('skills.name'), 'My draft')
+  mockConfirm.mockResolvedValueOnce(false)
+  const replace = () => fireEvent.press(screen.getByLabelText('skills.personalTemplates.planner.name'))
+  await replace()
+  expect(screen.getByLabelText('skills.name')).toHaveProp('value', 'My draft')
+  await replace()
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(screen.getByLabelText('skills.name')).toHaveProp('value', 'skills.personalTemplates.planner.name')
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('common.edit'))
+  expect(screen.queryByLabelText('skills.personalTemplates.meeting.name')).toBeNull()
+  expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', 'Existing prompt')
+  expect(mockUpsert).not.toHaveBeenCalled()
+})
+
 it.each((['same', 'other', 'new'] as const).flatMap(visit =>
   (['fields', 'save', 'cancel'] as const).map(action => ({ visit, action })),
 ))('ignores retired skill editor controls on a $visit visit ($action)', async ({ visit, action }) => {

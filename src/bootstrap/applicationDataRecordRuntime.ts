@@ -7,6 +7,7 @@ export const APPLICATION_DATA_STORAGE_KEYS = Object.freeze({
   MODELS_DEV_CATALOG: '@islemind/models-dev-catalog',
   ACTIVE_CONVERSATION: '@islemind/active-conversation',
   COMPOSER_DRAFTS: '@islemind/composer-drafts',
+  AGENT_TASK_PLANS: '@islemind/agent-task-plans',
   SKILLS: '@islemind/skills',
   MCP_SERVERS: '@islemind/mcp-servers',
   TOOLCHAIN_REGISTERED_CATALOG: '@islemind/toolchain-registered-catalog',

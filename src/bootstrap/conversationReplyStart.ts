@@ -30,7 +30,7 @@ import {
   releaseChatWorkspaceReviewRuntime,
 } from '@/presentation/features/conversations/chatWorkspaceReviewCommand'
 import { startConversationAssistantReplyAfterHistoryProjection } from '@/bootstrap/conversationAssistantReplyStartRuntime'
-import { cancelConversationResponseRun, getLatestConversationResponseRun, resumeConversationModelOperation, resumePausedConversationRun } from '@/bootstrap/conversationRuntime'
+import { cancelConversationResponseRun, captureResponseSteering, getLatestConversationResponseRun, resumeConversationModelOperation, resumePausedConversationRun } from '@/bootstrap/conversationRuntime'
 import { HARNESS_ENGINE_VERSION } from '@/modules/assistant-runtime'
 import { getPausedConversationResponseAction, type PausedConversationResponseIdentity } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { createPlainChatProjection, recoverChatProjection } from '@/presentation/features/conversations/plainChatProjection'
@@ -267,6 +267,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
   startAfterHistoryProjection: startUserRequestedAssistantReply,
   startConfirmedWorkflowReply: startUserRequestedChatWorkflowReply,
   getLatestResponseRun: getLatestConversationResponseRun,
+  captureResponseSteering,
   cancelResponseRun: cancelConversationResponseRun,
   async resumePausedResponse(conversationId, assistantMessageId, identity, signal) {
     const selected = { runId: identity.runId, journalSequence: identity.journalSequence }

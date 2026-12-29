@@ -7,15 +7,17 @@ import { sanitizeTraceDisplayText } from '@/core'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 import { useIsleDialog } from '@/components/ui/isle'
+import { agentDefinitionDigest, type AgentDefinition, type AgentTaskDocument } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
-import { agentDefinitionDigest, type AgentDefinition } from '@/modules/assistant-runtime'
 import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskScheduleRepeat } from '@/modules/tasks'
 import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
 
 type LaunchDraft = {
   agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean
+  document?: AgentTaskDocument; analysisOnly?: boolean
   scheduleTime: string; scheduleRepeat: AgentTaskScheduleRepeat; scheduleAnalysisOnly: boolean
 }
+const hasInput = (draft: LaunchDraft) => !!draft.text.trim() || !!draft.document
 type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'>;
   outcome?: 'not-found' | 'retired' }
 type LaunchSession = {
@@ -24,7 +26,7 @@ type LaunchSession = {
 }
 const emptyDraft = (): LaunchDraft => ({ agentId: '', text: '', taskKind: 'chat', background: false,
   scheduleTime: '', scheduleRepeat: 'once', scheduleAnalysisOnly: true })
-const scheduleDraftFingerprint = (draft: LaunchDraft) => JSON.stringify({ agentId: draft.agentId, text: draft.text,
+const scheduleDraftFingerprint = (draft: LaunchDraft) => JSON.stringify({ agentId: draft.agentId, text: draft.text, document: draft.document, analysisOnly: draft.analysisOnly,
   scheduleTime: draft.scheduleTime, scheduleRepeat: draft.scheduleRepeat, scheduleAnalysisOnly: draft.scheduleAnalysisOnly })
 
 /** Unsaved form state lives only in this retained screen, keyed by its source.
@@ -38,6 +40,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   const currentSource = useRef(conversationId)
   currentSource.current = conversationId
   const mounted = useRef(false); const focused = useRef(false)
+  const [picker, setPicker] = useState<{ source: string }>()
   const [, render] = useState(0)
   useEffect(() => {
     mounted.current = true; const controller = new AbortController(); lifetime.current = controller
@@ -46,9 +49,9 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   useFocusEffect(useCallback(() => {
     confirmation.current?.abort(); confirming.current = false; focused.current = true
     return () => {
-      focused.current = false; confirmation.current?.abort(); confirming.current = false; pendingNotice.current?.abort()
+      focused.current = false; setPicker(undefined); confirmation.current?.abort(); confirming.current = false; pendingNotice.current?.abort()
     }
-  }, []))
+  }, [conversationId]))
   const current = conversationId ? sessions.current.get(conversationId) : undefined
   const draft = current?.draft ?? emptyDraft()
   const startView = useMemo(() => ({ runtime, conversationId, draft }), [runtime, conversationId, draft])
@@ -69,7 +72,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const session = sessionFor(conversationId)
     if (session.command) return
     session.draft = { ...session.draft, ...patch }; session.error = undefined; session.scheduledPlanId = undefined
-    if (!session.draft.text.trim()) session.preserveRetryAgent = false
+    if (!hasInput(session.draft)) session.preserveRetryAgent = false
     notify()
   }, [conversationId])
   const acceptAgents = useCallback((ids: readonly string[]) => {
@@ -83,7 +86,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const session = sessions.current.get(conversationId)
     if (session && !session.command && session.error) { session.error = undefined; notify() }
   }, [conversationId])
-  const hasUnsavedWork = () => [...sessions.current.values()].some(session => !!session.command || !!session.draft.text.trim())
+  const hasUnsavedWork = () => [...sessions.current.values()].some(session => !!session.command || hasInput(session.draft))
   const blocked = hasUnsavedWork()
   useAppUpdateBlocker(blocked, 'agent-task-launch')
   async function leave(action: () => void, stageApproval?: StageBrowserApproval) {
@@ -100,7 +103,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     confirmation.current?.abort()
     const controller = new AbortController(); confirmation.current = controller
     const isCurrent = () => mounted.current && !signal?.aborted && !controller.signal.aborted && revision.current === reviewed
-    if (![...sessions.current.values()].some(session => !!session.draft.text.trim())) { stageApproval?.(isCurrent); action(); return }
+    if (![...sessions.current.values()].some(session => hasInput(session.draft))) { stageApproval?.(isCurrent); action(); return }
     confirming.current = true
     try {
       const accepted = await dialog.confirm({ title: t('taskExperience.discardLaunchTitle'), message: t('taskExperience.discardLaunchMessage'),
@@ -109,7 +112,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       if (stageApproval) stageApproval(isCurrent)
       else {
         for (const session of sessions.current.values()) {
-          session.draft = { ...session.draft, text: '', background: false }
+          session.draft = { ...session.draft, text: '', document: undefined, background: false }
           session.preserveRetryAgent = false
         }
         notify()
@@ -143,20 +146,22 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     return () => subscription.remove()
   }, [navigation])
   useBrowserLeaveGuard(blocked, leave, hasUnsavedWork)
-  async function start() {
+  async function start(agent: Pick<AgentDefinition, 'id' | 'revision'>) {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessionFor(conversationId)
     // Retire replaced buttons, but keep input + Start in one event batch reading the latest draft.
     if (session.command || committedStartView.current !== startView) return
-    const input = { conversationId, agentId: session.draft.agentId,
-      text: session.draft.text, taskKind: session.draft.taskKind, background: session.draft.background }
-    if (!input.agentId || !input.text.trim()) return
+    const input = { conversationId, agentId: session.draft.agentId, agentRevision: agent.revision,
+      text: session.draft.text, taskKind: session.draft.taskKind, background: session.draft.background,
+      ...(session.draft.document ? { document: session.draft.document } : {}),
+      ...(session.draft.analysisOnly !== undefined ? { analysisOnly: session.draft.analysisOnly } : {}) }
+    if (!input.agentId || input.agentId !== agent.id || !input.text.trim()) return
     const token = Symbol(conversationId)
     session.command = token; session.commandKind = 'start'; session.error = undefined; notify()
     try {
       const run = await runtime.start(input)
       if (!mounted.current || sessions.current.get(conversationId) !== session || session.command !== token) return
-      session.draft = { ...session.draft, text: '', background: false }
+      session.draft = { ...session.draft, text: '', document: undefined, background: false }
       session.preserveRetryAgent = false
       session.startedRunId = run.id
       session.scheduledPlanId = undefined
@@ -216,7 +221,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   async function schedule(plans: AgentTaskSchedulePort, agent: AgentDefinition, timing: AgentTaskScheduleTiming): Promise<AgentTaskExecutionPlan | undefined> {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessionFor(conversationId)
-    if (session.command || session.draft !== draft || !draft.agentId || agent.id !== draft.agentId || !draft.text.trim()) return
+    if (session.command || session.draft !== draft || draft.document || draft.analysisOnly || !draft.agentId || agent.id !== draft.agentId || !draft.text.trim()) return
     // A delayed Create press must not submit again while the original reply is unresolved.
     if (session.scheduleIntent !== intent || (unchanged && !intent.outcome)) return
     try {
@@ -243,6 +248,23 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   }
   const intent = current?.scheduleIntent
   const unchanged = !!intent && intent.draftFingerprint === scheduleDraftFingerprint(draft)
+  const loadPlan = useCallback((text: string): boolean => {
+    if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return false
+    const session = sessionFor(conversationId)
+    if (session.command || session.draft.text !== '' || session.draft.document) return false
+    change({ text })
+    return true
+  }, [conversationId, change])
+  const pickDocument = () => {
+    if (conversationId && focused.current && !busy) setPicker({ source: conversationId })
+  }
+  const documentPicker = picker && picker.source === conversationId && !busy ? {
+    onClose() { setPicker(undefined) },
+    onSelectRevision(document: AgentTaskDocument) {
+      if (!mounted.current || !focused.current || currentSource.current !== picker.source) return
+      setPicker(undefined); change({ document })
+    },
+  } : undefined
   return { draft, busy, error: current?.error, startedRunId: current?.startedRunId,
     startingBusy: busy && current?.commandKind === 'start', schedulingBusy: busy && current?.commandKind === 'schedule',
     scheduledPlanId: current?.scheduledPlanId,
@@ -250,5 +272,5 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     scheduleNotSaved: unchanged && intent.outcome === 'not-found' && !busy,
     scheduleRetired: unchanged && intent.outcome === 'retired' && !busy,
     scheduleRetryable: unchanged && !intent.outcome,
-    change, acceptAgents, refresh, start, schedule, retrySchedule }
+    change, loadPlan, pickDocument, documentPicker, acceptAgents, refresh, start, schedule, retrySchedule }
 }

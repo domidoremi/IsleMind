@@ -51,6 +51,10 @@ jest.mock('react-native-markdown-display', () => ({
     return <Text>{props.children}</Text>
   }),
 }))
+jest.mock('expo-router', () => ({
+  ...jest.requireActual('expo-router'),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+}))
 
 beforeEach(() => {
   mockDimensions = { width: 390, height: 844, scale: 1, fontScale: 1 }

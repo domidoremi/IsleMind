@@ -5,6 +5,8 @@ import { embedProviderText, synthesizeProviderSpeech, transcribeProviderAudio } 
 import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
 
 const mockRequest = jest.fn()
+const originalAbortController = globalThis.AbortController
+const originalAbortSignal = globalThis.AbortSignal
 jest.mock('@/modules/providers', () => ({
   ...jest.requireActual('@/modules/providers'),
   fetchProviderWithTimeout: (...args: unknown[]) => mockRequest(...args),
@@ -27,8 +29,16 @@ function provider(): AIProvider {
 }
 
 beforeEach(() => {
-  mockRequest.mockReset().mockResolvedValue({ ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer })
+  mockRequest.mockReset().mockResolvedValue({
+    ok: true,
+    arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    text: async () => JSON.stringify({ data: [{ embedding: [0.1, 0.2] }] }),
+  })
   jest.mocked(recordProviderUsageAttempt).mockClear()
+})
+afterEach(() => {
+  globalThis.AbortController = originalAbortController
+  globalThis.AbortSignal = originalAbortSignal
 })
 
 it('uses the configured key for the actual speech request', async () => {
@@ -96,7 +106,7 @@ it.each(['speech', 'transcription'] as const)('does not send a %s request after 
 it('does not send a transcription cancelled before dispatch', async () => {
   const controller = new AbortController()
   controller.abort()
-  mockRequest.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'unused' }) })
+  mockRequest.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ text: 'unused' }) })
   const input = { provider: provider(), audioBase64: 'AQID', mimeType: 'audio/wav', signal: controller.signal }
 
   await expect(transcribeProviderAudio(input)).rejects.toMatchObject({ name: 'AbortError' })
