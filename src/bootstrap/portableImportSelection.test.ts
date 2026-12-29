@@ -13,6 +13,7 @@ import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
 } from '@/modules/diagnostics'
 import { createSqliteDocumentRepository, DocumentConflictError, SAVED_DOCUMENT_SCHEMA, type DocumentRepository, type SavedDocument } from '@/modules/documents'
+import { createSqliteAgentTaskExecutionPlanRepository } from '@/modules/tasks'
 import { createPortableKnowledgeSnapshotService, createSqliteKnowledgeHybridIndex, createSqliteKnowledgeRepository, KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KnowledgeSnapshotConflictError, type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeMemoryWrite } from '@/modules/knowledge'
 import {
   createProviderCompactStateRepository, createProviderCompactUsageStore, createProviderHealthRepository,
@@ -521,6 +522,64 @@ function settingsBackupRuntime(agents: ReturnType<typeof createAgentDefinition>[
     now: () => 3, reportFailure: jest.fn(),
   })
 }
+
+it('does not let restored Agent instructions inherit an earlier schedule, including a disabled later revision', async () => {
+  const fixture = openSqliteImportFixture()
+  mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
+  const plans = createSqliteAgentTaskExecutionPlanRepository(fixture.provider)
+  try {
+    const agent = await mockSqliteAgents.save(createAgentDefinition({ id: 'research', name: 'Research',
+      providerId: 'provider', modelId: 'model' }))
+    const once = await plans.createOnce({ id: 'one', conversationId: 'chat', agentId: agent.id, agentRevision: agent.revision,
+      text: 'Synthetic request', repeat: 'once', timeZone: 'UTC', firstDueAt: 9000, enabled: true, analysisOnly: true }, { now: 1 })
+    const updated = await mockSqliteAgents.save({ ...agent, instructions: 'Second local instruction' }, agent)
+    const weekly = await plans.createOnce({ id: 'two', conversationId: 'chat', agentId: agent.id, agentRevision: updated.revision,
+      text: 'Synthetic request', repeat: 'weekly', timeZone: 'UTC', firstDueAt: 9000, enabled: false, analysisOnly: true }, { now: 2 })
+    await mockSqliteAgents.remove(updated)
+    const replacement = { ...agent, instructions: 'Different instructions from backup' }
+    const other = { ...agent, id: 'other' }
+    const payload = settingsBackupRuntime([replacement, other])
+    mockRecords.delete('@islemind/settings')
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+    expect(await mockSqliteAgents.get(agent.id)).toEqual({ ...replacement, revision: updated.revision + 1 })
+    expect(await mockSqliteAgents.get(other.id)).toEqual(other)
+    expect(await plans.listAll({})).toEqual([once, weekly])
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
+
+it.each([1, Number.MAX_SAFE_INTEGER])('preserves a newer local revision or refuses an exhausted schedule pin (%s)', async pin => {
+  const fixture = openSqliteImportFixture()
+  mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
+  const plans = createSqliteAgentTaskExecutionPlanRepository(fixture.provider)
+  try {
+    const original = await mockSqliteAgents.save(createAgentDefinition({ id: 'research', name: 'Research',
+      providerId: 'provider', modelId: 'model' }))
+    const local = await mockSqliteAgents.save({ ...original, instructions: 'Local edit' }, original)
+    const daily = await plans.createOnce({ id: 'daily', conversationId: 'chat', agentId: local.id, agentRevision: pin,
+      text: 'Synthetic request', repeat: 'daily', timeZone: 'UTC', firstDueAt: 9000, enabled: true, analysisOnly: true }, { now: 1 })
+    const payload = settingsBackupRuntime([original])
+    mockRecords.delete('@islemind/settings')
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    const result = await payload.importJson(json, { confirmRestore: () => true })
+    if (pin === Number.MAX_SAFE_INTEGER) {
+      expect(result).toMatchObject({ ok: false, reason: 'persistence_failed' })
+      expect(await mockSqliteAgents.get(local.id)).toEqual(local)
+    } else {
+      expect(result).toMatchObject({ ok: true })
+      expect(await mockSqliteAgents.get(local.id)).toEqual({ ...original, revision: local.revision + 1 })
+    }
+    expect(await plans.listAll({})).toEqual([daily])
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
 
 it.each([false, true])('keeps local preferences when the selected backup has no settings snapshot (Agent: %s)', async withAgent => {
   const settingsKey = '@islemind/settings'

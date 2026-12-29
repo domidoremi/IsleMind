@@ -45,6 +45,32 @@ export class AgentTaskExecutionPlanPersistenceDataError extends Error {
   constructor() { super('A persisted scheduled task plan is invalid.'); this.name = 'AgentTaskExecutionPlanPersistenceDataError' }
 }
 
+/** A settings restore must not reuse revisions referenced by saved plans,
+ * including disabled ones. Do not initialize scheduling or copy task text. */
+export async function readSqliteAgentTaskRevisionPins(
+  provider: SqliteDatabaseProvider, signal?: AbortSignal,
+): Promise<ReadonlyMap<string, number>> {
+  throwIfAborted(signal)
+  const database = await provider.get()
+  const pins = new Map<string, number>()
+  const table = await database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_execution_plans'", [], signal)
+  throwIfAborted(signal)
+  if (!table) return pins
+  const rows = await database.getAll(
+    `SELECT json_extract(inputJson, '$.agentId') AS agentId, json_extract(inputJson, '$.agentRevision') AS agentRevision
+     FROM agent_task_execution_plans LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1], signal)
+  throwIfAborted(signal)
+  if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlanPersistenceDataError()
+  const pinSchema = v.pick(inputSchema, ['agentId', 'agentRevision'])
+  for (const row of rows) {
+    const result = v.safeParse(pinSchema, row)
+    if (!result.success) throw new AgentTaskExecutionPlanPersistenceDataError()
+    const { agentId, agentRevision } = result.output
+    pins.set(agentId, Math.max(pins.get(agentId) ?? 0, agentRevision))
+  }
+  return pins
+}
+
 function decode(raw: unknown): AgentTaskExecutionPlan {
   const result = v.safeParse(rowSchema, raw)
   if (!result.success) throw new AgentTaskExecutionPlanPersistenceDataError()

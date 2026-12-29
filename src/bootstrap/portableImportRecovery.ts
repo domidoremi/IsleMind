@@ -69,6 +69,7 @@ import { documentLibrary } from './documentLibrary'
 import { createSqliteAssistantRunPersistence, parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
 import { agentDefinitionRepository } from './agentDefinitionRepository'
 import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
+import { readSqliteAgentTaskRevisionPins } from '@/modules/tasks'
 import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { listActiveStreamConversationIds } from '@/services/chatStreamLifecycle'
 import {
@@ -1074,9 +1075,11 @@ function createAgentDefinitionParticipant(store: PortableImportRecoveryStore): P
       if (isPortableCategorySelected(plan, 'settings') && plan.agentDefinitions !== undefined) {
         const source = await agentDefinitionRepository.loadSnapshot()
         const sourceById = new Map(source.map((definition) => [definition.id, definition]))
-        const imported = parseAgentDefinitions(plan.agentDefinitions).map((definition) => ({ ...definition,
-          // Replacing configuration invalidates editors opened before import.
-          revision: (sourceById.get(definition.id)?.revision ?? 0) + 1,
+        const incoming = parseAgentDefinitions(plan.agentDefinitions)
+        const pins = incoming.length ? await readSqliteAgentTaskRevisionPins(recoveryDatabase, signal) : undefined
+        const imported = incoming.map((definition) => ({ ...definition,
+          // Invalidate existing editors and avoid reusing a deleted Agent's scheduled revision.
+          revision: Math.max(sourceById.get(definition.id)?.revision ?? 0, pins?.get(definition.id) ?? 0) + 1,
           modelBinding: { ...definition.modelBinding, capabilityRevision: 'unverified' },
         }))
         const merged = new Map((plan.selection.mode === 'selective' ? source : []).map((definition) => [definition.id, definition]))

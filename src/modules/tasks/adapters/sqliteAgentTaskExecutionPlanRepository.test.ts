@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { applySqliteMigrations, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
 import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, AgentTaskExecutionPlansFullError,
   type AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
-import { createSqliteAgentTaskExecutionPlanRepository, AgentTaskExecutionPlanPersistenceDataError } from './sqliteAgentTaskExecutionPlanRepository'
+import { createSqliteAgentTaskExecutionPlanRepository, AgentTaskExecutionPlanPersistenceDataError,
+  readSqliteAgentTaskRevisionPins } from './sqliteAgentTaskExecutionPlanRepository'
 import { createSqliteAgentTaskScheduleStore } from './sqliteAgentTaskScheduleStore'
 import { createAgentTaskScheduler, type AgentTaskSchedulerClaim, type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
 import { createAgentTaskScheduleDriver } from '../application/agentTaskScheduleDriver'
@@ -89,6 +90,31 @@ function fixture(onRows?: (rows: readonly object[]) => void) {
     dispose() { native.close(); rmSync(directory, { recursive: true, force: true }) },
   }
 }
+
+test('looks up only saved Agent revision pins without initializing or changing schedules', async () => {
+  const rows: object[] = []
+  const f = fixture(page => rows.push(...page))
+  const provider = { get: async () => f.database }
+  try {
+    expect(await readSqliteAgentTaskRevisionPins(provider)).toEqual(new Map())
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table'")).toBeNull()
+    const original = await f.save()
+    await f.save({ ...input, id: 'plan-b', enabled: false, agentRevision: 7 })
+    await f.save({ ...input, id: 'plan-c', agentId: 'agent-b', agentRevision: 5 })
+    await f.save({ ...input, id: 'plan-d', agentRevision: 6 })
+    f.reopen()
+    rows.length = 0
+    expect(await readSqliteAgentTaskRevisionPins(provider)).toEqual(new Map([['agent-a', 7], ['agent-b', 5]]))
+    expect(rows).toHaveLength(4)
+    for (const row of rows) expect(Object.keys(row).sort()).toEqual(['agentId', 'agentRevision'])
+    expect(await f.repository().get(input.id)).toEqual(original)
+    await f.plans.remove('plan-b', 1, { now: firstDueAt - 1 })
+    expect((await readSqliteAgentTaskRevisionPins(provider)).get(input.agentId)).toBe(6)
+    await f.database.run('UPDATE agent_task_execution_plans SET inputJson = ? WHERE id = ?',
+      [JSON.stringify({ ...input, agentRevision: '3' }), input.id])
+    await expect(readSqliteAgentTaskRevisionPins(provider)).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+  } finally { f.dispose() }
+})
 
 test('persists explicit execution intent, pins Agent revision and restores the cursor on a new connection', async () => {
   const f = fixture()
