@@ -3,7 +3,7 @@ const { mkdtempSync, rmdirSync, unlinkSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+const { agentDefinitionDigest, createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
 const { createSqliteConversationRepository } = require('../src/modules/conversations')
 const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
@@ -635,6 +635,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     expect(startup.pid).toBe(44)
     const before = events['admitted-schedule']
     expect(before.startAttempts).toBe(1)
+    expect(before.plan.agentDefinitionDigest).toBe(agentDefinitionDigest(before.run.agentDefinition))
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
     const dueAt = before.plan.firstDueAt
     for (const preparationStartedAt of [dueAt, before.run.createdAt]) {
@@ -656,6 +657,9 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       v => { v.preparationStartedAt = v.run.createdAt + 1 }, v => { v.preparationStartedAt = dueAt + 0.5 },
       v => { v.preparationStartedAt = String(dueAt) },
       v => { v.claimCount++ }, v => { v.latest.observationPending = true },
+      v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
+      v => { delete v.run.agentDefinition }, v => { delete v.plan.agentDefinitionDigest },
+      v => { v.plan.agentDefinitionDigest = '0'.repeat(64) },
       v => { v.run.agentDefinition.id = 'other' }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
       v => { v.journal[0].data.conversationId = 'other' }, v => { v.journal[0].data.contextSnapshotId = 'other' },
       v => { v.journal[0].data.providerId = 'other' }, v => { v.journal[2].data.phase = 'operation' },
@@ -699,6 +703,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       }, paused)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
       for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
         v => { delete v.requestIdentity },
+        v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
+        v => { delete v.plan.agentDefinitionDigest },
         v => { v.latest.claim.runId = randomUUID() }, v => { v.latest.claim.state = 'running' },
         v => { v.journal.at(-1).data.reason = 'application_background' }, v => { v.journal[0].occurredAt++ },
         v => { v.run.lifecycleCheckpoint.waitingReason = 'other' }, v => { v.journal.push(v.journal.at(-1)) }]) {
@@ -736,6 +742,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     ]) expect(timedCancellation(...times)).toThrow(/cancellation time/)
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
       v => { delete v.requestIdentity },
+      v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
+      v => { delete v.plan.agentDefinitionDigest },
       v => { v.claimCount++ }, v => { v.latest.claim.revision = paused.latest.claim.revision },
       v => { v.latest.claim.runId = randomUUID() }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
       v => { v.run.checkpoint.outputText = 'lost' }, v => { delete v.run.cancellationRequestedAt },

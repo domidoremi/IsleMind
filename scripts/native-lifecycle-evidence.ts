@@ -1,7 +1,7 @@
 /** Qualification-only commands. Never imported by the application entry. */
 import { AppState, NativeModules } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, systemClock } from '../src/core'
-import { createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
+import { agentDefinitionDigest, createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabase } from '../src/platform/storage'
 import { conversationPersistence } from '../src/bootstrap/conversationPersistence'
 import { documentLibrary } from '../src/bootstrap/documentLibrary'
@@ -212,6 +212,7 @@ async function admitSchedule() {
   const ids = { next: (kind: string) => `${kind}-${launchId}` }
   const agentDefinition = createAgentDefinition({ id: identity.agentId, name: 'Offline recovery',
     providerId: compact.providerId, modelId: compact.model })
+  const digest = agentDefinitionDigest(agentDefinition)
   const instance = createAssistantRuntime({ persistence: runs, clock: systemClock, ids,
     providerGateway: { describe: () => undefined, async *stream() {
       yield { type: 'text-delta', text }
@@ -226,6 +227,7 @@ async function admitSchedule() {
         preparationStartedAt ??= Date.now()
         startAttempts++
         if (!scheduled?.analysisOnly || scheduled.agentRevision !== agentDefinition.revision || input.background
+          || scheduled.agentDefinitionDigest !== digest
           || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
           || scheduled.runId !== ids.next('scheduled-run')) throw new Error('Unexpected scheduled work')
         await scheduled.assertCurrent()
@@ -248,7 +250,8 @@ async function admitSchedule() {
   try {
     scheduleScope('bench')
     const requestedAt = Date.now()
-    await owner.create({ ...identity, agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: requestedAt + 1000,
+    await owner.create({ ...identity, agentRevision: agentDefinition.revision, agentDefinitionDigest: digest,
+      text: 'Offline schedule qualification', firstDueAt: requestedAt + 1000,
       repeat: 'once', timeZone: 'UTC', analysisOnly: true })
     if (failure) throw failure
     await owner.start(true)

@@ -448,9 +448,12 @@ function assertAdmittedSchedule(launchId, snapshot) {
   assert.equal(snapshot.startAttempts, 1, 'Expected one synthetic scheduled Agent start')
   const { requestedAt, preparationStartedAt, plan, latest, claimCount, run, journal } = snapshot
   const prefix = 'local-qualification-admitted-', id = prefix + 'plan-' + launchId
+  assert(run.agentDefinition, 'Missing scheduled Agent definition')
+  // The run stores the parsed, compact definition in the same order used to bind the plan.
+  const agentDefinitionDigest = createHash('sha256').update(JSON.stringify(run.agentDefinition)).digest('hex')
   const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
   assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'absent-chat-' + launchId,
-    agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
+    agentRevision: 1, agentDefinitionDigest, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
     revision: 1, repeat: 'once', timeZone: 'UTC', analysisOnly: true })
   assert.equal(claimCount, 1)
   const { state, revision } = latest.claim
@@ -458,7 +461,7 @@ function assertAdmittedSchedule(launchId, snapshot) {
   assert.deepEqual(latest, { claim: { id: 'schedule-claim-' + launchId, planId: id, occurrenceId, runId, revision, state },
     occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: null })
   assert(run.id === runId && run.rootRunId === runId && !run.parentRunId && run.status === 'running'
-    && run.agentDefinition?.id === plan.agentId && run.agentDefinition.revision === plan.agentRevision
+    && run.agentDefinition.id === plan.agentId && run.agentDefinition.revision === plan.agentRevision
     && run.conversationId === plan.conversationId && run.contextSnapshotId === 'context-' + launchId
     && run.lifecycleCheckpoint?.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
     && run.cancellationRequestedAt === undefined, 'Missing the admitted Agent checkpoint')
