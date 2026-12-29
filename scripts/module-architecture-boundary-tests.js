@@ -13,6 +13,9 @@ const canonicalArchitectureDocuments = new Set([
 const requiredArchitectureDocuments = new Set([
   ...canonicalArchitectureDocuments,
   'docs/architecture/full-application-improvement-goal.md',
+  'docs/architecture/rs-fl-development-plan.md',
+  'docs/architecture/rs-fl-engineering.md',
+  'docs/architecture/rs-fl-experience.md',
 ])
 const durableWorkspaceEvidenceContractPhrases = [
   '`AssistantRun` schema v4 persists the exact captured handoff atomically with `run.created` as strictly validated durable evidence only; it does not grant recovery authority.',

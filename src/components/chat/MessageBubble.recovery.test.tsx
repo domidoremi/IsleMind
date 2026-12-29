@@ -1371,6 +1371,10 @@ it.each(['error', 'cancelled'] as const)('replaces %s retry actions with a file 
   const toolId = 'android:files.apply_operations'
   const operation = { id: 'files', title: 'Files', type: 'tool' as const, status, metadata: {
     source: 'android', toolId, replaySafe: false,
+    undoOperations: [{ id: 'undo-move', action: 'move', requiresUserConfirmation: true,
+      sourceUri: 'content://documents/tree/reports/document/file',
+      sourceParentUri: 'content://documents/tree/reports',
+      targetParentUri: 'content://documents/tree/reports/document/archive', targetName: 'file.txt' }],
     androidOperationAudit: { source: 'android', toolId, operationKind: 'file-apply', status: 'skipped', ok: false, appliedCount: 1 },
   } }
   const envelope = { id: 'finish', title: 'Agent workflow', type: 'system' as const, status, metadata: {

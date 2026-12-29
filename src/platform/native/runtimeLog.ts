@@ -105,6 +105,7 @@ export async function getRuntimeLogInfo(): Promise<RuntimeLogInfo> {
 }
 
 export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnError?: boolean }): Promise<string> {
+  if (!FileSystem.documentDirectory && !FileSystem.cacheDirectory) return ''
   const path = getRuntimeLogPath()
   const normalizedMax = normalizeMaxBytes(maxBytes)
   try {
@@ -112,6 +113,7 @@ export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnEr
     if (!info.exists) return ''
     if (info.isDirectory) throw new Error('Runtime log path is a directory')
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
+    if (size <= 0) return ''
     const text = await readRuntimeLogTail(path, size, normalizedMax)
     if (options?.throwOnError && size > normalizedMax && !text) throw new Error('No complete runtime log entry in the requested range')
     return text

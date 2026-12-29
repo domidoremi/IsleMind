@@ -2759,7 +2759,12 @@ it('does not hide a new import behind the filters of a library emptied by a sing
   expect(await screen.findByText('contextPanel.noKnowledgeFiles')).toBeTruthy()
   expect(screen.queryByTestId('knowledge-search')).toBeNull()
 
-  mockDocuments.mockResolvedValue([{ ...reviewedDocument(), id: 'new', title: 'Fresh notes', status: 'extracting', chunkCount: 0 }])
+  const imported = { ...reviewedDocument(), id: 'new', title: 'Fresh notes', status: 'extracting' as const, chunkCount: 0 }
+  mockImportFile.mockImplementationOnce(async (_provider, _model, options) => {
+    options.onDocumentPrepared(imported)
+    mockDocuments.mockResolvedValue([imported])
+    return { ok: true, message: 'Imported' }
+  })
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   expect(await screen.findByText('Fresh notes')).toBeTruthy()
   expect(screen.getByTestId('knowledge-search')).toHaveProp('value', '')

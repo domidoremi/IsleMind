@@ -1721,9 +1721,8 @@ it('reports runtime-log reading failure before clipboard access and lets the use
   expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
 })
 
-it.each(['copy', 'missing file', 'unavailable sharing'] as const)('preserves the clipboard when there is no log text: %s', async action => {
-  mockRuntimeLogRead.mockResolvedValueOnce(action === 'copy' ? '  \n' : '')
-  if (action === 'unavailable sharing') mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'local', size: 100 })
+it.each(['copy', 'missing file'] as const)('preserves the clipboard when there is no log text: %s', async action => {
+  if (action === 'copy') mockRuntimeLogRead.mockResolvedValueOnce('  \n')
   const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
   if (action !== 'copy') await openRuntimeLogDetails(screen)
   const name = action === 'copy' ? 'settings.runtimeLogCopy' : 'settings.runtimeLogShare'

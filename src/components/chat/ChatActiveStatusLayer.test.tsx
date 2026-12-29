@@ -38,7 +38,8 @@ jest.mock('@/store/chatStore', () => ({
 jest.mock('@/components/navigation/AnimatedNavigationIcon', () => ({ AnimatedNavigationIcon: () => null }))
 jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ useNavigationTrigger: jest.fn() }))
 jest.mock('./ChatStatusBanners', () => ({
-  CompressionBanner: jest.fn(jest.requireActual('./ChatStatusBanners').CompressionBanner), ConversationHealthBanner: () => null,
+  CompressionBanner: jest.fn(jest.requireActual('./ChatStatusBanners').CompressionBanner),
+  ConversationHealthBanner: jest.fn(jest.requireActual('./ChatStatusBanners').ConversationHealthBanner),
 }))
 jest.mock('./ProgramErrorBanner', () => ({ ProgramErrorBanner: jest.fn(jest.requireActual('./ProgramErrorBanner').ProgramErrorBanner) }))
 jest.mock('./ConversationTaskStatusCard', () => ({

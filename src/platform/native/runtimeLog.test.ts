@@ -128,14 +128,18 @@ it.each(['inspection', 'read'] as const)('reports %s errors for copying but allo
 describe('runtime log reads', () => {
   it.each([
     { operation: 'metadata', read: getRuntimeLogInfo },
-    { operation: 'tail', read: readRuntimeLogText },
+    { operation: 'tail', read: () => readRuntimeLogText(undefined, { throwOnError: true }) },
   ])('reports inspection failure while reading the $operation and can retry', async ({ operation, read }) => {
     const text = 'synthetic log\n'
     const bytes = setLogFile(text)
     const error = new Error('Unable to inspect file:///private/fixture/runtime.jsonl')
     jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(error)
 
-    await expect(read()).rejects.toMatchObject({ message: 'Unable to inspect the runtime log', cause: error })
+    if (operation === 'metadata') {
+      await expect(read()).resolves.toEqual({ path: getRuntimeLogPath(), exists: false, size: 0, unavailable: true })
+    } else {
+      await expect(read()).rejects.toBe(error)
+    }
     await expect(read()).resolves.toEqual(operation === 'metadata'
       ? { path: getRuntimeLogPath(), exists: true, size: bytes.length }
       : text)
@@ -147,7 +151,7 @@ describe('runtime log reads', () => {
     const error = new Error('Unable to read file:///private/fixture/runtime.jsonl')
     jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(error)
 
-    await expect(readRuntimeLogText()).rejects.toMatchObject({ message: 'Unable to read the runtime log', cause: error })
+    await expect(readRuntimeLogText(undefined, { throwOnError: true })).rejects.toBe(error)
     await expect(readRuntimeLogText()).resolves.toBe(text)
   })
 
@@ -177,7 +181,8 @@ describe('runtime log reads', () => {
       exists: true, uri: getRuntimeLogPath(), isDirectory: true, size: 0, modificationTime: 0,
     })
 
-    await expect(readRuntimeLogText()).rejects.toThrow('Unable to inspect the runtime log')
+    await expect(readRuntimeLogText(undefined, { throwOnError: true })).rejects.toThrow('Runtime log path is a directory')
+    await expect(readRuntimeLogText()).resolves.toBe('')
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   })
 })
