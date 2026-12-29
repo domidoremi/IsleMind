@@ -9,6 +9,17 @@ import { smartCompressImage } from './imageCompression'
 import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
 
 const DOCUMENT_MIME_TYPES = ['image/*', 'application/pdf', 'text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml']
+const DOCUMENT_EXTENSION_MIME_TYPES: Readonly<Record<string, string>> = {
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.js': 'application/javascript',
+  '.xml': 'application/xml',
+}
+const DOCUMENT_BROWSER_ACCEPT = [...DOCUMENT_MIME_TYPES, ...Object.keys(DOCUMENT_EXTENSION_MIME_TYPES)]
 
 export function classifyAttachmentPickerFailure(error: unknown): 'too-large' | 'unsupported-type' | 'unavailable' {
   if (isFileTooLargeError(error)) return 'too-large'
@@ -30,6 +41,13 @@ function getAttachmentType(mimeType: string): AttachmentType {
   if (mimeType === 'application/pdf') return 'pdf'
   if (mimeType.startsWith('text/') || mimeType.includes('json') || mimeType.includes('javascript') || mimeType.includes('xml')) return 'text'
   return 'document'
+}
+
+function resolveDocumentMimeType(name: string, mimeType?: string): string {
+  // Pickers may omit the MIME for known files. Never replace an explicit type.
+  if (mimeType && mimeType !== 'application/octet-stream') return mimeType
+  const extension = /\.[a-z0-9]+$/i.exec(name)?.[0].toLowerCase()
+  return (extension && DOCUMENT_EXTENSION_MIME_TYPES[extension]) || 'application/octet-stream'
 }
 
 async function readNativeAttachmentFile(uri: string, declaredSize?: number, signal?: AbortSignal): Promise<{ size: number; base64: string }> {
@@ -81,10 +99,10 @@ export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null
 
 export async function pickDocument(signal?: AbortSignal): Promise<Attachment | null> {
   if (Platform.OS === 'web') {
-    const file = await pickBrowserFile(DOCUMENT_MIME_TYPES, signal ?? new AbortController().signal)
+    const file = await pickBrowserFile(DOCUMENT_BROWSER_ACCEPT, signal ?? new AbortController().signal)
     if (!file) return null
     const payload = await readBlobImportBase64(file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
-    const mimeType = file.type || 'application/octet-stream'
+    const mimeType = resolveDocumentMimeType(file.name, file.type)
     return { id: generateId(), type: getAttachmentType(mimeType), uri: '', name: file.name, mimeType, ...payload }
   }
 
@@ -103,7 +121,7 @@ export async function pickDocument(signal?: AbortSignal): Promise<Attachment | n
     importUri = asset.uri
     throwIfAborted(signal)
 
-    const mimeType = asset.mimeType || 'application/octet-stream'
+    const mimeType = resolveDocumentMimeType(asset.name, asset.mimeType)
     const payload = asset.file ? await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
       : await readNativeAttachmentFile(importUri, asset.size, signal)
 

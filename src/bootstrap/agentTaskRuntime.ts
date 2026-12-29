@@ -252,8 +252,10 @@ export const agentTaskRuntime = {
   steer: (id: string, text: string) => applicationAssistantRuntime.steer(asAssistantRunId(id), text),
   async saveDocument(id: string, title: string) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
-    const output = run?.status === 'succeeded' ? stripPrivateProtocolText(run.result?.outputText ?? '') : ''
-    if (!output.trim()) throw new Error('Only a completed result can be saved')
+    const rawOutput = run?.status === 'succeeded' ? run.result?.outputText
+      : run?.status === 'failed' || run?.status === 'cancelled' ? run.result?.outputText ?? run.checkpoint?.outputText : undefined
+    const output = stripPrivateProtocolText(rawOutput ?? '')
+    if (!output.trim()) throw new Error('Only visible output from a finished task can be saved')
     const sources = await taskSources(id)
     const provenance = sources.length ? `\n\n---\n${sources.map((source) =>
       `[${source.citationId}] ${source.title ?? ''}${source.url ? `\n${source.url}` : ''}`).join('\n\n')}` : ''

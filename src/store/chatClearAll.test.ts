@@ -2,13 +2,18 @@ import type { Conversation } from '@/types/chatContracts'
 import type { ConversationHistoryPage, ConversationStorePersistencePort } from '@/modules/conversations'
 import { bindConversationStorePersistence, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from './chatStore'
-import { abortAllStreams } from '@/services/chatStreamLifecycle'
+import { abortAllStreams, hasActiveStream, registerStreamAborter, setActiveStream } from '@/services/chatStreamLifecycle'
 import { cancelAllConversationAssistantDetachedWork } from '@/bootstrap/conversationAssistantDetachedWorkRegistry'
+import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
+import { useChatStreamingStore } from './chatStreamingStore'
 
 jest.mock('./settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('yaml', () => ({ parseDocument: jest.fn() }))
-jest.mock('@/services/chatStreamLifecycle', () => ({ abortAllStreams: jest.fn(), abortStream: jest.fn(), hasActiveStream: () => false }))
+jest.mock('@/services/chatStreamLifecycle', () => ({
+  ...jest.requireActual('@/services/chatStreamLifecycle'),
+  abortAllStreams: jest.fn(), abortStream: jest.fn(),
+}))
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({
   cancelAllConversationAssistantDetachedWork: jest.fn(), cancelConversationAssistantDetachedWork: jest.fn(),
 }))
@@ -43,7 +48,33 @@ beforeEach(() => {
     historyRows: [row(database[0])], hasLoadedHistoryPage: true, isLoading: false, error: 'previous chat error',
     historyCursor: 'next', historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
 })
-afterEach(() => releaseConversationStorePersistence(persistence))
+afterEach(() => {
+  registerStreamAborter(null)
+  jest.requireActual<typeof import('@/services/chatStreamLifecycle')>('@/services/chatStreamLifecycle').abortAllStreams()
+  releaseConversationStorePersistence(persistence)
+})
+
+function startBufferedReply(): AbortController {
+  const conversation: Conversation = { ...database[0], messages: [...database[0].messages, {
+    id: 'live-response', role: 'assistant', content: 'Saved prefix', responseText: 'Saved prefix',
+    timestamp: 2, startedAt: 2, status: 'streaming',
+  }] }
+  database = [conversation, ...database.slice(1)]
+  useChatStore.setState({ conversations: [conversation] })
+  const controller = new AbortController()
+  registerStreamAborter(stopConversationMessage)
+  setActiveStream(conversation.id, { controller, messageId: 'live-response' })
+  const streaming = useChatStreamingStore.getState()
+  streaming.setStreaming(conversation.id, 'live-response')
+  streaming.appendContent(conversation.id, 'live-response', 'Saved prefix and the buffered ending')
+  streaming.upsertTrace(conversation.id, 'live-response', {
+    id: 'buffered-trace', type: 'system', title: 'Buffered progress', status: 'done', startedAt: 2,
+  })
+  jest.mocked(abortAllStreams).mockImplementationOnce(
+    jest.requireActual<typeof import('@/services/chatStreamLifecycle')>('@/services/chatStreamLifecycle').abortAllStreams,
+  )
+  return controller
+}
 
 it('deletes records beyond the loaded page, stops active work, and waits for durable deletion', async () => {
   const commit = deferred<void>()
@@ -105,6 +136,38 @@ it('reports a failed transaction and keeps the visible history available to retr
   expect(useChatStore.getState().conversations.map(item => item.id)).toEqual(['visible'])
   expect(useChatStore.getState().error).toBe('storage.sqliteSyncFailed')
   expect(persistence.writeActiveSelection).not.toHaveBeenCalled()
+})
+
+it.each([undefined, 'local-data-reset'] as const)('keeps the stopped reply and buffered ending when clear fails (mode: %s)', async mode => {
+  const controller = startBufferedReply()
+  const failure = new Error('database unavailable')
+  if (mode) persistence.resetRecords = jest.fn(async () => { throw failure })
+  else jest.mocked(persistence.replaceRecords).mockRejectedValueOnce(failure)
+
+  await expect(useChatStore.getState().clearAll(mode)).rejects.toBe(failure)
+
+  expect(controller.signal.aborted).toBe(true)
+  expect(hasActiveStream('visible')).toBe(false)
+  expect(useChatStreamingStore.getState().streamingText.size).toBe(0)
+  const restored = useChatStore.getState().conversations[0].messages.at(-1)
+  expect(restored).toMatchObject({
+    id: 'live-response', status: 'cancelled', content: 'Saved prefix and the buffered ending',
+    responseText: 'Saved prefix and the buffered ending', responseLifecycle: { stage: 'cancelled' },
+    completedAt: expect.any(Number),
+  })
+  expect(restored?.retrievalTrace).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'buffered-trace' })]))
+  expect(database.find(item => item.id === 'visible')?.messages.at(-1)).toEqual(restored)
+  expect(persistence.writeActiveSelection).not.toHaveBeenCalled()
+})
+
+it('does not restore a stopped reply after clearing its durable records successfully', async () => {
+  const controller = startBufferedReply()
+  await useChatStore.getState().clearAll()
+  expect(controller.signal.aborted).toBe(true)
+  expect(hasActiveStream('visible')).toBe(false)
+  expect(useChatStreamingStore.getState().streamingText.size).toBe(0)
+  expect(database).toEqual([])
+  expect(useChatStore.getState()).toMatchObject({ conversations: [], currentId: null, historyRows: [] })
 })
 
 it('restores the durable browse page when clear fails even if the user has started a new draft', async () => {

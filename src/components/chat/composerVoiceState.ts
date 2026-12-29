@@ -21,7 +21,7 @@ export type ComposerVoiceEvent =
   | { type: 'recording-started' }
   | { type: 'duration'; durationMillis: number }
   | { type: 'stop' }
-  | { type: 'transcribe' }
+  | { type: 'transcribe'; durationMillis?: number }
   | { type: 'cancel' }
   | { type: 'succeed' }
   | { type: 'fail'; kind: ComposerVoiceFailureKind; canAskAgain?: boolean }
@@ -46,7 +46,9 @@ export function reduceComposerVoiceState(state: ComposerVoiceState, event: Compo
     case 'stop':
       return state.phase === 'recording' ? { phase: 'stopping', durationMillis: state.durationMillis } : state
     case 'transcribe':
-      return state.phase === 'stopping' ? { phase: 'transcribing', durationMillis: state.durationMillis } : state
+      if (state.phase === 'stopping') return { phase: 'transcribing', durationMillis: state.durationMillis }
+      return state.phase === 'error' && state.kind === 'transcription'
+        ? { phase: 'transcribing', durationMillis: event.durationMillis ?? 0 } : state
     case 'cancel': {
       if (state.phase === 'idle') return state
       const durationMillis = 'durationMillis' in state ? state.durationMillis : 0

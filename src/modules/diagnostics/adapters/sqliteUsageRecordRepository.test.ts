@@ -818,18 +818,47 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
     } finally { fixture.close() }
   })
 
+  it.each([false, true].flatMap(complete => [false, true].map(compacted => ({ complete, compacted }))))(
+    'retains honest cache hit coverage after reopening (complete: $complete, compacted: $compacted)', async ({ complete, compacted }) => {
+      const fixture = createBunSqliteFixture()
+      try {
+        const writer = createSqliteUsageRecordRepository(fixture.provider)
+        await writer.append(callAttempt('cache-a', { execution: undefined, measurementSource: 'provider',
+          tokens: complete ? { inputTokens: 100, cacheReadInputTokens: 20 } : { inputTokens: 100 } }))
+        await writer.append(callAttempt('cache-b', { execution: undefined, occurredAt: 120, completedAt: 130, measurementSource: 'provider',
+          tokens: complete ? { inputTokens: 300, cacheReadInputTokens: 0 } : { cacheReadInputTokens: 50 } }))
+        if (compacted) await writer.compactBefore(200)
+
+        const reader = createSqliteUsageRecordRepository(fixture.provider)
+        const { summary } = await createUsageStatisticsService(reader).snapshot()
+
+        expect(summary).toMatchObject({ requestCount: 2, inputTokens: complete ? 400 : 100, cacheReadInputTokens: complete ? 20 : 50 })
+        if (complete) expect(summary.cacheHitRate).toBeCloseTo(20 / 400)
+        else expect(summary.cacheHitRate).toBeUndefined()
+        if (compacted) {
+          expect(await reader.listAll()).toEqual([])
+          const [rollup] = await reader.listRollups()
+          expect(rollup).toMatchObject({ requestCount: 2, measurements: {
+            tokenSampleCounts: { inputTokens: complete ? 2 : 1, cacheReadInputTokens: complete ? 2 : 1 },
+          } })
+        }
+      } finally { fixture.close() }
+    },
+  )
+
   it('merges new measurements into a legacy day without inventing old token coverage or price sources', async () => {
     const fixture = createBunSqliteFixture()
     try {
       await createSqliteUsagePortableSnapshotRepository(fixture.provider).replace({ ...snapshot, records: [] })
       const repository = createSqliteUsageRecordRepository(fixture.provider)
       await repository.append(callAttempt('fresh', { execution: undefined, status: 'success', measurementSource: 'provider',
-        tokens: { inputTokens: 5, outputTokens: 1 }, totalCostNanodollars: 5, costProvenance: 'supplier-known' }))
+        tokens: { inputTokens: 5, outputTokens: 1, cacheReadInputTokens: 1 }, totalCostNanodollars: 5, costProvenance: 'supplier-known' }))
       await repository.compactBefore(200)
       const summary = (await createUsageStatisticsService(repository).snapshot()).summary
       expect(summary).toMatchObject({ requestCount: 3, totalTokens: 6, tokenSampleCount: 1, totalCostNanodollars: 25,
         supplierCostNanodollars: 5, unclassifiedCostNanodollars: 20 })
       expect(summary.estimatedCostNanodollars).toBeUndefined()
+      expect(summary.cacheHitRate).toBeUndefined()
       const csv = await createUsageStatisticsService(repository).export(undefined, 'csv')
       const headers = csv.split('\n')[0].split(',')
       const cells = csv.split('\n')[1].split(',')

@@ -8,6 +8,7 @@ import {
 import * as v from 'valibot'
 import type { KnowledgeImportMergeBase, KnowledgeRestoreRevisionOptions } from '../application/portableKnowledgeSnapshot'
 import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { KNOWLEDGE_MEMORY_TEXT_MAX_LENGTH, memoryCorrectionPreview, memoryCorrectionText } from '../domain/memoryTextCorrection'
 import {
   assertKnowledgeDocumentUnchanged,
   assertKnowledgeChunkSourcesUnchanged,
@@ -38,6 +39,8 @@ import {
   type KnowledgeFtsSearchInput,
   type KnowledgeMemoryListInput,
   type KnowledgeMemoryMutationOptions,
+  type KnowledgeMemorySaveOptions,
+  type KnowledgeMemoryTextMutationOptions,
   type KnowledgeMemoryClearOptions,
   type KnowledgeMemoryRecord,
   type KnowledgeMemoryScope,
@@ -59,7 +62,7 @@ import {
 
 const MIGRATION_SCOPE = 'knowledge'
 const MIGRATION_VERSION = 3
-const MAX_MEMORY_CONTENT_LENGTH = 4_000
+const MAX_MEMORY_CONTENT_LENGTH = KNOWLEDGE_MEMORY_TEXT_MAX_LENGTH
 const MAX_MEMORY_FACT_FIELD_LENGTH = 512
 const MAX_MEMORY_SOURCE_MESSAGE_IDS = 64
 const MAX_DOCUMENT_TITLE_LENGTH = 512
@@ -353,11 +356,14 @@ export function createSqliteKnowledgeRepository(
 
   async function saveMemory(
     input: KnowledgeMemoryWrite,
-    operation: KnowledgeRepositoryOperationOptions = {},
+    operation: KnowledgeMemorySaveOptions = {},
   ): Promise<KnowledgeMemoryRecord> {
     let record = normalizeMemoryWrite(input, clock, ids)
     const value = await database(operation.signal)
     await value.transaction(async (transaction) => {
+      if (operation.createOnly && await readMemoryById(transaction, record.id, operation.signal)) {
+        throw new KnowledgeRepositoryConflictError()
+      }
       record = await resolveMemoryWrite(
         transaction,
         record,
@@ -368,6 +374,36 @@ export function createSqliteKnowledgeRepository(
     })
     throwIfAborted(operation.signal)
     return record
+  }
+
+  async function updateMemoryText(
+    id: string,
+    text: string,
+    operation: KnowledgeMemoryTextMutationOptions,
+  ): Promise<KnowledgeMemoryRecord> {
+    operation = snapshotKnowledgeMutationOptions(operation)
+    const memoryId = normalizeIdentifier(id, 'memory id')
+    const value = await database(operation.signal)
+    const corrected = await value.transaction(async transaction => {
+      const current = await readMemoryById(transaction, memoryId, operation.signal)
+      assertKnowledgeMemoryUnchanged(current, operation.expectedMemory)
+      if (current.status === 'superseded') throw new KnowledgeRepositoryConflictError()
+      const nextText = normalizeRequiredText(text, 'memory correction', MAX_MEMORY_CONTENT_LENGTH)
+      if (nextText === memoryCorrectionText(current)) return current
+      const now = assertTimestamp(clock.now(), 'clock timestamp')
+      const record = normalizeMemoryRecord({
+        ...current, content: memoryCorrectionPreview(current, nextText),
+        ...(current.value === undefined ? {} : { value: nextText }),
+        sourceKind: 'manual', sourceDetail: undefined, confidence: undefined, lastHitAt: undefined,
+        lastConfirmedAt: current.status === 'active' ? now : undefined, updatedAt: now,
+      })
+      // Do not use resolveMemoryWrite: an edit must not merge a pending record
+      // into a competing active fact or grant it different authority.
+      await writeMemoryRecord(transaction, record, operation.signal)
+      return record
+    })
+    throwIfAborted(operation.signal)
+    return corrected
   }
 
   async function updateMemoryStatus(
@@ -1135,6 +1171,7 @@ export function createSqliteKnowledgeRepository(
 
     listMemories,
     saveMemory,
+    updateMemoryText,
     updateMemoryStatus,
     deleteMemory,
     clearMemories,

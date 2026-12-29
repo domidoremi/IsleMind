@@ -1646,6 +1646,24 @@ it('still resets preferences to defaults when a full backup has no settings snap
 describe('portable Agent definitions', () => {
   const { createAgentDefinition } = require('@/modules/assistant-runtime/agentDefinition') as typeof import('@/modules/assistant-runtime/agentDefinition')
   const agent = createAgentDefinition({ id: 'agent-1', name: 'Research', providerId: 'provider', modelId: 'model' })
+  it.each(['selective', 'full'] as const)('captures the %s Agent review before the confirmation can change local data', async mode => {
+    const neighbor = { ...agent, id: 'neighbor', name: 'Other agent' }
+    const live = [structuredClone(agent), neighbor]
+    const { payloadRuntime, importedPlans } = runtime([], live)
+    const backup = createPortableBackupEnvelope({
+      app: 'islemind', version: 2, exportedAt: 1, conversations: [], providers: [], settings: null,
+      agentDefinitions: mode === 'full' ? [] : [agent, { ...agent, id: 'new-agent' }],
+    }, mode === 'full' ? { mode } : { mode, categories: ['settings'] }, 1)
+    const reviewed = structuredClone(mode === 'full' ? live : [agent])
+    await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore: () => {
+      // The fixture shares objects to ensure the plan owns an immutable-in-time snapshot.
+      live[0].instructions = 'Saved while reviewing'
+      return true
+    } })
+    expect(importedPlans[0].reviewedAgentDefinitions).toEqual(reviewed)
+    expect(live[0].instructions).toBe('Saved while reviewing')
+  })
+
   it('exports configuration with settings, previews it, and never exports run approval state', async () => {
     const { payloadRuntime, importedPlans } = runtime([], [agent])
     const all = await payloadRuntime.exportPayload()

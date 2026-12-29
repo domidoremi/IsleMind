@@ -2,8 +2,8 @@ const SCAN_SLICE_MS = 6
 const SCAN_SLICE_STEPS = 512
 
 /** One cooperative scan budget for a search, including immediately resolved pages. */
-export function createSearchScheduler(signal: AbortSignal) {
-  let stepsLeft = SCAN_SLICE_STEPS
+export function createSearchScheduler(signal: AbortSignal, { sliceSteps = SCAN_SLICE_STEPS }: { sliceSteps?: number } = {}) {
+  let stepsLeft = sliceSteps
   let timeLeft = SCAN_SLICE_MS
 
   function yieldIfNeeded(): Promise<void> | undefined {
@@ -11,7 +11,7 @@ export function createSearchScheduler(signal: AbortSignal) {
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         signal.removeEventListener('abort', cancel)
-        stepsLeft = SCAN_SLICE_STEPS
+        stepsLeft = sliceSteps
         timeLeft = SCAN_SLICE_MS
         resolve()
       }, 0)

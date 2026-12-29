@@ -176,6 +176,82 @@ it.each(['dismissed', 'rejected'] as const)('preserves the uncancelled native pi
   }
 })
 
+it('returns cancellation before a silent native picker closes and cleans up its late selection', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const controller = new AbortController()
+  const uri = 'file:///cache/late-cancelled-backup.json'
+  let finishPicker!: (result: DocumentPicker.DocumentPickerResult) => void
+  let finishCleanup!: () => void
+  const cleaned = new Promise<void>(resolve => { finishCleanup = resolve })
+  jest.mocked(DocumentPicker.getDocumentAsync).mockImplementationOnce(() => new Promise(resolve => { finishPicker = resolve }))
+  jest.mocked(FileSystem.deleteAsync).mockImplementationOnce(async () => { finishCleanup() })
+  const settled = jest.fn()
+  try {
+    const selection = port.selectJsonFile({ signal: controller.signal })
+    void selection.then(settled)
+    controller.abort()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(settled).toHaveBeenCalledWith({ ok: false, reason: 'operation_cancelled' })
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    finishPicker({ canceled: false, assets: [{ name: 'backup.json', uri, size: 2, lastModified: 0 }] })
+    await cleaned
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    expect(readContentUriUtf8).not.toHaveBeenCalled()
+    expect(settled).toHaveBeenCalledTimes(1)
+  } finally {
+    finishPicker({ canceled: true, assets: null })
+    jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
+    jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+    platform.restore()
+  }
+})
+
+it.each([false, true])('returns cancellation during a native content read, permits retry and cleans up only after the old read settles (failed: %s)', async failed => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const controller = new AbortController()
+  const oldUri = 'file:///cache/cancelled-reading-backup.json'
+  const retryUri = 'file:///cache/retry-backup.json'
+  let finishRead!: (json: string) => void
+  let failRead!: (error: Error) => void
+  let beginRead!: () => void
+  let finishCleanup!: () => void
+  const enteredRead = new Promise<void>(resolve => { beginRead = resolve })
+  const cleaned = new Promise<void>(resolve => { finishCleanup = resolve })
+  jest.mocked(DocumentPicker.getDocumentAsync)
+    .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'backup.json', uri: oldUri, size: 2, lastModified: 0 }] })
+    .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'retry.json', uri: retryUri, size: 2, lastModified: 0 }] })
+  jest.mocked(FileSystem.readAsStringAsync)
+    .mockImplementationOnce(() => { beginRead(); return new Promise((resolve, reject) => { finishRead = resolve; failRead = reject }) })
+    .mockResolvedValueOnce('[]')
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => { if (uri === oldUri) finishCleanup() })
+  const settled = jest.fn()
+  try {
+    const selection = port.selectJsonFile({ signal: controller.signal })
+    void selection.then(settled)
+    await enteredRead
+    controller.abort()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(settled).toHaveBeenCalledWith({ ok: false, reason: 'operation_cancelled' })
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    await expect(port.selectJsonFile()).resolves.toEqual({ ok: true, json: '[]' })
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(retryUri, { idempotent: true })
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalledWith(oldUri, expect.anything())
+    if (failed) failRead(new Error('Cancelled native read failed late'))
+    else finishRead('{}')
+    await cleaned
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(oldUri, { idempotent: true })
+    expect(readContentUriUtf8).not.toHaveBeenCalled()
+    expect(settled).toHaveBeenCalledTimes(1)
+  } finally {
+    finishRead('{}')
+    jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
+    jest.mocked(FileSystem.readAsStringAsync).mockReset()
+    jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+    platform.restore()
+  }
+})
+
 it('preserves the native picker, bounded read, and temporary-copy cleanup', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   const uri = 'file:///cache/qa.json'

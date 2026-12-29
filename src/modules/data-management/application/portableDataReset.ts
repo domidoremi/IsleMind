@@ -54,7 +54,8 @@ export function createPortableDataResetRuntime<Snapshot>(
       if (failures.length > 0) throw failures[0]
     } catch (error) {
       try {
-        await dependencies.reportFailure(error)
+        // Diagnostics must not retain the reset/import guards or prevent a retry.
+        void Promise.resolve(dependencies.reportFailure(error)).catch(() => undefined)
       } catch {
         // Diagnostics cannot replace the reset failure.
       }

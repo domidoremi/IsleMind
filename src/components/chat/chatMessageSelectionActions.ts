@@ -96,7 +96,7 @@ export async function exportSelectedMessagesMarkdown({
   language?: string
   signal?: AbortSignal
 }): Promise<boolean> {
-  if (signal?.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
+  if (signal?.aborted) return false
   if (!selectedMessages.length) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
@@ -112,38 +112,37 @@ export async function exportSelectedMessagesMarkdown({
       tone: 'mint',
       signal,
     })
-    if (!confirmed || signal?.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
+    if (!confirmed || signal?.aborted) return false
   }
 
-  const copied = await writeClipboardText(text).catch(() => false)
-  if (signal?.aborted) return false
-  if (!copied && Platform.OS !== 'web') {
-    dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), message: t('chat.clipboardUnavailable'), tone: 'amber' })
-    return false
+  async function copyFallback(tone: 'mint' | 'amber' = 'amber', explainUnavailable = false): Promise<boolean> {
+    if (signal?.aborted) return false
+    const copied = await writeClipboardText(text).catch(() => false)
+    if (signal?.aborted) return false
+    dialog.toast(copied
+      ? { title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone }
+      : { title: t('messageBubble.multiSelectExportFailed'),
+        ...(explainUnavailable ? { message: t('chat.clipboardUnavailable') } : {}), tone: 'amber' })
+    return copied
   }
+
   const exportFileName = buildSelectedMessagesExportFileName(conversation.title, conversation.id)
   if (Platform.OS === 'web') {
-    // Clipboard access is a fallback, not a prerequisite for the requested download.
+    // Keep the download in its initiating gesture. Successful file exports never own the clipboard.
     try {
       downloadBrowserTextFile(text, exportFileName, 'text/markdown;charset=utf-8')
       if (signal?.aborted) return false
-      dialog.toast({ title: t(copied ? 'common.copied' : 'messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+      dialog.toast({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+      return true
     } catch {
-      if (signal?.aborted) return false
-      if (!copied) {
-        dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
-        return false
-      }
-      dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
+      return copyFallback()
     }
-    return true
   }
   const exportDirectory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory
   const sharingAvailable = exportDirectory && await Sharing.isAvailableAsync().catch(() => false)
   if (signal?.aborted) return false
   if (!sharingAvailable) {
-    dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'mint' })
-    return true
+    return copyFallback('mint', true)
   }
 
   let ownedDirectory: string | undefined
@@ -165,13 +164,11 @@ export async function exportSelectedMessagesMarkdown({
       UTI: 'net.daringfireball.markdown',
     })
     if (signal?.aborted) return false
-    dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectShareClosed', { count: selectedMessages.length }), tone: 'mint' })
+    dialog.toast({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectShareClosed', { count: selectedMessages.length }), tone: 'mint' })
     return true
   } catch {
-    if (signal?.aborted) return false
-    // The clipboard copy succeeded, but opening a share target is not a save.
-    dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
-    return true
+    // A copy-only fallback is not a completed file handoff.
+    return copyFallback()
   } finally {
     // Closing the share sheet does not establish that its receiver finished reading.
     if (ownedDirectory && (!fileWritten || !sharingStarted)) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)

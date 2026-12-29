@@ -146,6 +146,7 @@ export interface PortableApplicationImportPlan {
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
+  readonly reviewedAgentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
     readonly snapshot: Partial<TavernSnapshot> | undefined
@@ -1097,8 +1098,16 @@ function createAgentDefinitionParticipant(store: PortableImportRecoveryStore): P
       // Agent configuration belongs to settings; absent legacy snapshots never erase it.
       if (isPortableCategorySelected(plan, 'settings') && plan.agentDefinitions !== undefined) {
         const source = await agentDefinitionRepository.loadSnapshot()
-        const sourceById = new Map(source.map((definition) => [definition.id, definition]))
         const incoming = parseAgentDefinitions(plan.agentDefinitions)
+        if (plan.reviewedAgentDefinitions) {
+          const incomingIds = new Set(incoming.map(({ id }) => id))
+          const reviewedSource = plan.selection.mode === 'selective'
+            ? source.filter(({ id }) => incomingIds.has(id)) : source
+          if (JSON.stringify(reviewedSource) !== JSON.stringify(plan.reviewedAgentDefinitions)) {
+            throw new PortableImportPreviewChangedError('Reviewed Agent configuration changed while preparing the import.')
+          }
+        }
+        const sourceById = new Map(source.map((definition) => [definition.id, definition]))
         const pins = incoming.length ? await readSqliteAgentTaskRevisionPins(recoveryDatabase, signal) : undefined
         const imported = incoming.map((definition) => ({ ...definition,
           // Invalidate existing editors and avoid reusing a deleted Agent's scheduled revision.

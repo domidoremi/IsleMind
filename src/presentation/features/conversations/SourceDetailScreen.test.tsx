@@ -319,7 +319,16 @@ describe('CanonicalSourceReader', () => {
       await fireEvent.press(choose())
       await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
       const previousAdd = mockSourceExcerptPress.current!
-      await refocusReader(view, props)
+      mockSourceFocused = false
+      await view.rerender(<CanonicalSourceReader {...props} />)
+      expect(view.getByTestId('canonical-source-reader')).toBe(list)
+      expect(view.getByText(original)).toBeTruthy()
+      expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+      await act(() => previousAdd())
+      expect(append).not.toHaveBeenCalled()
+      expect(read).toHaveBeenCalledTimes(1)
+      mockSourceFocused = true
+      await view.rerender(<CanonicalSourceReader {...props} />)
       expect(view.getByTestId('canonical-source-reader')).toBe(list)
       expect(view.getByText(original)).toBeTruthy()
       expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
@@ -345,7 +354,7 @@ describe('CanonicalSourceReader', () => {
         expect(view.queryByRole('button', { name: 'source.excerpt.choose' })).toBeNull()
       }
       expect(read).toHaveBeenCalledTimes(2)
-    } finally { unregister() }
+    } finally { mockSourceFocused = true; unregister() }
   })
 
   it.each(['retry succeeds', 'source is unavailable'] as const)('retains the saved section without its excerpt action after a focus refresh fails until %s', async (recovery) => {
@@ -646,7 +655,7 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'conversation-a', messageId: 'message-a' } })
   })
 
-  it('keeps a reopened excerpt selection when a write from the previous visit finishes', async () => {
+  it.each(['source change', 'focus change'] as const)('keeps a reopened excerpt selection when a write from before a %s finishes', async change => {
     const first = { id: 'citation-a', type: 'web', title: 'First web source', excerpt: 'First captured passage' } satisfies MessageCitation
     const next = { ...first, id: 'citation-b', title: 'Second web source', excerpt: 'Second captured passage' }
     citations = [first, next]
@@ -667,9 +676,11 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
       await fireEvent.press(view.getByTestId('source-excerpt-add'))
       expect(write).toHaveBeenCalledTimes(1)
 
-      useLocalSearchParams.mockReturnValue({ ...params, citationId: next.id })
+      if (change === 'focus change') mockSourceFocused = false
+      else useLocalSearchParams.mockReturnValue({ ...params, citationId: next.id })
       await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
       expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+      mockSourceFocused = true
       useLocalSearchParams.mockReturnValue(params)
       await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
       await choosePassage()
@@ -680,6 +691,7 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
       expect(view.getByTestId('source-excerpt-add')).toBeEnabled()
       expect(view.queryByText('source.excerpt.added')).toBeNull()
     } finally {
+      mockSourceFocused = true
       await act(async () => pending.resolve())
       releaseConversationComposerDraftPersistence(persistence)
     }

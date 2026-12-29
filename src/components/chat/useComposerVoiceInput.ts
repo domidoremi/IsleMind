@@ -20,7 +20,7 @@ import {
   type ComposerVoiceFailureKind,
 } from './composerVoiceState'
 
-type RecordingCleanup = { uri: string; completion?: Promise<void> }
+type RecordingCleanup = { uri: string; durationMillis: number; retryable?: boolean; completion?: Promise<void> }
 
 function cleanupRecording(recording: RecordingCleanup): Promise<void> {
   recording.completion ??= deleteLocalAudioRecording(recording.uri)
@@ -150,23 +150,17 @@ export function useComposerVoiceInput({
     }
   }, [discard, enabled, isActive, isCurrentOperation, recorder, transition])
 
-  const stopAndTranscribe = useCallback(async (operation: number) => {
-    let uri: string | null = null
-    let recording: RecordingCleanup | null = null
+  const transcribeRecording = useCallback(async (operation: number, recording: RecordingCleanup) => {
+    recording.retryable = false
+    transition({ type: 'transcribe', durationMillis: recording.durationMillis })
     try {
-      uri = await stopLocalAudioRecording(recorder)
-      if (!isCurrentOperation(operation)) return
-      if (!uri) throw new Error('Audio recorder returned no local URI')
-
-      recording = { uri }
-      activeRecordingRef.current = recording
-      transition({ type: 'transcribe' })
       const abortController = new AbortController()
       transcriptionAbortRef.current = abortController
-      const transcript = await transcribeLocalAudio(uri, undefined, abortController.signal)
+      const transcript = await transcribeLocalAudio(recording.uri, undefined, abortController.signal)
       if (!isCurrentOperation(operation) || abortController.signal.aborted) return
 
       if (!transcript.trim()) {
+        recording.retryable = true
         transition({ type: 'fail', kind: 'transcription' })
         return
       }
@@ -177,21 +171,38 @@ export function useComposerVoiceInput({
       transition({ type: 'succeed' })
     } catch {
       if (isCurrentOperation(operation)) {
+        recording.retryable = appendedOperationRef.current !== operation
         transition({ type: 'fail', kind: 'transcription' })
       }
     } finally {
       if (operationRef.current === operation) {
         transcriptionAbortRef.current = null
       }
-      if (!recording) {
-        await deleteLocalAudioRecording(uri)
-      } else if (activeRecordingRef.current === recording) {
+      if (!recording.retryable && activeRecordingRef.current === recording) {
         // Cancellation can take ownership before a newer recording reuses this URI.
         try { await cleanupRecording(recording) }
         finally { if (activeRecordingRef.current === recording) activeRecordingRef.current = null }
       }
     }
-  }, [isCurrentOperation, onTranscript, recorder, transition])
+  }, [isCurrentOperation, onTranscript, transition])
+
+  const stopAndTranscribe = useCallback(async (operation: number) => {
+    let uri: string | null = null
+    let recording: RecordingCleanup | null = null
+    try {
+      uri = await stopLocalAudioRecording(recorder)
+      if (!isCurrentOperation(operation)) return
+      if (!uri) throw new Error('Audio recorder returned no local URI')
+      const current = stateRef.current
+      recording = { uri, durationMillis: 'durationMillis' in current ? current.durationMillis : 0 }
+      activeRecordingRef.current = recording
+      await transcribeRecording(operation, recording)
+    } catch {
+      if (isCurrentOperation(operation)) transition({ type: 'fail', kind: 'transcription' })
+    } finally {
+      if (!recording) await deleteLocalAudioRecording(uri)
+    }
+  }, [isCurrentOperation, recorder, transcribeRecording, transition])
 
   const stop = useCallback(async () => {
     if (!mountedRef.current || stateRef.current.phase !== 'recording') return
@@ -201,6 +212,19 @@ export function useComposerVoiceInput({
     try { await completion }
     finally { if (stopCompletionRef.current === completion) stopCompletionRef.current = null }
   }, [stopAndTranscribe, transition])
+
+  const retryOperation = operationRef.current
+  const retry = useCallback(async () => {
+    // A delayed retry action belongs to the failed attempt the user reviewed.
+    if (!mountedRef.current || !enabled || operationRef.current !== retryOperation || isActive()) return
+    const recording = activeRecordingRef.current
+    if (stateRef.current.phase === 'error' && stateRef.current.kind === 'transcription' && recording?.retryable) {
+      const operation = ++operationRef.current
+      await transcribeRecording(operation, recording)
+    } else {
+      await begin()
+    }
+  }, [begin, enabled, isActive, retryOperation, transcribeRecording])
 
   const openSettings = useCallback(async () => {
     const current = stateRef.current
@@ -246,7 +270,8 @@ export function useComposerVoiceInput({
     begin,
     stop,
     cancel,
-    retry: begin,
+    retry,
+    canRetryTranscription: state.phase === 'error' && state.kind === 'transcription' && activeRecordingRef.current?.retryable === true,
     openSettings,
   }
 }

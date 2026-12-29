@@ -1,4 +1,5 @@
 import { systemClock, type IdGenerator } from '@/core'
+import { createSearchScheduler } from '@/utils/searchScheduler'
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH,
@@ -11,7 +12,7 @@ import {
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
 import { KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX } from '../domain/knowledgeScope'
-import { DEFAULT_TARGET_CHUNK_LENGTH, MAX_CHUNK_LENGTH, splitTextIntoSentenceChunks } from '../domain/knowledgeSentenceSegmentation'
+import { DEFAULT_TARGET_CHUNK_LENGTH, MAX_CHUNK_LENGTH, scanKnowledgeSentenceChunks } from '../domain/knowledgeSentenceSegmentation'
 import { truncateKnowledgeText } from '../domain/knowledgeText'
 import { KnowledgeDocumentImportCancelledError, KnowledgeDocumentImportDataError } from './knowledgeDocumentImport'
 
@@ -33,31 +34,41 @@ export function createKnowledgeDocumentImporter(
   return {
     async import(input, { signal }) {
       throwIfAborted(signal)
+      input = { ...input }
       const now = clock.now()
       const documentId = ids.next(dependencies.selfTest ? KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX : 'knowledge-document')
-      const drafts = splitTextIntoSentenceChunks(input.text, targetChunkLength)
-      if (!drafts.length) throw new KnowledgeDocumentImportDataError('The document contains no indexable text.')
       const sourceUri = normalizeKnowledgeSourceLabel(input.sourceUri)
         ?? normalizeKnowledgeSourceLabel(input.rawPath)
         ?? normalizeKnowledgeSourceLabel(input.title)
-      const chunks = drafts.map((draft, ordinal): KnowledgeChunkRecord => {
-        const metadata = buildKnowledgeChunkMetadata(draft.content, input.title)
-        return {
-          schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA,
-          id: ids.next('knowledge-chunk'),
-          documentId,
-          title: input.title,
-          content: draft.content,
-          ordinal,
-          chunkIndex: ordinal,
-          sentenceStart: draft.sentenceStart,
-          sentenceEnd: draft.sentenceEnd,
-          ...metadata,
-          embeddingProvider: 'hash',
-          createdAt: now,
+      function* prepare() {
+        const drafts = yield* scanKnowledgeSentenceChunks(input.text, targetChunkLength)
+        if (!drafts.length) throw new KnowledgeDocumentImportDataError('The document contains no indexable text.')
+        const chunks: KnowledgeChunkRecord[] = []
+        for (const [ordinal, draft] of drafts.entries()) {
+          const metadata = buildKnowledgeChunkMetadata(draft.content, input.title)
+          chunks.push({
+            schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA,
+            id: ids.next('knowledge-chunk'),
+            documentId,
+            title: input.title,
+            content: draft.content,
+            ordinal,
+            chunkIndex: ordinal,
+            sentenceStart: draft.sentenceStart,
+            sentenceEnd: draft.sentenceEnd,
+            ...metadata,
+            embeddingProvider: 'hash',
+            createdAt: now,
+          })
+          yield
         }
-      })
-      const contentHash = hashText(input.text)
+        const contentHash = yield* scanTextHash(input.text)
+        return { chunks, contentHash }
+      }
+      // Preparation has many cheap steps; retain the time budget without yielding every 512 sentences.
+      const prepared = await createSearchScheduler(signal, { sliceSteps: 32_768 }).scan(prepare())
+      if (!prepared || signal.aborted) throw new KnowledgeDocumentImportCancelledError()
+      const { chunks, contentHash } = prepared
       const document: KnowledgeDocumentRecord = {
         schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
         id: documentId,
@@ -125,11 +136,12 @@ function normalizeKnowledgeSourceLabel(value: string | undefined): string | unde
   return text
 }
 
-function hashText(value: string): string {
+function* scanTextHash(value: string): Generator<void, string> {
   let hash = 2_166_136_261
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index)
     hash = Math.imul(hash, 16_777_619)
+    if ((index & 0xfff) === 0xfff) yield
   }
   return (hash >>> 0).toString(16)
 }

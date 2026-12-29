@@ -190,6 +190,76 @@ describe("useComposerLongDraftEditor", () => {
     }
   });
 
+  it.each(["quote", "code-block"] as const)("formats only browser-selected text in a restored CRLF draft with %s and preserves undo", async action => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, "OS")!;
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "web" });
+    const original = "top\r\nmiddle\r\ntail";
+    const input = { value: "top\nmiddle\ntail", selectionStart: 4, selectionEnd: 10, focus: jest.fn() };
+    try {
+      const { result, unmount } = await renderHook(() => useHarness(original));
+      Object.assign(result.current.editor.inputRef, { current: input });
+      await act(() => result.current.editor.changeSelection({ start: 4, end: 10 }));
+      await act(() => result.current.editor.applyMarkdown(action));
+      const expected = action === "quote" ? "top\r\n> middle\r\ntail" : "top\r\n```\r\nmiddle\r\n```\r\ntail";
+      const selection = action === "quote" ? { start: 6, end: 12 } : { start: 8, end: 14 };
+      expect(result.current.value).toBe(expected);
+      expect(result.current.editor.selection).toEqual(selection);
+      expect(expected.replace(/\r\n/g, "\n").slice(selection.start, selection.end)).toBe("middle");
+      await act(() => result.current.editor.undo());
+      expect(result.current.value).toBe(original);
+      expect(result.current.editor.selection).toEqual({ start: 4, end: 10 });
+      await act(() => result.current.editor.redo());
+      expect(result.current.value).toBe(expected);
+      expect(result.current.editor.selection).toEqual(selection);
+      await unmount();
+    } finally {
+      Object.defineProperty(Platform, "OS", descriptor);
+    }
+  });
+
+  it("keeps the browser caret when typing normalizes a restored CRLF draft and undo restores it", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, "OS")!;
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "web" });
+    const original = "top\r\nmiddle\r\ntail";
+    const input = { value: "top\nmiddle\ntail", selectionStart: 7, selectionEnd: 7, focus: jest.fn() };
+    try {
+      const { result, unmount } = await renderHook(() => useHarness(original));
+      Object.assign(result.current.editor.inputRef, { current: input });
+      await act(() => result.current.editor.changeSelection({ start: 7, end: 7 }));
+      Object.assign(input, { value: "top\nmidXdle\ntail", selectionStart: 8, selectionEnd: 8 });
+      await act(() => result.current.editor.changeText(input.value));
+      expect(result.current.value).toBe(input.value);
+      expect(result.current.editor.selection).toEqual({ start: 8, end: 8 });
+      await act(() => result.current.editor.undo());
+      expect(result.current.value).toBe(original);
+      expect(result.current.editor.selection).toEqual({ start: 7, end: 7 });
+      await act(() => result.current.editor.redo());
+      expect(result.current.value).toBe(input.value);
+      expect(result.current.editor.selection).toEqual({ start: 8, end: 8 });
+      await unmount();
+    } finally {
+      Object.defineProperty(Platform, "OS", descriptor);
+    }
+  });
+
+  it.each(["android", "ios"] as const)("keeps native CRLF selection offsets unchanged on %s", async platform => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, "OS")!;
+    Object.defineProperty(Platform, "OS", { configurable: true, value: platform });
+    try {
+      const { result, unmount } = await renderHook(() => useHarness("top\r\nmiddle\r\ntail"));
+      await act(() => result.current.editor.changeSelection({ start: 5, end: 11 }));
+      await act(() => result.current.editor.applyMarkdown("quote"));
+      expect(result.current.value).toBe("top\r\n> middle\r\ntail");
+      expect(result.current.editor.selection).toEqual({ start: 7, end: 13 });
+      await act(() => result.current.editor.undo());
+      expect(result.current.value).toBe("top\r\nmiddle\r\ntail");
+      expect(result.current.editor.selection).toEqual({ start: 5, end: 11 });
+      await unmount();
+    } finally {
+      Object.defineProperty(Platform, "OS", descriptor);
+    }
+  });
+
   it("applies a Markdown action as an independent undo checkpoint", async () => {
     let now = 100;
     const onValueChange = jest.fn();

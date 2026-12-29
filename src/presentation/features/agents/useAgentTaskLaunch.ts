@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect, useNavigation } from 'expo-router'
 import { usePreventRemove, type NavigationAction } from 'expo-router/react-navigation'
 import { BackHandler, Platform } from 'react-native'
@@ -51,6 +51,12 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   }, []))
   const current = conversationId ? sessions.current.get(conversationId) : undefined
   const draft = current?.draft ?? emptyDraft()
+  const startView = useMemo(() => ({ runtime, conversationId, draft }), [runtime, conversationId, draft])
+  const committedStartView = useRef<typeof startView | undefined>(undefined)
+  useLayoutEffect(() => {
+    committedStartView.current = startView
+    return () => { if (committedStartView.current === startView) committedStartView.current = undefined }
+  }, [startView])
   const busy = !!current?.command
   const notify = () => { ++revision.current; if (mounted.current) render(value => value + 1) }
   const sessionFor = (id: string) => {
@@ -138,10 +144,13 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   }, [navigation])
   useBrowserLeaveGuard(blocked, leave, hasUnsavedWork)
   async function start() {
-    if (!conversationId || !mounted.current) return
-    const session = sessionFor(conversationId), input = { conversationId, agentId: session.draft.agentId,
+    if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
+    const session = sessionFor(conversationId)
+    // Retire replaced buttons, but keep input + Start in one event batch reading the latest draft.
+    if (session.command || committedStartView.current !== startView) return
+    const input = { conversationId, agentId: session.draft.agentId,
       text: session.draft.text, taskKind: session.draft.taskKind, background: session.draft.background }
-    if (session.command || !input.agentId || !input.text.trim()) return
+    if (!input.agentId || !input.text.trim()) return
     const token = Symbol(conversationId)
     session.command = token; session.commandKind = 'start'; session.error = undefined; notify()
     try {

@@ -170,6 +170,7 @@ export interface PortableDataApplicationImportPlan {
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
+  readonly reviewedAgentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
     readonly snapshot: Partial<TavernSnapshot> | undefined
@@ -470,9 +471,11 @@ export function createPortableDataPayloadRuntime(
         let reviewedProviderModelConfigurations: ReadonlyMap<string, string> | undefined
         let reviewedUsage: UsagePortableSnapshot | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
+        let reviewedAgentDefinitions: readonly AgentDefinition[] | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
             includeDocuments: importedDocuments !== undefined,
+            includeAgentDefinitions: importedAgents !== undefined,
             workspacePreview: {
               reviewLinks: selective && importedLinkCount > 0,
               options: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
@@ -543,6 +546,13 @@ export function createPortableDataPayloadRuntime(
             reviewedDocumentRevisions = selective
               ? new Map(importedDocuments.map(({ id }) => [id, revisions.get(id) ?? null]))
               : revisions
+          }
+          if (sources.agentDefinitions && importedAgents) {
+            const incomingIds = new Set(importedAgents.map(({ id }) => id))
+            // Clone the reviewed data: Agent revisions can be reused after deletion.
+            reviewedAgentDefinitions = parseAgentDefinitions(selective
+              ? sources.agentDefinitions.filter(({ id }) => incomingIds.has(id))
+              : sources.agentDefinitions)
           }
           throwIfPortableImportCancelled(options.signal)
           const confirmed = await options.confirmRestore(preview)
@@ -646,6 +656,7 @@ export function createPortableDataPayloadRuntime(
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
+              reviewedAgentDefinitions,
               tavernEntries,
               tavernActiveScopeLinks,
               tavernMergeBaseRevision: workspaceSource?.repositoryRevision,
@@ -746,13 +757,13 @@ export function createPortableDataPayloadRuntime(
 async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
-  options: { includeDocuments: boolean; workspacePreview?: {
+  options: { includeDocuments: boolean; includeAgentDefinitions?: boolean; workspacePreview?: {
     reviewLinks: boolean; options: TavernWorkspaceRestoreSourceOptions
   } },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
   const workspacePreview = options.workspacePreview
-  const [providers, conversations, workspaces, skills, mcpServers, documents] = await Promise.all([
+  const [providers, conversations, workspaces, skills, mcpServers, documents, agentDefinitions] = await Promise.all([
     has('providers') || has('models') ? dependencies.records.loadProviders() : undefined,
     has('conversations') ? dependencies.conversations.loadReplacementSnapshot() : undefined,
     has('workspaces') && workspacePreview
@@ -763,11 +774,12 @@ async function loadPortableRestoreSources(
     has('skills') ? dependencies.records.loadSkills() : undefined,
     has('mcp') ? dependencies.records.loadMcpServers() : undefined,
     has('documents') && options.includeDocuments ? dependencies.documents.loadSnapshot() : undefined,
+    has('settings') && options.includeAgentDefinitions ? dependencies.records.loadAgentDefinitions?.() : undefined,
   ])
   return {
     providers, conversations, workspaceIds: workspaces?.scopeIds, workspaceReviewSnapshots: workspaces?.reviewSnapshots,
     workspaceActiveScopeLinks: workspaces?.activeScopeLinks,
-    skills, mcpServers, documents,
+    skills, mcpServers, documents, agentDefinitions,
   }
 }
 

@@ -316,6 +316,60 @@ it('does not admit a plan from a blurred or obsolete source callback', async () 
   await view.unmount()
 })
 
+it.each(['covered', 'another source'] as const)('does not start a task from a button callback after the page is %s', async state => {
+  const fx = fixture(); const view = await render(<Launch runtime={fx.runtime} source="first" />); await fill()
+  const start = actions().start
+  if (state === 'covered') mockFocused = false
+  await view.rerender(<Launch runtime={fx.runtime} source={state === 'covered' ? 'first' : 'second'} />)
+  if (state === 'another source') await fill('Second task')
+  await act(async () => { await start() })
+  expect(fx.runtime.start).not.toHaveBeenCalled()
+  expect(mockOpen).not.toHaveBeenCalled()
+  expect(actions()).toMatchObject({ busy: false, draft: { text: state === 'covered' ? 'Synthetic read-only task' : 'Second task' } })
+
+  mockFocused = true
+  await view.rerender(<Launch runtime={fx.runtime} source="first" />)
+  expect(actions().draft.text).toBe('Synthetic read-only task')
+  await act(async () => { await actions().start() })
+  expect(fx.runtime.start).toHaveBeenCalledTimes(1)
+  expect(fx.runtime.start).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'first', text: 'Synthetic read-only task' }))
+  await view.unmount()
+})
+
+it.each([
+  { text: 'New task text' },
+  { agentId: 'replacement-agent' },
+  { taskKind: 'research' as const, background: true },
+])('does not let a delayed Start button consume a changed task draft: %j', async patch => {
+  const fx = fixture(); const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  const start = actions().start
+  await act(() => actions().change(patch))
+  await act(async () => { await start() })
+  expect(fx.runtime.start).not.toHaveBeenCalled()
+  expect(mockOpen).not.toHaveBeenCalled()
+  expect(actions()).toMatchObject({ busy: false, draft: { text: 'Synthetic read-only task', ...patch } })
+  await act(async () => { await actions().start() })
+  expect(fx.runtime.start).toHaveBeenCalledTimes(1)
+  expect(fx.runtime.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', text: 'Synthetic read-only task',
+    taskKind: 'chat', background: false, ...patch })
+  await view.unmount()
+})
+
+it('does not reuse a settled Start button for the next task draft', async () => {
+  const fx = fixture(); const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  const start = actions().start
+  await act(async () => { await start() })
+  expect(fx.runtime.start).toHaveBeenCalledTimes(1)
+  await fill('Next task awaiting an explicit Start')
+  await act(async () => { await start() })
+  expect(fx.runtime.start).toHaveBeenCalledTimes(1)
+  expect(actions().draft.text).toBe('Next task awaiting an explicit Start')
+  await act(async () => { await actions().start() })
+  expect(fx.runtime.start).toHaveBeenCalledTimes(2)
+  expect(fx.runtime.start).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Next task awaiting an explicit Start' }))
+  await view.unmount()
+})
+
 it('fences a late save acknowledgement after unmount without opening or running a task', async () => {
   const fx = fixture(); let finish: ((plan: AgentTaskExecutionPlan) => void) | undefined
   fx.port.create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

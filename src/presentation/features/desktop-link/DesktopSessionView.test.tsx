@@ -5,6 +5,15 @@ import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsCont
 import { DesktopAgentScreen } from './DesktopAgentScreen'
 import { DesktopSessionView } from './DesktopSessionView'
 
+const mockDraftConfirm = jest.fn<Promise<boolean>, [unknown]>().mockResolvedValue(false)
+const mockDraftNavigation = { dispatch: jest.fn(), addListener: jest.fn(() => () => {}), isFocused: () => true, canGoBack: () => true }
+jest.mock('expo-router', () => ({
+  useNavigation: () => mockDraftNavigation,
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
+jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => ({ useBrowserLeaveGuard: jest.fn() }))
+
 let mockFamily: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
 let mockOnApprovalReviewCommit: (() => void) | undefined
@@ -19,6 +28,7 @@ jest.mock('@/components/ui/isle', () => {
   const { useLayoutEffect } = require('react')
   const { Pressable, Text, TextInput } = require('react-native')
   return {
+    useIsleDialog: () => ({ confirm: mockDraftConfirm }),
     IsleButton: ({ label, ...props }: { label: string }) => {
       useLayoutEffect(() => { if (label === 'desktopAgent.deny') mockOnApprovalReviewCommit?.() }, [label])
       return <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>
@@ -993,6 +1003,250 @@ it('gets access, waits for the submitted message, and shows a reply that arrives
   await screen.findByText('Calendar updated.')
   await waitFor(() => expect(screen.getByRole('button', { name: 'desktopAgent.send' })).toBeEnabled())
   await screen.unmount()
+})
+
+function restoredDraftFixture() {
+  const f = fixture()
+  const draft = {
+    id: 'saved-draft', revision: '4', text: 'Saved message', sessionId: null, createCommandId: null,
+    binding: { destination: { type: 'existing' as const, target: { sessionId: f.session.sessionId } } },
+  } as DesktopNativeView['drafts'][number]
+  f.state = { ...f.state, drafts: [draft] }
+  return { f, draft }
+}
+
+describe('unsaved session draft leave', () => {
+  beforeEach(() => { mockDraftConfirm.mockReset().mockResolvedValue(false) })
+
+  it('keeps unsaved input when leaving is cancelled and discards only after explicit approval', async () => {
+    const f = fixture()
+    const back = jest.fn()
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Local unsaved instruction')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(mockDraftConfirm).toHaveBeenCalledTimes(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Local unsaved instruction')
+    mockDraftConfirm.mockResolvedValueOnce(true)
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'send' || action.type === 'saveDraft')).toBe(false)
+    await screen.unmount()
+  })
+
+  it('protects input and a retained Back event in the same render batch', async () => {
+    const f = fixture()
+    const back = jest.fn()
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    const leave = retainedPress(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    await act(async () => {
+      screen.getByLabelText('desktopAgent.message').props.onChangeText('First edit before render')
+      leave()
+    })
+    expect(mockDraftConfirm).toHaveBeenCalledTimes(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'First edit before render')
+    await screen.unmount()
+  })
+
+  it('does not apply an old discard confirmation after input changes and returns to the same text', async () => {
+    const f = fixture()
+    const back = jest.fn()
+    let resolve!: (accepted: boolean) => void
+    mockDraftConfirm.mockImplementationOnce(() => new Promise<boolean>(done => { resolve = done }))
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Reviewed edit')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'New edit')
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Reviewed edit')
+    await act(async () => { resolve(true) })
+    expect(back).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Reviewed edit')
+    await screen.unmount()
+  })
+
+  it.each(['empty', 'saved', 'sent'] as const)('does not ask to discard an %s draft', async kind => {
+    const { f } = kind === 'saved' ? restoredDraftFixture() : { f: fixture() }
+    const back = jest.fn()
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    if (kind === 'sent') {
+      await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Sent instruction')
+      await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+      expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', '')
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(mockDraftConfirm).not.toHaveBeenCalled()
+    await screen.unmount()
+  })
+
+  it('discards only local edits and leaves the saved Native Core draft intact', async () => {
+    const { f, draft } = restoredDraftFixture()
+    const back = jest.fn()
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Unsaved replacement')
+    mockDraftConfirm.mockResolvedValueOnce(true)
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', draft.text)
+    expect(f.state.drafts).toEqual([draft])
+    expect(f.execute.mock.calls.map(([action]) => action.type)).toEqual(['history'])
+    await screen.unmount()
+  })
+
+  it.each(['unchanged polling', 'new revision'] as const)('binds confirmation to the saved draft version during %s', async kind => {
+    const { f, draft } = restoredDraftFixture()
+    const back = jest.fn()
+    let resolve!: (accepted: boolean) => void
+    mockDraftConfirm.mockImplementationOnce(() => new Promise<boolean>(done => { resolve = done }))
+    const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />
+    const screen = await render(element())
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Reviewed edit')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    f.state = { ...f.state, drafts: [{ ...draft, revision: kind === 'new revision' ? '5' : draft.revision }] }
+    await screen.rerender(element())
+    await act(async () => { resolve(true) })
+    expect(back).toHaveBeenCalledTimes(kind === 'new revision' ? 0 : 1)
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', kind === 'new revision' ? 'Reviewed edit' : draft.text)
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'saveDraft' || action.type === 'sendDraft' || action.type === 'send')).toBe(false)
+    await screen.unmount()
+  })
+
+  it('stops prompting only after the current text is confirmed as saved', async () => {
+    const f = fixture()
+    const back = jest.fn()
+    const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />
+    const screen = await render(element())
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'New saved text')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(mockDraftConfirm).toHaveBeenCalledTimes(1)
+    expect(back).not.toHaveBeenCalled()
+    f.state = { ...f.state, drafts: [{ ...restoredDraftFixture().draft, text: 'New saved text' }] }
+    await screen.rerender(element())
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(mockDraftConfirm).toHaveBeenCalledTimes(1)
+    expect(back).toHaveBeenCalledTimes(1)
+    await screen.unmount()
+  })
+
+  it('coalesces repeated Back requests and keeps input when the dialog rejects', async () => {
+    const f = fixture()
+    const back = jest.fn()
+    let reject!: (reason: Error) => void
+    mockDraftConfirm.mockImplementationOnce(() => new Promise<boolean>((_resolve, fail) => { reject = fail }))
+    const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={back} />)
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Keep after dialog failure')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(mockDraftConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => { reject(new Error('Dialog unavailable')) })
+    expect(back).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Keep after dialog failure')
+    mockDraftConfirm.mockResolvedValueOnce(true)
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.back' }))
+    expect(back).toHaveBeenCalledTimes(1)
+    await screen.unmount()
+  })
+})
+
+it('consumes an unchanged restored session draft through the atomic outbox operation', async () => {
+  const { f, draft } = restoredDraftFixture()
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(async action => {
+    if (action.type === 'sendDraft') f.state = { ...f.state, drafts: [] }
+    return execute(action)
+  })
+  const props = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(props())
+  try {
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', draft.text)
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+    expect(f.execute).toHaveBeenCalledWith({
+      type: 'sendDraft', sessionId: f.session.sessionId, sessionRevision: f.session.sessionRevision,
+      modelRevision: '3', draftId: draft.id, draftRevision: draft.revision,
+    })
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'send')).toBe(false)
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', '')
+    await screen.unmount()
+    const reopened = await render(props())
+    try { expect(reopened.getByLabelText('desktopAgent.message')).toHaveProp('value', '') }
+    finally { await reopened.unmount() }
+  } finally { await screen.unmount() }
+})
+
+it('does not consume different saved text when the message changes before a render', async () => {
+  const { f, draft } = restoredDraftFixture()
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    const input = screen.getByLabelText('desktopAgent.message')
+    const press = retainedPress(screen.getByRole('button', { name: 'desktopAgent.send' }))
+    await act(async () => { input.props.onChangeText('Different message'); press() })
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ type: 'send', text: 'Different message' }))
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'sendDraft')).toBe(false)
+    expect(f.state.drafts).toEqual([draft])
+  } finally { await screen.unmount() }
+})
+
+it.each(['preparation', 'acknowledgement'] as const)('preserves the next message while a restored draft awaits %s', async phase => {
+  const { f, draft } = restoredDraftFixture()
+  let finish!: (value: unknown) => void
+  const waiting = new Promise(resolve => { finish = resolve })
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(action => action.type === (phase === 'preparation' ? 'renewSession' : 'sendDraft') ? waiting : execute(action))
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Next message')
+    await act(async () => finish(phase === 'preparation' ? leaseGranted : { message: { submitResponse: { result: { durableReceipt: {
+      commandId: 'send-a', sessionId: f.session.sessionId, status: 1,
+    } } } } }))
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ type: 'sendDraft', draftId: draft.id, draftRevision: draft.revision }))
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'send')).toBe(false)
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Next message')
+  } finally {
+    await act(async () => finish({}))
+    await screen.unmount()
+  }
+})
+
+it('keeps a conflicting restored draft without falling back to a separate send', async () => {
+  const { f, draft } = restoredDraftFixture()
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(action => {
+    if (action.type === 'sendDraft') return Promise.reject(new Error('Draft revision changed'))
+    return execute(action)
+  })
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', draft.text)
+    expect(f.execute.mock.calls.filter(([action]) => action.type === 'sendDraft')).toHaveLength(1)
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'send')).toBe(false)
+    expect(f.state.drafts).toEqual([draft])
+  } finally { await screen.unmount() }
+})
+
+it('tracks the original outbox command when a restored draft acknowledgement is lost', async () => {
+  const { f, draft } = restoredDraftFixture()
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(action => {
+    if (action.type === 'sendDraft') {
+      f.state = { ...f.state, drafts: [], pendingCommands: ['send-a'] }
+      return Promise.reject(new Error('Connection lost after outbox commit'))
+    }
+    return execute(action)
+  })
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', draft.text)
+    expect(screen.getByRole('button', { name: 'desktopAgent.send' })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.checkAction' }))
+    expect(f.execute).toHaveBeenCalledWith({ type: 'status', commandId: 'send-a' })
+    expect(f.execute.mock.calls.filter(([action]) => action.type === 'sendDraft')).toHaveLength(1)
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'send')).toBe(false)
+  } finally { await screen.unmount() }
 })
 
 it.each(['send', 'steer', 'saveDraft'] as const)('uses the current message for %s when typing and pressing arrive before a render', async operation => {

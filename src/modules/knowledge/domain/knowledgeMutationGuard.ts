@@ -67,7 +67,7 @@ export function knowledgeMemoryLogicalKey(value: string): string {
 export function assertKnowledgeMemoryUnchanged(
   current: KnowledgeMemoryRecord | undefined,
   expected: Readonly<KnowledgeMemoryRecord>,
-): void {
+): asserts current is KnowledgeMemoryRecord {
   if (!current
     || memoryScalarFields.some(field => current[field] !== expected[field])
     || current.scope.kind !== expected.scope?.kind

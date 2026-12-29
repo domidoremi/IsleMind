@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import type { GenerationParameterKey } from '@/core'
@@ -54,9 +54,9 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
   onSearchChange?: (value: string) => void
   disabled?: boolean
   drafts: ProviderModelParameterDrafts
-  onChange: (drafts: ProviderModelParameterDrafts) => void
+  onChange: (drafts: SetStateAction<ProviderModelParameterDrafts>) => void
   deploymentDrafts?: ProviderModelDeploymentDrafts
-  onDeploymentChange?: (drafts: ProviderModelDeploymentDrafts) => void
+  onDeploymentChange?: (drafts: SetStateAction<ProviderModelDeploymentDrafts>) => void
   onClearDeploymentFeedback?: (model: string) => void
   validationSummary?: string | null
 }) {
@@ -181,7 +181,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
             testID: `provider-parameter-${key}`, value: drafts[selected]?.[key] ?? '',
             editable: supported && !disabled, keyboardType: key === 'topK' || key === 'maxTokens' ? 'number-pad' : 'decimal-pad',
             placeholder: t('modelConfiguration.inherit'),
-            onChangeText: text => onChange(Object.fromEntries([...Object.entries(drafts), [selected, { ...drafts[selected], [key]: text }]])),
+            onChangeText: text => onChange(current => Object.fromEntries([...Object.entries(current), [selected, { ...current[selected], [key]: text }]])),
           }} />
         <View testID={`provider-parameter-preview-${key}`} style={styles.preview}>
           {invalid ? (validationSummary === t('usage.parameterInvalid') ? null : <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.parameterInvalid')}</Text>)
@@ -199,7 +199,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
     {unsupported.length ? <IsleButton label={t(showUnsupported ? 'usage.hideUnsupportedParameters' : 'usage.showUnsupportedParameters', { count: unsupported.length })}
       disabled={disabled} onPress={() => setShowUnsupported(value => !value)} /> : null}
     <IsleButton testID="provider-parameter-reset" label={t('usage.restoreModelDefaults')} disabled={disabled || !edited} onPress={() => {
-      onChange(Object.fromEntries(Object.entries(drafts).filter(([model]) => model !== selected)))
+      onChange(current => Object.fromEntries(Object.entries(current).filter(([model]) => model !== selected)))
     }} />
   </View>
 }

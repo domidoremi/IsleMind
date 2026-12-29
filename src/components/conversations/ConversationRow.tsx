@@ -55,7 +55,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const select = useChatStore((state) => state.select)
   const dialog = useIsleDialog()
   const { pointerHandlers, onRowPress } = useConversationRowPress()
-  const { draft, autoFocus, start, setTitle, beginSave, cancel } = useConversationRenameDraft(conversation.id)
+  const { draft, autoFocus, start, setTitle, readTitle, beginSave, cancel } = useConversationRenameDraft(conversation.id)
   const renaming = !!draft
   const title = draft?.title ?? conversation.title
   const renameSaving = !!draft?.saving
@@ -223,8 +223,9 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
 
   function submitRename() {
     if (!renaming || rowActionDisabled) return
-    const value = title.trim()
-    const nextTitle = value || t('conversation.untitled')
+    const value = readTitle()
+    if (value === undefined) return
+    const nextTitle = value.trim() || t('conversation.untitled')
     if (nextTitle === displayTitle) { cancelRename(); return }
     const finish = beginSave()
     if (!finish) return

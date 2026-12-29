@@ -82,6 +82,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
   const scope = useMemo(() => ({ port, conversationId, afterId }), [port, conversationId, afterId])
   const [page, setPage] = useState<Page>()
   const [pending, setPending] = useState<Pending>()
+  const [expandedRequest, setExpandedRequest] = useState<{ scope: Scope; id: string }>()
   const pendingRef = useRef<Pending | undefined>(undefined)
   const ownerRef = useRef<Owner | undefined>(undefined)
   const committed = useRef<{ scope: Scope; disabled: boolean; page: Page } | undefined>(undefined)
@@ -262,6 +263,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
     {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t(afterId ? 'agentSchedules.emptyPage'
       : conversationId === undefined ? 'agentSchedules.emptyAll' : 'agentSchedules.empty')}</Text> : null}
     {read.plans.map(plan => {
+      const requestExpanded = expandedRequest?.scope === scope && expandedRequest.id === plan.id
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const observed = read.latest.get(plan.id)
       const removable = !observed || isTerminalScheduleClaim(observed.claim.state)
@@ -278,7 +280,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
       const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),
         t(`agentTasks.status.${previous.claim.state}`), previous.reason && reasonText(previous.reason)].filter(Boolean).join(' · ')
       return <View key={plan.id} testID={`agent-task-schedule-${plan.id}`} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
-        <Text numberOfLines={3} style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{plan.text}</Text>
+        <Text numberOfLines={requestExpanded ? undefined : 3} selectable={requestExpanded}
+          style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{plan.text}</Text>
         <Text style={caption}>{[t(`agentSchedules.repeat.${plan.repeat}`), plan.analysisOnly ? t('agentSchedules.analysisOnly') : undefined].filter(Boolean).join(' · ')}</Text>
         <Text style={caption}>{t(consumedOnce ? 'agentSchedules.onceConsumed' : plan.enabled ? 'agentSchedules.enabled' : 'agentSchedules.disabled')}</Text>
         {plan.nextDueAt !== null ? <Text style={[caption, onHold ? { color: colors.ui.tone.danger.foreground } : undefined]}>
@@ -302,6 +305,11 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
         <View style={styles.commands}>
           {onOpenSource ? <IsleButton compact testID={`agent-task-schedule-source-${plan.id}`} label={t('agentSchedules.openSource')}
             onPress={() => withOwner(() => onOpenSource(plan.conversationId))} disabled={disabled || pendingId !== undefined} /> : null}
+          <IsleButton compact multiline testID={`agent-task-schedule-review-${plan.id}`}
+            label={t(requestExpanded ? 'agentSchedules.collapseRequest' : 'agentSchedules.expandRequest')}
+            accessibilityState={{ expanded: requestExpanded }} disabled={disabled || pendingId !== undefined}
+            onPress={() => withOwner(() => setExpandedRequest(previous => previous?.scope === scope && previous.id === plan.id
+              ? undefined : { scope, id: plan.id }))} />
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}
             onPress={() => { void changePlan(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
           {withdrawable ? <IsleButton compact testID={`agent-task-schedule-withdraw-${plan.id}`} label={t('agentSchedules.withdraw')}

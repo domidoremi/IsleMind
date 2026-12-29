@@ -17,13 +17,14 @@ import { useReadingChrome } from '@/presentation/layout/useReadingChrome'
 import { DocumentEditorToolbar, DocumentSaveStatus } from './DocumentEditorTools'
 import { DocumentTextFindBar } from './DocumentTextFindBar'
 import { DocumentWorkspaceContext } from './DocumentWorkspaceContext'
-import { useDocumentEditorController } from './useDocumentEditorController'
+import { useDocumentEditorController, type DocumentMarkdownShare } from './useDocumentEditorController'
 import { useRouteRecovery } from '@/presentation/app-shell/useRouteRecovery'
 
-export default function DocumentEditorScreen({ repository, revision, downloadMarkdown }: {
+export default function DocumentEditorScreen({ repository, revision, downloadMarkdown, shareMarkdown }: {
   repository: DocumentRepository
   revision: DocumentRevisionPort
   downloadMarkdown?: (body: string, filename: string) => void
+  shareMarkdown?: DocumentMarkdownShare
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
@@ -77,7 +78,8 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
         <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview} undoRevision={editor.undoRevision}
           findOpen={findOpen} onToggleFind={() => setFindScope(findOpen ? null : routeKey)} findDisabled={busy}
           copyPhase={editor.copyFeedback.phase} bodyEmpty={!draft.body.length} onCopy={() => void editor.copyText()}
-          onDownload={downloadMarkdown && (() => editor.downloadText(downloadMarkdown))} />
+          onDownload={downloadMarkdown && (() => editor.downloadText(downloadMarkdown))}
+          onShare={shareMarkdown && (() => void editor.shareText(shareMarkdown))} sharing={editor.sharing} />
         {findOpen ? <DocumentTextFindBar key={routeKey} body={draft.body} disabled={busy} onSelect={editor.selectBodyText} onClose={() => {
           setFindScope(null)
           if (Platform.OS === 'web') (commandsRef.current as unknown as HTMLElement | null)

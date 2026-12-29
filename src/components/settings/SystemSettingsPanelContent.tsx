@@ -636,9 +636,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function importJson(lifetime: AbortSignal) {
-    const controller = Platform.OS === 'web' ? new AbortController() : undefined
-    const signal = controller?.signal ?? lifetime
-    const abort = () => controller?.abort()
+    const controller = new AbortController()
+    const signal = controller.signal
+    const abort = () => controller.abort()
     let phase: 'selecting' | 'waiting' | undefined
     let cancelledWait = false
     let reviewExpired = false
@@ -652,10 +652,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         abort()
       } } : undefined)
     }
-    if (controller) {
-      lifetime.addEventListener('abort', abort, { once: true })
-      showCancellation('selecting')
-    }
+    lifetime.addEventListener('abort', abort, { once: true })
+    showCancellation('selecting')
     // The originating visit owns the prompt, even while the preview is loading.
     // A blur must not abort an already approved write or release its lock.
     const confirmation = new AbortController()
@@ -665,12 +663,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     try {
       const result = await importPortableDataFromJsonFile({
         signal,
-        ...(controller ? {
-          onFileSelectionSettled: () => {
-            if (phase === 'selecting' && !signal.aborted) showCancellation()
-          },
-          onRestoreAdmitted: () => showCancellation(),
-        } : {}),
+        onFileSelectionSettled: () => {
+          if (phase === 'selecting' && !signal.aborted) showCancellation()
+        },
+        onRestoreAdmitted: () => showCancellation(),
         confirmRestore: async (preview) => {
           try {
             if (confirmation.signal.aborted) return false
@@ -684,7 +680,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               renderBody: () => <PortableRestoreReview preview={preview} />,
             })
             if (confirmation.signal.aborted) return false
-            if (confirmed && controller) showCancellation('waiting')
+            if (confirmed) showCancellation('waiting')
             return confirmed
           } catch (error) {
             if (confirmation.signal.aborted) return false
@@ -727,7 +723,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       phase = undefined
       signal.removeEventListener('abort', abortReview)
       if (importReview.current === confirmation) importReview.current = undefined
-      if (controller) lifetime.removeEventListener('abort', abort)
+      lifetime.removeEventListener('abort', abort)
     }
   }
 

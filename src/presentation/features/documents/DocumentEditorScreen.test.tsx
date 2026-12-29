@@ -2479,6 +2479,97 @@ it('does not offer a browser Markdown download on Android', async () => {
   expect(view.queryByTestId('document-download')).toBeNull()
 })
 
+it.each(['android', 'ios'] as const)('shares only the requested %s draft as Markdown and permits retry without claiming a save', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const f = fixture(), pending = deferred<void>()
+  f.durable().reviewContext = { title: 'Earlier title', body: 'Earlier body', acceptedAt: 1, sources: [f.source] }
+  const share = jest.fn().mockRejectedValueOnce(new Error('Sharing unavailable')).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} shareMarkdown={share} />)
+  try {
+    const button = view.getByTestId('document-share')
+    expect(view.queryByTestId('document-download')).toBeNull()
+    await fireEvent.changeText(view.getByTestId('document-body'), '')
+    expect(button).toBeDisabled()
+    const body = '  # 修訂案\r\n\r\n**résumé** 🏝️  \r\n後記\n'
+    await fireEvent.changeText(view.getByTestId('document-title'), ' 新稿 / 共有.MD ')
+    await fireEvent.changeText(view.getByTestId('document-body'), body)
+    await fireEvent.press(button)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'messageBubble.multiSelectExportFailed' }))
+    expect(button).toBeEnabled()
+    const press = retainedPress(button)
+    await act(() => { press(); press() })
+    expect(share).toHaveBeenCalledTimes(2)
+    expect(share.mock.calls.map(([text, filename]) => [text, filename])).toEqual([[body, '新稿-共有.md'], [body, '新稿-共有.md']])
+    expect(share.mock.lastCall?.[2].signal.aborted).toBe(false)
+    expect(button).toBeDisabled()
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Further unsaved writing')
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(button).toBeEnabled()
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Further unsaved writing')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+  } finally { pending.resolve(); await view.unmount() }
+})
+
+it.each(['blur', 'route', 'background', 'unmount'] as const)('cancels pending Markdown preparation on %s and ignores its late failure', async exit => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const f = fixture(), pending = deferred<void>()
+  let change!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { change = listener; return { remove: jest.fn() } })
+  const share = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const original = view.result.current
+  let request: Promise<void> | undefined
+  try {
+    await act(() => { request = original.shareText(share) })
+    const signal = share.mock.calls[0][2].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    expect(view.result.current.sharing).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    if (exit === 'unmount') await view.unmount()
+    else if (exit === 'background') await act(() => change('background'))
+    else {
+      if (exit === 'blur') mockEditorFocused = false
+      else {
+        mockRoute.id = 'other'
+        f.get.mockResolvedValueOnce({ ...f.durable(), id: 'other', title: 'Another document', body: 'Other body' })
+      }
+      await view.rerender(undefined)
+    }
+    expect(signal.aborted).toBe(true)
+    if (exit !== 'unmount') {
+      await act(() => view.result.current.shareText(share))
+      expect(share).toHaveBeenCalledTimes(1)
+    }
+    await act(async () => { pending.reject(new Error('Late preparation failure')); await request })
+    expect(mockToast).not.toHaveBeenCalled()
+    if (exit !== 'unmount') {
+      if (exit === 'blur') { mockEditorFocused = true; await view.rerender(undefined) }
+      expect(view.result.current.sharing).toBe(false)
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      await act(() => view.result.current.shareText(share))
+      expect(share).toHaveBeenCalledTimes(2)
+      expect(share.mock.lastCall?.slice(0, 2)).toEqual(exit === 'route' ? ['Other body', 'Another-document.md'] : ['Before body', 'Report.md'])
+      expect(share.mock.lastCall?.[2].signal.aborted).toBe(false)
+      if (exit === 'route') {
+        await act(() => original.shareText(share))
+        expect(share).toHaveBeenCalledTimes(2)
+      }
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+  } finally {
+    pending.resolve()
+    await request
+    if (exit !== 'unmount') await view.unmount()
+  }
+})
+
 it.each(['success', 'false', 'reject'] as const)('confirms only a real document-copy outcome: %s', async outcome => {
   if (outcome === 'reject') jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
   else jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(outcome === 'success')
