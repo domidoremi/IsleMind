@@ -1421,6 +1421,68 @@ test.each([
   } finally { await f.close() }
 })
 
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['claimed', 'expired-dispatching'] as const).map(stage => ({ repeat, stage }))))(
+  '$repeat root publishes a repaired $stage preparation refusal without replay after foreground return and owner restart', async ({ repeat, stage }) => {
+    const f = fixture(), error = new Error('Synthetic preparation receipt storage failure')
+    const snapshots: Awaited<ReturnType<typeof f.runtime.listLatestOccurrences>>[number][] = []
+    let unsubscribe = () => {}
+    try {
+      await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+      f.time.now = firstDueAt
+      let writeFailed = false
+      f.start.mockImplementationOnce(async (_input, scheduled) => {
+        if (!scheduled) throw new Error('Expected schedule admission')
+        if (stage === 'expired-dispatching') await scheduled.assertCurrent()
+        f.provider.get.mockImplementationOnce(async () => {
+          writeFailed = true
+          if (stage === 'expired-dispatching') {
+            f.time.now = firstDueAt + 100
+            await f.runtime.setForeground(false)
+          }
+          throw error
+        })
+        throw new Error('Synthetic refusal before run creation')
+      })
+      unsubscribe = f.runtime.subscribe(async () => {
+        snapshots.push(...await f.runtime.listLatestOccurrences({ planIds: [plan.id] }))
+      })
+      await f.runtime.start(true)
+      await flush()
+      expect(writeFailed).toBe(true)
+      const [failed] = await f.rows()
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.runs.size).toBe(0)
+      expect(f.runtime.shouldRetryStart()).toBe(false)
+      if (stage === 'expired-dispatching') {
+        expect(f.timers.filter(timer => !timer.cancelled)).toEqual([])
+        await f.runtime.setForeground(true)
+        await flush()
+      }
+      expect(snapshots).toContainEqual(expect.objectContaining({
+        claim: expect.objectContaining({ runId: failed.runId, state: 'failed' }), reason: 'preparation-failed',
+      }))
+
+      unsubscribe()
+      f.runtime.stop()
+      const restarted = f.owner()
+      await restarted.start(true)
+      await restarted.refresh()
+      expect(await restarted.listLatestOccurrences({ planIds: [plan.id] })).toEqual([
+        expect.objectContaining({ claim: expect.objectContaining({ runId: failed.runId, state: 'failed' }), reason: 'preparation-failed' }),
+      ])
+      expect(await f.rows()).toEqual([failed])
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.runs.size).toBe(0)
+      expect(f.onError).not.toHaveBeenCalled()
+      expect((await restarted.plans.get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null
+        : firstDueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+      expect(restarted.getSettledForegroundPhase()).toBe(repeat === 'once' ? 'idle' : 'scheduled')
+    } finally { unsubscribe(); await f.close() }
+  },
+)
+
 test('publishes every advanced cursor while the first newly claimed task is still preparing', async () => {
   const f = fixture(), preparing = deferred(), release = deferred()
   const launch = f.start.getMockImplementation()!
