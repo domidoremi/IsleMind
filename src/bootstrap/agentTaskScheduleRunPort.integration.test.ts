@@ -2831,13 +2831,62 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true]
   }, 10_000,
 )
 
+test.each(['committed', 'taken-over'] as const)(
+  'a failed preparation receipt retry at expiry leaves a %s revision untouched', async change => {
+    const f = await fixture()
+    const error = new Error('Lost preparation receipt at expiry')
+    try {
+      const first = await f.coordinator('receipt-writer'), peer = await f.coordinator('receipt-peer')
+      const compare = first.claims.compareAndSet
+      let failedWrite = false
+      let retained: Awaited<ReturnType<typeof first.claims.readOccurrence>> = null
+      jest.spyOn(first.claims, 'compareAndSet').mockImplementation(async (...args) => {
+        const [expected, update] = args
+        if (update.state === 'failed' && update.reason === 'preparation-failed' && !failedWrite) {
+          failedWrite = true
+          if (change === 'committed') await compare(...args)
+          f.setNow(dueAt + 100)
+          if (change === 'taken-over') await peer.scheduler.tick()
+          retained = await peer.claims.readOccurrence(expected.id)
+          throw error
+        }
+        const saved = await compare(...args)
+        if (update.state === 'dispatching') executionResources.setPressure(true)
+        return saved
+      })
+      await expect(first.scheduler.tick()).rejects.toBe(error)
+      const [row] = await f.claims()
+      expect(failedWrite).toBe(true)
+      expect(retained).not.toBeNull()
+      expect(await first.claims.readOccurrence(row.id)).toEqual(retained)
+      expect(row).toMatchObject(change === 'committed'
+        ? { state: 'failed', reason: 'preparation-failed' }
+        : { state: 'needs-review', reason: 'missing-run' })
+
+      executionResources.setPressure(false)
+      await f.reopen()
+      f.setNow(dueAt + 201)
+      const restarted = await f.coordinator('receipt-guard-reopened')
+      expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+      expect(await f.claims()).toEqual([row])
+      expect(await f.persistence().list(asAssistantRunId(row.runId))).toEqual([])
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).not.toHaveBeenCalled()
+    } finally {
+      executionResources.setPressure(false)
+      await f.dispose()
+    }
+  }, 10_000,
+)
+
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
-  (['claimed', 'dispatching'] as const).map(stage => ({ repeat, stage }))))(
+  (['claimed', 'dispatching', 'expired-dispatching'] as const).map(stage => ({ repeat, stage }))))(
   'real $repeat preparation refusal survives a transient $stage settlement write failure without replay', async ({ repeat, stage }) => {
     const f = await fixture('succeeded', false, repeat)
     const error = new Error('Controlled preparation receipt write failure')
+    const state = { active: true, foreground: true }, controller = new AbortController()
     try {
-      const first = await f.coordinator()
+      const first = await f.coordinator('preparation-receipt-original', state)
       let failedWrite = false
       if (stage === 'claimed') {
         mockProviderAvailable = false
@@ -2852,6 +2901,11 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
           const [, update] = args
           if (update.state === 'failed' && update.reason === 'preparation-failed' && !failedWrite) {
             failedWrite = true
+            if (stage === 'expired-dispatching') {
+              f.setNow(dueAt + 100)
+              state.foreground = false
+              controller.abort()
+            }
             throw error
           }
           const saved = await compare(...args)
@@ -2860,7 +2914,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
         })
       }
       let initialError: unknown
-      await first.scheduler.tick().catch(error => { initialError = error })
+      const result = await first.scheduler.tick({ signal: controller.signal }).catch(error => { initialError = error })
       expect(failedWrite).toBe(true)
       expect(f.stream).not.toHaveBeenCalled()
       executionResources.setPressure(false)
@@ -2872,6 +2926,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       const [failed] = await f.claims()
       expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
       expect(initialError).toBeUndefined()
+      expect(result).toMatchObject({ kind: stage === 'expired-dispatching' ? 'cancelled' : 'processed', accepted: 0 })
       expect(f.start).toHaveBeenCalledTimes(1)
       expect(f.stream).not.toHaveBeenCalled()
       expect(await f.persistence().list(asAssistantRunId(failed.runId))).toEqual([])
