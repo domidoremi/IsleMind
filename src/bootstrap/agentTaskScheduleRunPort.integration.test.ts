@@ -559,6 +559,44 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [
   } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
 }, 10_000)
 
+test.each(['valid', 'missing message', 'invalid answer selection'] as const)('scheduled operation discovery validates but does not capture history: %s', async history => {
+  const f = await fixture()
+  const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
+  const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
+  try {
+    await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 2, updatedAt: dueAt - 1,
+      messages: [{ id: 'root', role: 'assistant', status: 'done', content: 'Earlier reply', timestamp: dueAt - 2 },
+        { id: 'alt', role: 'assistant', status: 'done', content: 'Alternate reply', timestamp: dueAt - 1, answerVersionOf: 'root' }],
+      answerVersionSelections: { root: 'alt' } })
+    if (history === 'missing message') {
+      await mockDatabase.run('DELETE FROM conversation_message_records WHERE conversationId = ? AND ordinal = 1', [plan.conversationId])
+    } else if (history === 'invalid answer selection') {
+      await mockDatabase.run("UPDATE conversation_record_state SET stateJson = json_set(stateJson, '$.answerVersionSelections.root', 'missing') WHERE conversationId = ?", [plan.conversationId])
+    }
+    f.release.resolve(undefined)
+    const first = await f.coordinator(), tick = await first.scheduler.tick()
+    const [claim] = await f.claims()
+    expect(read).toHaveBeenCalledTimes(1)
+    if (history === 'valid') {
+      expect(tick.accepted).toBe(1)
+      expect((await f.waitForTerminal(claim.runId)).status).toBe('succeeded')
+      const source = jest.mocked(createConversationModelOperationSession).mock.calls[0][0].conversation
+      expect(source.messages).toEqual([])
+      expect(source.answerVersionSelections).toBeUndefined()
+      expect(f.stream.mock.calls[0][0].messages).toEqual([expect.objectContaining({ text: plan.text })])
+      expect((await conversations.loadRecord(plan.conversationId))?.messages.map(message => message.id)).toEqual(['root', 'alt'])
+    } else {
+      expect(tick.accepted).toBe(0)
+      expect(claim).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(createConversationModelOperationSession).not.toHaveBeenCalled()
+      expect(f.stream).not.toHaveBeenCalled()
+      expect(await agentTaskRuntime.get(claim.runId)).toBeUndefined()
+    }
+  } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
+}, 10_000)
+
 test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {
   const f = await fixture()
   try {
@@ -2645,6 +2683,11 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     const admissionDefinitionReads = 2
     const conversationMessages = 128, conversationMessageTextLength = 512
     const admissionConversationReads = 1, admissionConversationSummaryReads = 1
+    const operationCatalogReads = 1, operationConversationMessages = 0
+    const empty = createModelOperationCatalogSnapshot([])
+    if (!empty.ok) throw new Error(empty.message)
+    const emptyCatalog = { snapshot: empty.snapshot, manifests: [], taggedPrompt: '' }
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected host operation') }
     const managementSavedPlans = 100, managementPageSize = 20, managementPeerTextLength = 1024
     const page = { planIds: [plan.id], order: 'plan-revision' } as const
     const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = [], interruptedReconciliation: number[] = [], planManagement: number[] = []
@@ -2690,11 +2733,17 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         f.release.resolve(undefined)
         let definitionReads = 0
         mockDefinitionRead = id => { definitionReads++; return definitions.get(id) }
+        let catalogs = 0
+        jest.mocked(createConversationModelOperationSession).mockImplementation(input => realOperations.createConversationModelOperationSession(input, {
+          createCatalog: async () => { catalogs++; return { ok: true, catalog: emptyCatalog } },
+          executeExternal: unexpected, executeInternal: unexpected, declinePendingTask: unexpected, createRagRuntime: unexpected, now: f.now,
+        }))
         global.gc?.()
         const before = process.memoryUsage(), started = performance.now()
         const admitted = await first.scheduler.tick()
         const admissionMs = performance.now() - started
         const readsAtAdmission = definitionReads
+        const catalogsAtAdmission = catalogs
         const conversationReads = read.mock.calls.length, summaryReads = recheck.mock.calls.length
         const [latest] = await first.claims.listLatestOccurrences(page)
         if (admitted.accepted !== 1 || latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
@@ -2760,11 +2809,19 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         expect(recheck).toHaveBeenCalledTimes(summaryReads)
         expect(read.mock.calls[0][0]).toBe(plan.conversationId)
         expect(recheck.mock.calls[0][0]).toBe(plan.conversationId)
+        const full = read.mock.results[0]
+        if (full.type !== 'return') throw new Error('Missing source conversation read')
+        const loaded = await full.value
+        expect(loaded?.messages).toHaveLength(conversationMessages)
+        expect(loaded?.messages.every((message, index) => message.id === 'host-message-' + index
+          && message.role === (index % 2 === 0 ? 'user' : 'assistant') && message.content.length === conversationMessageTextLength)).toBe(true)
+        expect(catalogsAtAdmission).toBe(operationCatalogReads)
+        expect(catalogs).toBe(catalogsAtAdmission)
+        expect(createConversationModelOperationSession).toHaveBeenCalledTimes(1)
         const source = jest.mocked(createConversationModelOperationSession).mock.calls[0][0].conversation
         expect(source.id).toBe(plan.conversationId)
-        expect(source.messages).toHaveLength(conversationMessages)
-        expect(source.messages.every((message, index) => message.id === 'host-message-' + index
-          && message.role === (index % 2 === 0 ? 'user' : 'assistant') && message.content.length === conversationMessageTextLength)).toBe(true)
+        expect(source.messages).toHaveLength(operationConversationMessages)
+        expect(source.answerVersionSelections).toBeUndefined()
         expect(latest.previousResult).toBeUndefined()
         expect(terminal.status).toBe('succeeded')
         expect(beforeRestart).toMatchObject({ occurrence: latest.occurrence,
@@ -2801,6 +2858,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
       definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads,
       conversationSource: 'sqlite', conversationMessages, conversationMessageTextLength, admissionConversationReads, admissionConversationSummaryReads,
+      operationPreparation: 'session-with-empty-catalog', operationCatalogReads, operationConversationMessages,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })

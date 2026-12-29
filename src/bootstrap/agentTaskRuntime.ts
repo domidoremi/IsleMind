@@ -65,9 +65,17 @@ function assertSourceConversation(conversation: { id: string } | undefined, sche
   }
 }
 
+async function loadTaskConversation(conversationId: string, scheduled?: AgentTaskScheduledStartOptions) {
+  // Keep the repository's full integrity checks, including answer versions.
+  // Task requests have their own messages: never freeze or retain the source
+  // transcript in an operation session, even while awaiting confirmation.
+  const record = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
+  assertSourceConversation(record, scheduled)
+  return { ...record, messages: [], answerVersionSelections: undefined }
+}
+
 async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
-  const conversation = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
-  assertSourceConversation(conversation, scheduled)
+  const conversation = await loadTaskConversation(conversationId, scheduled)
   const resourceRevision = scheduled && conversationResourceScopeRevision(conversation)
   const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
@@ -77,7 +85,7 @@ async function executionBinding(conversationId: string, definition: AgentDefinit
   const session = await createConversationModelOperationSession({ conversation: scopedConversation, provider, settings })
   const gateway = createProviderGateway([createProviderRuntimeAdapter({ provider, settings })])
   const runtime = bindAssistantRuntimeGateway(gateway)
-  return { conversation, resourceRevision, provider, settings, session, runtime, gateway }
+  return { resourceRevision, provider, settings, session, runtime, gateway }
 }
 
 function agentResolver(conversationId: string): AssistantAgentResolver {

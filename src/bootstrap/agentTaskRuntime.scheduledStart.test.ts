@@ -126,6 +126,27 @@ test('manual start keeps a fresh UUID, normal session and bound Harness', async 
   expect(mockGateway.stream).not.toHaveBeenCalled()
 })
 
+test.each(['manual', 'scheduled'])('%s Agent operation discovery keeps the source settings but no transcript or answer selection', async mode => {
+  const source = { id: input.conversationId, title: 'Fixture source', providerId: 'other-provider', model: 'other-model',
+    temperature: 0.5, maxTokens: 512, createdAt: 1, updatedAt: 2, systemPrompt: 'Fixture prompt',
+    toolDeclarationModeOverride: 'auto' as const, enabledTools: ['rag:context_pack'], knowledgeSources: ['fixture-knowledge'],
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', tools: 'selected', knowledge: 'selected' } as const,
+    messages: [{ id: 'reply', role: 'assistant' as const, status: 'done' as const, timestamp: 2, content: 'Unrelated source message' }],
+    answerVersionSelections: { reply: 'reply' } }
+  jest.mocked(conversationPersistence.loadRecord).mockResolvedValueOnce(source)
+  jest.mocked(conversationPersistence.loadResourceSummary).mockResolvedValueOnce(source)
+  await agentTaskRuntime.start(input, mode === 'scheduled' ? scheduledOptions() : undefined)
+  const captured = jest.mocked(createConversationModelOperationSession).mock.calls[0][0].conversation
+  expect(captured.messages).toEqual([])
+  expect(captured.answerVersionSelections).toBeUndefined()
+  expect(captured).toMatchObject({ id: source.id, title: source.title, systemPrompt: source.systemPrompt, toolDeclarationModeOverride: 'auto',
+    enabledTools: source.enabledTools, knowledgeSources: source.knowledgeSources, resourceScopeOverride: source.resourceScopeOverride,
+    providerId: 'fixture-provider', model: 'fixture-model' })
+  expect(source.messages[0].content).toBe('Unrelated source message')
+  expect(source.answerVersionSelections).toEqual({ reply: 'reply' })
+  expect(mockHarnessStart.mock.calls[0][0].request.messages).toEqual([expect.objectContaining({ text: 'inspect the fixture' })])
+})
+
 test('manual background start retains explicit opt-in before Harness admission', async () => {
   await agentTaskRuntime.start({ ...input, background: true })
   expect(assistantExecutionHost.enableBackground).toHaveBeenCalledTimes(1)
