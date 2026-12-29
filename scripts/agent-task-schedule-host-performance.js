@@ -21,7 +21,8 @@ const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-hos
   'src/modules/assistant-runtime/adapters/sqliteAgentDefinitionRepository.ts',
   'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
   'src/modules/conversations/adapters/sqliteConversationRepository.ts',
-  'src/modules/conversations/domain/conversationContextPolicy.ts',
+  'src/modules/conversations/application/conversationScenePlan.ts',
+  'src/modules/conversations/domain/conversationScenePlan.ts',
   'src/platform/storage/expoSqliteDatabase.ts']
 
 function collectScenarios(output) {
@@ -94,7 +95,7 @@ function runHostBenchmark() {
       history: '500 later deadlines on the prior revision after clock rollback; 500 results across ten other plans',
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
       definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes digest verification and two SQLite reads and decodes, including the pre-dispatch recheck',
-      conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only recheck before dispatch',
+      conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only resource scope recheck before dispatch',
       preparation: 'synthetic settings, operation session, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',

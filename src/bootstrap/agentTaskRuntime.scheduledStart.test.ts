@@ -52,7 +52,7 @@ jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
 jest.mock('./executionResources', () => ({ assertExecutionResourcesAvailable: jest.fn() }))
 jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: jest.fn() }))
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: jest.fn(() => ({})) }))
-jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadRecord: jest.fn(), loadContextSummary: jest.fn() } }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadRecord: jest.fn(), loadResourceSummary: jest.fn() } }))
 jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: jest.fn() }))
 jest.mock('./contextPacking', () => ({ packChatMessages: jest.fn() }))
 jest.mock('./documentLibrary', () => ({ documentLibrary: { create: jest.fn() } }))
@@ -100,9 +100,7 @@ beforeEach(() => {
   mockHydrateProviderKey.mockReset().mockResolvedValue({ id: 'fixture-provider', name: 'Fixture', type: 'openai', enabled: true } as AIProvider)
   jest.mocked(agentDefinitionManagement.get).mockReset().mockResolvedValue(definition)
   jest.mocked(conversationPersistence.loadRecord).mockReset().mockResolvedValue({ id: input.conversationId } as NonNullable<Awaited<ReturnType<typeof conversationPersistence.loadRecord>>>)
-  jest.mocked(conversationPersistence.loadContextSummary).mockReset().mockResolvedValue({
-    id: input.conversationId, title: 'Synthetic source', providerId: null, model: null,
-  })
+  jest.mocked(conversationPersistence.loadResourceSummary).mockReset().mockResolvedValue({ id: input.conversationId })
   jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(unscopedSession)
   jest.mocked(readApplicationDataRecord).mockReset().mockResolvedValue([])
   jest.mocked(getModelConfig).mockReset().mockReturnValue({ id: 'fixture-model', contextWindow: 8192, defaultMaxTokens: 128 } as ReturnType<typeof getModelConfig>)
@@ -113,7 +111,7 @@ beforeEach(() => {
 test('manual start keeps a fresh UUID, normal session and bound Harness', async () => {
   const result = await agentTaskRuntime.start({ ...input, taskKind: 'research' })
   expect(agentDefinitionManagement.get).toHaveBeenCalledTimes(1)
-  expect(conversationPersistence.loadContextSummary).not.toHaveBeenCalled()
+  expect(conversationPersistence.loadResourceSummary).not.toHaveBeenCalled()
   expect(Crypto.randomUUID).toHaveBeenCalledTimes(1)
   expect(result.id).toBe('run-manual-fixture')
   expect(bindAssistantRuntimeGateway).toHaveBeenCalledWith(mockGateway)
@@ -144,7 +142,7 @@ test('scheduled start uses the pinned revision and fixed run ID without UUID or 
   expect(agentDefinitionManagement.get).toHaveBeenCalledWith(input.agentId)
   expect(scheduled.assertCurrent).toHaveBeenCalledTimes(1)
   expect(conversationPersistence.loadRecord).toHaveBeenCalledTimes(1)
-  const recheck = jest.mocked(conversationPersistence.loadContextSummary)
+  const recheck = jest.mocked(conversationPersistence.loadResourceSummary)
   expect(recheck).toHaveBeenCalledTimes(1)
   expect(mockAssemble.mock.invocationCallOrder[0]).toBeLessThan(recheck.mock.invocationCallOrder[0])
   expect(recheck.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(scheduled.assertCurrent).mock.invocationCallOrder[0])
@@ -180,7 +178,7 @@ test.each(['absent', 'read failed'] as const)('only a successful lookup can conf
 
 test.each([
   ['loadRecord', 'absent'], ['loadRecord', 'read failed'],
-  ['loadContextSummary', 'absent'], ['loadContextSummary', 'read failed'],
+  ['loadResourceSummary', 'absent'], ['loadResourceSummary', 'read failed'],
 ] as const)('only a successful %s can confirm a missing source conversation (%s)', async (lookup, outcome) => {
   const onPreparationRejected = jest.fn(), scheduled = scheduledOptions({ onPreparationRejected })
   const read = jest.mocked(conversationPersistence[lookup])
@@ -193,7 +191,7 @@ test.each([
   expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
-test.each(['loadRecord', 'loadContextSummary'] as const)('an interrupted %s cannot confirm a missing conversation', async lookup => {
+test.each(['loadRecord', 'loadResourceSummary'] as const)('an interrupted %s cannot confirm a missing conversation', async lookup => {
   const controller = new AbortController(), onPreparationRejected = jest.fn()
   const scheduled = scheduledOptions({ signal: controller.signal, onPreparationRejected })
   const read = jest.mocked(conversationPersistence[lookup])
@@ -205,6 +203,18 @@ test.each(['loadRecord', 'loadContextSummary'] as const)('an interrupted %s cann
   expect(read).toHaveBeenCalledWith(input.conversationId, controller.signal)
   expect(scheduled.assertCurrent).not.toHaveBeenCalled()
   expect(onPreparationRejected).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})
+
+test('a resource change rejects the prepared session before dispatch without classifying a missing conversation', async () => {
+  const onPreparationRejected = jest.fn(), onAdmissionStarted = jest.fn()
+  const scheduled = scheduledOptions({ onPreparationRejected, onAdmissionStarted })
+  jest.mocked(conversationPersistence.loadResourceSummary).mockResolvedValueOnce({ id: input.conversationId,
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }, knowledgeSources: [] })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('resource scope has changed')
+  expect(onPreparationRejected.mock.calls).toEqual([['conversation-scope-changed']])
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(onAdmissionStarted).not.toHaveBeenCalled()
   expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 

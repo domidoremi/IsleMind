@@ -85,7 +85,7 @@ jest.mock('./conversationModelOperationRuntime', () => ({ createConversationMode
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: async (id: string) => ({ id }),
-  loadContextSummary: async (id: string) => ({ id, title: 'Synthetic source', providerId: null, model: null }),
+  loadResourceSummary: async (id: string) => ({ id }),
 } }))
 jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: async () => [] }))
 jest.mock('./contextPacking', () => ({ packChatMessages: (input: { messages: unknown[] }) => ({ messages: input.messages }) }))
@@ -527,7 +527,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [
   const f = await fixture('succeeded', false, repeat)
   const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
   const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
-  const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
+  const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
   try {
     await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
       systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [] })
@@ -1913,7 +1913,7 @@ test.each([
   const f = await fixture('succeeded', false, 'once', { analysisOnly })
   const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
   const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
-  const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
+  const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
   try {
     await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
       systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [],
@@ -1941,6 +1941,62 @@ test.each([
     expect(execute).not.toHaveBeenCalled()
   } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
 })
+
+test.each([
+  { repeat: 'once', change: 'tools' }, { repeat: 'daily', change: 'knowledge' },
+  { repeat: 'weekly', change: 'none' }, { repeat: 'once', change: 'unrelated' },
+] as const)('a $repeat task rechecks source permissions changed during preparation: $change', async ({ repeat, change }) => {
+  const f = await fixture('succeeded', false, repeat, { analysisOnly: change === 'knowledge' })
+  const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
+  const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
+  const rag = KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id
+  const source = { id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+    systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [],
+    enabledTools: [rag, 'sample-note'], knowledgeSources: ['integration-source', 'other-source'],
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected', tools: 'selected' } as const }
+  try {
+    await conversations.save(source)
+    const stream = f.stream.getMockImplementation()!
+    const execute = bindConfirmationOperation(f, true)
+    const prepare = jest.mocked(createConversationModelOperationSession).getMockImplementation()!
+    jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async input => {
+      const session = await prepare(input)
+      await conversations.save({ ...source, title: 'Renamed', updatedAt: dueAt,
+        messages: [{ id: 'new', role: 'user', status: 'done', content: 'Synthetic edit', timestamp: dueAt }],
+        enabledTools: change === 'tools' ? [rag] : ['sample-note', rag],
+        knowledgeSources: change === 'knowledge' ? ['other-source'] : ['other-source', 'integration-source'],
+        resourceScopeOverride: change === 'none' ? { ...source.resourceScopeOverride, tools: 'none' } : source.resourceScopeOverride })
+      return session
+    })
+    f.stream.mockImplementationOnce(stream)
+    f.release.resolve(undefined)
+    const owner = await f.coordinator()
+    const tick = await owner.scheduler.tick()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(recheck).toHaveBeenCalledTimes(1)
+    const [claim] = await f.claims()
+    if (change === 'unrelated') {
+      expect(tick.accepted).toBe(1)
+      expect((await f.waitForTerminal(claim.runId)).status).toBe('succeeded')
+      expect(f.stream.mock.calls[0][0].toolDefinitions?.map(tool => tool.operationId)).toEqual([rag, 'sample-note'])
+    } else {
+      expect(tick).toMatchObject({ accepted: 0, needsReview: 0 })
+      expect(claim).toMatchObject({ state: 'failed', reason: 'conversation-scope-changed' })
+      expect(await agentTaskRuntime.get(claim.runId)).toBeUndefined()
+      expect(f.stream).not.toHaveBeenCalled()
+      await f.reopen()
+      const restarted = await f.coordinator('after-resource-change')
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      const [feedback] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+      expect(feedback.reason).toBe('conversation-scope-changed')
+      expect(await f.claims()).toEqual([claim])
+      const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+      expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+    }
+    expect(execute).not.toHaveBeenCalled()
+  } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
+}, 10_000)
 
 test.each([true, false])('manual resume after restart keeps original scheduled declarations (analysisOnly: %s)', async analysisOnly => {
   const f = await fixture('succeeded', false, 'once', { analysisOnly })
@@ -2597,7 +2653,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       const f = await fixture('succeeded', false, 'daily')
       const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
       const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
-      const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
+      const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
       try {
         const first = await f.coordinator('host-baseline-owner')
         const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })

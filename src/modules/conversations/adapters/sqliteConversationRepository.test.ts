@@ -1180,6 +1180,9 @@ describe('addressed conversation context summaries through host SQLite', () => {
     const { native, repository, queries } = referenceDatabase()
     const selected = referenceRecord('selected')
     selected.contextPolicyOverride = { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.65 }
+    selected.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', tools: 'selected', knowledge: 'none' }
+    selected.enabledTools = ['synthetic-tool']
+    selected.knowledgeSources = []
     const other = { ...referenceRecord('other', 2), providerId: null, model: null, routingPlan: undefined }
     try {
       await repository.replaceAll([selected, other])
@@ -1188,6 +1191,13 @@ describe('addressed conversation context summaries through host SQLite', () => {
       expect(await repository.loadContextSummary(selected.id)).toStrictEqual({
         id: selected.id, title: selected.title, providerId: selected.providerId, model: selected.model,
         contextPolicyOverride: selected.contextPolicyOverride,
+      })
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).not.toMatch(/conversation_message_records|messageJson|payloadJson/i)
+      queries.length = 0
+      expect(await repository.loadResourceSummary(selected.id)).toStrictEqual({
+        id: selected.id, resourceScopeOverride: selected.resourceScopeOverride,
+        enabledTools: selected.enabledTools, knowledgeSources: [],
       })
       expect(queries).toHaveLength(1)
       expect(queries[0]).not.toMatch(/conversation_message_records|messageJson|payloadJson/i)
@@ -1223,13 +1233,15 @@ describe('addressed conversation context summaries through host SQLite', () => {
       native.query('UPDATE conversation_record_state SET messageCount = -1 WHERE conversationId = ?').run('invalid-count')
       native.query("UPDATE conversation_record_state SET stateJson = json_remove(stateJson, '$.title') WHERE conversationId = ?").run('missing-title')
       expect(await repository.loadContextSummary('absent')).toBeUndefined()
+      expect(await repository.loadResourceSummary('absent')).toBeUndefined()
       for (const id of ids) {
         await expect(repository.loadContextSummary(id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+        await expect(repository.loadResourceSummary(id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
       }
     } finally { native.close() }
   })
 
-  it('passes cancellation to the queued read and stops before decoding a late result', async () => {
+  it.each(['loadContextSummary', 'loadResourceSummary'] as const)('%s passes cancellation to the queued read and stops before decoding a late result', async lookup => {
     const { native, repository, queries, provider } = referenceDatabase()
     const controller = new AbortController()
     try {
@@ -1243,9 +1255,9 @@ describe('addressed conversation context summaries through host SQLite', () => {
         controller.abort()
         return row
       }
-      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(repository[lookup]('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
       queries.length = 0
-      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(repository[lookup]('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
       expect(queries).toEqual([])
     } finally { native.close() }
   })

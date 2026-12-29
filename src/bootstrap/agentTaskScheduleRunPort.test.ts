@@ -134,7 +134,7 @@ test('reports a rejected preparation before the Harness boundary without retryin
   expect(f.start).toHaveBeenCalledTimes(1)
 })
 
-test.each(['agent-unavailable', 'conversation-unavailable'] as const)('retains %s when backgrounding interrupts preparation', async reason => {
+test.each(['agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('retains %s when backgrounding interrupts preparation', async reason => {
   const f = fixture(), controller = new AbortController()
   f.start.mockImplementationOnce(async (_input, scheduled) => {
     scheduled?.onPreparationRejected?.(reason)
@@ -147,7 +147,7 @@ test.each(['agent-unavailable', 'conversation-unavailable'] as const)('retains %
   })
 })
 
-test.each(['agent-unavailable', 'conversation-unavailable'] as const)('a late %s cannot prove non-admission once Harness was invoked', async reason => {
+test.each(['agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('a late %s cannot prove non-admission once Harness was invoked', async reason => {
   const f = fixture(), error = new Error('Synthetic lost reply')
   f.start.mockImplementationOnce(async (_input, scheduled) => {
     await scheduled?.assertCurrent()

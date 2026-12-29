@@ -2,6 +2,7 @@ import * as Crypto from 'expo-crypto'
 import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, throwIfAborted, type AssistantRunId, type ChatRequest } from '@/core'
 import { agentDefinitionDigest, freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
 import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assistant-runtime'
+import { conversationResourceScopeRevision } from '@/modules/conversations'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
 import type { AgentTaskBindingFailure } from '@/modules/tasks'
@@ -67,6 +68,7 @@ function assertSourceConversation(conversation: { id: string } | undefined, sche
 async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
   const conversation = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
   assertSourceConversation(conversation, scheduled)
+  const resourceRevision = scheduled && conversationResourceScopeRevision(conversation)
   const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
   assertAgentModelBinding(provider, freezeAgentDefinition(definition))
@@ -75,7 +77,7 @@ async function executionBinding(conversationId: string, definition: AgentDefinit
   const session = await createConversationModelOperationSession({ conversation: scopedConversation, provider, settings })
   const gateway = createProviderGateway([createProviderRuntimeAdapter({ provider, settings })])
   const runtime = bindAssistantRuntimeGateway(gateway)
-  return { conversation, provider, settings, session, runtime, gateway }
+  return { conversation, resourceRevision, provider, settings, session, runtime, gateway }
 }
 
 function agentResolver(conversationId: string): AssistantAgentResolver {
@@ -169,10 +171,14 @@ export const agentTaskRuntime = {
       const current = await agentDefinitionManagement.get(input.agentId)
       throwIfAborted(scheduled.signal)
       if (JSON.stringify(current) !== JSON.stringify(definition)) rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
-      // The source can be removed while preparing the task. Recheck without
-      // loading its transcript a second time, before marking dispatch started.
-      const source = await conversationPersistence.loadContextSummary(input.conversationId, scheduled.signal)
+      // Discovery can outlive a resource edit. Recheck the frozen session's
+      // source before dispatch without reading the transcript a second time.
+      const source = await conversationPersistence.loadResourceSummary(input.conversationId, scheduled.signal)
       assertSourceConversation(source, scheduled)
+      if (conversationResourceScopeRevision(source) !== prepared.resourceRevision) {
+        scheduled.onPreparationRejected?.('conversation-scope-changed')
+        throw new Error('The scheduled conversation resource scope has changed')
+      }
       // A known resource refusal belongs to this occurrence, not an uncertain
       // launch. Admission can also close while the dispatch barrier is written.
       assertExecutionResourcesAvailable()

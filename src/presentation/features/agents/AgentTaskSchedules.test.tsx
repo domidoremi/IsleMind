@@ -240,6 +240,7 @@ it.each([
   ['preparation-failed', 'agentTasks.activityState.notExecuted'],
   ['agent-unavailable', 'agentSchedules.reason.agent-unavailable'],
   ['conversation-unavailable', 'agentSchedules.reason.conversation-unavailable'],
+  ['conversation-scope-changed', 'agentSchedules.reason.conversation-scope-changed'],
 ] as const)('shows %s without offering a nonexistent run', async (reason, message) => {
   const value = plan(), latest = snapshot(value, { state: 'failed', reason })
   const fx = fixture([value], [latest]), open = jest.fn()

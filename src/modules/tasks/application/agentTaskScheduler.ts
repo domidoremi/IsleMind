@@ -21,7 +21,9 @@ export interface AgentTaskSchedulerClaim {
   readonly state: AgentTaskSchedulerClaimState
 }
 
-export const AGENT_TASK_PREPARATION_FAILURES = ['preparation-failed', 'agent-unavailable', 'conversation-unavailable'] as const
+export const AGENT_TASK_PREPARATION_FAILURES = [
+  'preparation-failed', 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed',
+] as const
 export type AgentTaskPreparationFailure = typeof AGENT_TASK_PREPARATION_FAILURES[number]
 export type AgentTaskBindingFailure = Exclude<AgentTaskPreparationFailure, 'preparation-failed'>
 

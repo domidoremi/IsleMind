@@ -162,6 +162,9 @@ export function createSqliteAgentTaskScheduleStore(
       } }, { scope: CLAIM_SCOPE, version: 5,
       name: 'scheduled-conversation-failure-reason', async up() {
         // Older readers reject conversation-unavailable. Existing claims keep their original reason.
+      } }, { scope: CLAIM_SCOPE, version: 6,
+      name: 'scheduled-conversation-scope-failure-reason', async up() {
+        // Fence readers that do not recognize conversation-scope-changed, without rewriting older receipts.
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value

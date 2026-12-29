@@ -701,6 +701,7 @@
       "launch-unconfirmed": "Task startup was not confirmed. Review task history before any new request.",
       "agent-unavailable": "The task did not start because the scheduled agent changed or is unavailable. To continue, review the agent, remove the old schedule and create a new one.",
       "conversation-unavailable": "The task did not start because the source conversation was not found. To continue, remove the old schedule and create a new one in an available conversation.",
+      "conversation-scope-changed": "The task did not start because the tools or knowledge sources available to the source conversation changed during preparation. Check the conversation settings.",
       "plan-unavailable": "The plan changed or became unavailable. Review its current state."
     }
   },
