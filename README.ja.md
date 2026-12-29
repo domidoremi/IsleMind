@@ -45,12 +45,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.451.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.452.md)
 
 ### 現在のソースの主な変更
 
-- タスク一覧で保存済みのすべての予定を管理し、直近の結果を確認できます。元の会話を削除した予定も表示されます。
-- 実行依頼が送られる前に、待機中の単発タスクを取り下げられます。予定を削除しても実行履歴は残ります。
+- 元の会話が見つからずタスクを開始できなかった場合、予定に理由と再作成の方法が表示されます。
+- 実行準備中に会話のツールやナレッジの範囲が変わったことを開始前に検出した場合、古い設定でタスクを開始しません。
 
 ## ドキュメント
 

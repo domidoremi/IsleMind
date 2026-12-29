@@ -45,12 +45,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.451.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.452.md)
 
 ### What’s new in the source
 
-- Manage all saved plans and check their latest results in the task overview, even if the original conversation was deleted.
-- Withdraw a pending one-time task before dispatch. Removing a plan keeps its run history.
+- When a scheduled task can’t find its source conversation, the schedule explains why the task didn’t start and how to recreate the schedule.
+- If the pre-launch check finds that the conversation’s tools or knowledge sources changed during preparation, the scheduled task won’t start with the old settings.
 
 ## Documentation
 
