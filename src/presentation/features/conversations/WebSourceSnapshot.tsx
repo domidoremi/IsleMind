@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from 'react'
-import { View } from 'react-native'
+import { Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -15,6 +15,14 @@ interface SnapshotProps {
   reading?: SourceReadingSession
 }
 
+// Some providers reuse the raw address as the title. Show and copy it only via the filtered URL.
+export function capturedSourceTitle(citation?: MessageCitation) {
+  if (!citation) return undefined
+  const title = citation.title.trim()
+  if (citation.type === 'web' && (title === citation.url?.trim() || title === citation.sourceUri?.trim())) return undefined
+  return title ? citation.title : undefined
+}
+
 export function CapturedSourceSnapshot({ url, citation, children, reading }: SnapshotProps & { children?: ReactNode }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
@@ -27,7 +35,7 @@ export function CapturedSourceSnapshot({ url, citation, children, reading }: Sna
     <WorkspaceSurface role="reading" style={{ gap: 20 }}>
       <View style={{ gap: 10 }}>
         <Text style={[typography.label, { color: colors.textSecondary }]}>{t('source.capturedCitation')}</Text>
-        <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{citation?.title ?? (url ? new URL(url).hostname : t('source.source'))}</Text>
+        <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{capturedSourceTitle(citation) ?? (url ? new URL(url).hostname : t('source.source'))}</Text>
         {url ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{url}</Text> : null}
       </View>
       <Text selectable testID={web ? 'web-source-captured-excerpt' : undefined} style={[typography.body, { color: colors.text }]}>
@@ -38,8 +46,9 @@ export function CapturedSourceSnapshot({ url, citation, children, reading }: Sna
   </ScrollView>
 }
 
-export function WebSourceSnapshot({ url, citation, nativeFailure, onOpenExternal, context, reading }: SnapshotProps & {
+export function WebSourceSnapshot({ url, citation, nativeFailure, openingOriginal, onOpenExternal, context, reading }: SnapshotProps & {
   nativeFailure: boolean
+  openingOriginal?: boolean
   onOpenExternal?: () => Promise<void>
   context?: ReactNode
 }) {
@@ -49,10 +58,11 @@ export function WebSourceSnapshot({ url, citation, nativeFailure, onOpenExternal
   return <CapturedSourceSnapshot url={url} citation={citation} reading={reading}>
     <WorkspaceSurface role="support" style={{ gap: 10 }}>
       <Text style={[typography.label, { color: colors.text }]}>{t('source.previewUnavailable')}</Text>
-      <Text style={[typography.caption, { color: colors.textSecondary }]}>
+      {!url || nativeFailure || Platform.OS === 'web' ? <Text style={[typography.caption, { color: colors.textSecondary }]}>
         {t(!url ? 'taskWorkspace.source.originalUnavailable' : nativeFailure ? 'source.previewUnavailableMessage' : 'source.previewUnsupportedWebMessage')}
-      </Text>
-      {url && onOpenExternal ? <IsleButton compact label={t('source.openInBrowser')} tone="primary" onPress={() => void onOpenExternal()} style={{ alignSelf: 'flex-start' }} /> : null}
+      </Text> : null}
+      {url && onOpenExternal ? <IsleButton compact label={t('source.openInBrowser')} tone="primary" busy={openingOriginal}
+        disabled={openingOriginal} onPress={() => void onOpenExternal()} style={{ alignSelf: 'flex-start' }} /> : null}
     </WorkspaceSurface>
     {context}
   </CapturedSourceSnapshot>

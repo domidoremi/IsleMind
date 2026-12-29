@@ -2502,6 +2502,59 @@ test.each(['once', 'daily', 'weekly'] as const)(
       expect(f.stream).not.toHaveBeenCalled()
     } finally { application.stop(); await f.dispose() }
   }, 10_000)
+test.each([
+  { repeat: 'once', outcome: 'succeeded' },
+  { repeat: 'daily', outcome: 'failed' },
+  { repeat: 'weekly', outcome: 'succeeded' },
+] as const)('restart waits for the rolled-back $repeat settlement lease and recovers $outcome without replay', async ({ repeat, outcome }) => {
+  const f = await fixture(outcome, false, repeat)
+  const timers = new Map<() => void, number>(), onError = jest.fn()
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { ...agentTaskRuntime, start: f.start },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-settlement-recovery' }, onError,
+    setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
+  const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+  try {
+    const initial = await f.coordinator()
+    expect(await initial.scheduler.tick()).toMatchObject({ accepted: 1 })
+    const [claim] = await f.claims(), id = asAssistantRunId(claim.runId)
+    f.release.resolve(undefined)
+    await f.waitForExecution(0)
+    const terminal = await f.persistence().get(id), journal = await f.persistence().list(id)
+    expect(terminal?.status).toBe(outcome)
+    expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    // Simulate a process losing both the settlement write and cleanup access.
+    // Both writes roll back, retaining the lease until the reopened connection
+    // can take it over; its temporary trigger disappears with the old process.
+    await mockDatabase.exec(`CREATE TEMP TRIGGER reject_settlement AFTER UPDATE ON agent_task_schedule_claims
+      WHEN NEW.state IN ('succeeded', 'failed') OR NEW.leaseOwner IS NULL
+      BEGIN SELECT RAISE(ABORT, 'Synthetic settlement rollback'); END`)
+    await expect(initial.scheduler.tick()).rejects.toThrow('Scheduled result write and lease release failed.')
+    expect(await f.claims()).toEqual([claim])
+    expect(await mockDatabase.getFirst('SELECT leaseOwner, leaseExpiresAt FROM agent_task_schedule_claims WHERE id = ?', [claim.id]))
+      .toEqual({ leaseOwner: 'integration-owner', leaseExpiresAt: dueAt + 100 })
+
+    await f.reopen()
+    f.setNow(dueAt + 99)
+    await application.start(true)
+    expect(await latest()).toMatchObject({
+      claim: { id: claim.id, runId: claim.runId, state: claim.state }, reason: claim.reason, observationPending: true,
+    })
+    expect([...timers.values()]).toEqual([1])
+    f.setNow(dueAt + 100)
+    const [wake] = timers.keys()
+    wake()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(await f.claims()).toEqual([{ ...claim, state: outcome }])
+    expect((await latest()).observationPending).toBeUndefined()
+    expect(await f.persistence().get(id)).toEqual(terminal)
+    expect(await f.persistence().list(id)).toEqual(journal)
+    expect([...timers.values()]).toEqual(repeat === 'once' ? [] : [60_000])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
 
 test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
   const f = await fixture('succeeded', true)

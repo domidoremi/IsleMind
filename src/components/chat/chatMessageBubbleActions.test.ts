@@ -446,6 +446,40 @@ it('copies and continues a complete artifact with only its displayed next step',
   expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
 })
 
+it('copies the visible checklist but drafts only the pending action with its full URL', async () => {
+  const responseText = (visibleArtifact + '\n' + visibleEvidence).replace('- Owner: Alex; Next: Review the final draft.', [
+    '- [x] Next step: Publish the note',
+    '- [ ] Next step: Verify https://example.invalid/receipts/3 / Deadline: 2026/10/03',
+  ].join('\n'))
+  const assistantReply: Message = { ...message, responseText, toolCalls: [legacyArtifactTrace] }
+  const onApplyStarter = jest.fn()
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+  expect(await copyChatMessageWorkArtifact({ dialog, message: assistantReply, t })).toBe(true)
+  const handoff = jest.mocked(Clipboard.setStringAsync).mock.calls[0]?.[0]
+  expect(handoff).toContain('- [x] Next step: Publish the note')
+  expect(handoff).toContain('- [ ] Next step: Verify https://example.invalid/receipts/3 / Deadline: 2026/10/03')
+  continueChatMessageWorkArtifact({ dialog, message: assistantReply, onApplyStarter, t })
+  expect(onApplyStarter).toHaveBeenCalledTimes(1)
+  expect(onApplyStarter.mock.calls[0][0]).toContain('Verify https://example.invalid/receipts/3')
+  expect(onApplyStarter.mock.calls[0][0]).not.toMatch(/Publish|INTERNAL ARTIFACT FIXTURE/)
+})
+
+it('keeps a fully checked artifact copyable without offering the old step again', async () => {
+  const responseText = (visibleArtifact + '\n' + visibleEvidence).replace('- Owner:', '- [X] Owner:')
+  const assistantReply: Message = { ...message, responseText, toolCalls: [] }
+  const onApplyStarter = jest.fn()
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+  expect(await copyChatMessageWorkArtifact({ dialog, message: assistantReply, t })).toBe(true)
+  const handoff = jest.mocked(Clipboard.setStringAsync).mock.calls[0]?.[0]
+  expect(handoff).toContain('Executable actions: 0/1')
+  expect(handoff).toContain('Do not repeat')
+  expect(handoff).not.toContain('execute the primary next step')
+  continueChatMessageWorkArtifact({ dialog, message: assistantReply, onApplyStarter, t })
+  expect(onApplyStarter).not.toHaveBeenCalled()
+  continueChatAgentWorkflow({ dialog, message: { ...assistantReply, toolCalls: [legacyArtifactTrace] }, onApplyStarter, t })
+  expect(onApplyStarter.mock.calls[0][0]).toBe('messageBubble.continueWorkArtifactPrompt')
+})
+
 it('does not use a hidden evidence section to qualify a work artifact for continuation', () => {
   const onApplyStarter = jest.fn()
   const assistantReply: Message = { ...message, responseText: `${visibleArtifact}\n<think>\n${visibleEvidence}\n</think>` }

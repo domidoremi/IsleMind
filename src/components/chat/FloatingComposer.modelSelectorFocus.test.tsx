@@ -9,12 +9,16 @@ import type { ModelMenuItem } from './FloatingComposerSurfaces'
 import { ChatComposerRetentionContext } from './useChatWorkspaceRetention'
 
 const mockMeasureInWindow = jest.fn()
+const mockSelectorButton = {}
 let mockReasoningOptions: ReasoningEffort[] = []
 jest.mock('react-native', () => {
   const runtime = jest.requireActual('react-native')
   const React = require('react')
   const MockView = React.forwardRef((props: unknown, ref: unknown) => {
-    React.useImperativeHandle(ref, () => ({ measureInWindow: mockMeasureInWindow }))
+    React.useImperativeHandle(ref, () => ({
+      measureInWindow: mockMeasureInWindow,
+      contains: (target: unknown) => target === mockSelectorButton,
+    }))
     return React.createElement(runtime.View, props)
   })
   return new Proxy(runtime, {
@@ -208,6 +212,38 @@ it('keeps Web focus on mouse down and opens only after the click measures the se
   expect(input.onOpenModelPicker).not.toHaveBeenCalled()
 })
 
+it('keeps the Web selector through Shift+Tab and the menu focus trap without carrying it into another chat', async () => {
+  const { input, screen, finishMeasurement } = await mount('web')
+  const selector = screen.getByTestId('chat-model-selector')
+  await fireEvent(screen.getByTestId('composer'), 'blur', { relatedTarget: mockSelectorButton })
+  await screen.rerender(<FloatingComposer {...input} showModelSelector={false} />)
+  expect(screen.getByTestId('chat-model-selector')).toBe(selector)
+  expect(input.onCollapseTools).not.toHaveBeenCalled()
+  await fireEvent.press(selector)
+  await finishMeasurement()
+  // Native fireEvent stops at Pressable; send the bubbled Web focus event to its container.
+  await fireEvent(screen.getByTestId('composer'), 'blur', { target: mockSelectorButton, relatedTarget: {} })
+  expect(screen.getByTestId('focus-test-model-menu')).toBeTruthy()
+  expect(screen.getByTestId('chat-model-selector')).toBe(selector)
+  await screen.rerender(<FloatingComposer {...input} showModelSelector={false} conversation={{ ...input.conversation, id: 'other' }} />)
+  expect(screen.queryByTestId('chat-model-selector')).toBeNull()
+})
+
+it.each(['web', 'android'])('only retains focus for a Web transfer to the selector and releases it on exit (%s)', async platform => {
+  const { input, screen } = await mount(platform)
+  await fireEvent(screen.getByTestId('composer'), 'blur', { relatedTarget: mockSelectorButton })
+  await screen.rerender(<FloatingComposer {...input} showModelSelector={false} />)
+  if (platform === 'web') {
+    expect(screen.getByTestId('chat-model-selector')).toBeTruthy()
+    await fireEvent(screen.getByTestId('composer'), 'blur', { target: mockSelectorButton, relatedTarget: null })
+  }
+  expect(screen.queryByTestId('chat-model-selector')).toBeNull()
+  await screen.rerender(<FloatingComposer {...input} />)
+  await fireEvent(screen.getByTestId('composer'), 'blur', { relatedTarget: {} })
+  await screen.rerender(<FloatingComposer {...input} showModelSelector={false} />)
+  expect(screen.queryByTestId('chat-model-selector')).toBeNull()
+})
+
 it.each(['switch chats', 'open tools'])('ignores a late selector measurement after %s', async action => {
   const { input, screen, finishMeasurement } = await mount('android')
   await fireEvent.press(screen.getByTestId('chat-model-selector'))
@@ -343,6 +379,84 @@ it.each(['b:c', 'd:c'])('matches only the current provider/model identity for %s
 
   await screen.rerender(<FloatingComposer {...input} conversation={{ ...conversation, model: null }} />)
   expect(screen.getAllByRole('radio').map(choice => choice.props.accessibilityState.checked)).toEqual([false, false])
+})
+
+it.each(['web', 'android'])('retains the current model beyond the quick sample on %s and follows later choices', async platform => {
+  const provider: AIProvider = { id: 'gateway', name: 'Gateway', type: 'openai-compatible', apiKey: '', enabled: true,
+    models: Array.from({ length: 213 }, (_, index) => `supplier/model-${index}`), lastModelSyncStatus: 'ok' }
+  const conversation = { ...props().conversation, providerId: provider.id, model: provider.models[200] }
+  const onSwitchModel = jest.fn(() => true)
+  const { input, screen, finishMeasurement } = await mount(platform, {
+    conversation, provider, switchableProviders: [provider], onSwitchModel,
+  })
+
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  const checkedChoices = () => screen.getAllByRole('radio').filter(choice => choice.props.accessibilityState.checked)
+  expect(screen.getAllByRole('radio')).toHaveLength(24)
+  expect(checkedChoices()).toHaveLength(1)
+  expect(checkedChoices()[0]).toBe(screen.getAllByRole('radio')[0])
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  await fireEvent.press(checkedChoices()[0])
+  expect(onSwitchModel).toHaveBeenLastCalledWith(provider, provider.models[200], undefined)
+
+  for (const model of [provider.models[1], provider.models[201]]) {
+    await screen.rerender(<FloatingComposer {...input} conversation={{ ...conversation, model }} />)
+    expect(screen.getAllByRole('radio')).toHaveLength(24)
+    expect(checkedChoices()).toHaveLength(1)
+    await fireEvent.press(checkedChoices()[0])
+    expect(onSwitchModel).toHaveBeenLastCalledWith(provider, model, undefined)
+  }
+})
+
+it.each(['policy', 'deselected', 'removed', 'disabled'] as const)('removes a retained quick model when it becomes %s without changing the preference', async reason => {
+  const provider: AIProvider = { id: 'gateway', name: 'Gateway', type: 'openai-compatible', apiKey: '', enabled: true,
+    models: Array.from({ length: 25 }, (_, index) => `supplier/model-${index}`), lastModelSyncStatus: 'ok' }
+  const model = provider.models[24]
+  const conversation = { ...props().conversation, providerId: provider.id, model }
+  const onSwitchModel = jest.fn(() => true)
+  const { input, screen, finishMeasurement } = await mount('web', {
+    conversation, provider, switchableProviders: [provider], onSwitchModel,
+  })
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  expect(screen.getAllByRole('radio').filter(choice => choice.props.accessibilityState.checked)).toHaveLength(1)
+
+  const changed = reason === 'deselected' ? { ...provider, enabledModels: provider.models.slice(0, 24) }
+    : reason === 'removed' ? { ...provider, models: provider.models.slice(0, 24) }
+    : reason === 'disabled' ? { ...provider, enabled: false } : provider
+  await screen.rerender(<FloatingComposer {...input} provider={changed} switchableProviders={[changed]}
+    modelAccessSettings={reason === 'policy' ? { modelBlocklist: [model] } : undefined} />)
+  expect(screen.queryAllByRole('radio')).toHaveLength(reason === 'disabled' ? 0 : 24)
+  expect(screen.queryAllByRole('radio').some(choice => choice.props.accessibilityState.checked)).toBe(false)
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  expect(conversation.model).toBe(model)
+})
+
+it('keeps an active route distinct from its primary model outside the quick sample', async () => {
+  const provider: AIProvider = { id: 'gateway', name: 'Gateway', type: 'openai-compatible', apiKey: '', enabled: true,
+    models: Array.from({ length: 25 }, (_, index) => 'model-' + index), lastModelSyncStatus: 'ok' }
+  const primary = { providerId: provider.id, model: provider.models[24] }
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'saved', name: 'Work',
+    mode: 'fixed', primary, crossProvider: 'ask' }
+  const conversation = { ...props().conversation, ...primary, routingPlan: plan }
+  const onSwitchModel = jest.fn(() => true)
+  const { input, screen, finishMeasurement } = await mount('web', {
+    conversation, provider, switchableProviders: [provider], onSwitchModel,
+  })
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  expect(screen.getByRole('radio', { name: 'Work' })).toBeChecked()
+  const direct = screen.getAllByRole('radio', { name: 'Model' })
+  expect(direct).toHaveLength(24)
+  expect(direct.some(choice => choice.props.accessibilityState.checked)).toBe(false)
+  await fireEvent.press(direct[0])
+  expect(onSwitchModel).toHaveBeenCalledWith(provider, provider.models[0], undefined)
+
+  await screen.rerender(<FloatingComposer {...input} conversation={{ ...conversation, routingPlan: undefined }} />)
+  expect(screen.getAllByRole('radio')[0]).toBeChecked()
+  await fireEvent.press(screen.getAllByRole('radio')[0])
+  expect(onSwitchModel).toHaveBeenLastCalledWith(provider, primary.model, undefined)
 })
 
 it('preserves the Web middle and right mouse button defaults without opening a menu', async () => {

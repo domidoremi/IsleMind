@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
-import { Platform, View } from 'react-native'
+import { Platform, View, type GestureResponderEvent } from 'react-native'
+import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IslePressable, IsleInput, IsleSelect, useIsleDialog } from '@/components/ui/isle'
@@ -117,6 +118,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<string>()
   const canEditCopy = feedback === 'conflict' || feedback === 'copyFailed'
+  const copyPreviewFocus = useWebRevealFocus<Text>()
   const [references, setReferences] = useState<Record<'tools' | 'knowledge' | 'skills' | 'agents', SettingsReferenceOption[]>>({ tools: [], knowledge: [], skills: [], agents: [] })
   const [referenceState, setReferenceState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [referenceRefresh, setReferenceRefresh] = useState(0)
@@ -221,6 +223,22 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     setAdvancedOpen(false)
     replaceDraft({ form: agentDefinitionToForm(definition), mode, dirty: mode === 'new' })
   }
+  async function editCopy(event: GestureResponderEvent) {
+    const finishFocus = copyPreviewFocus.prepareFocusAfterReveal(event)
+    let copied = false
+    try {
+      await operation(async () => {
+        const current = draftRevision.current.form
+        if (!current || current.source !== form?.source) return
+        const { name, modelBinding: { providerId, modelId } } = current.source
+        const source = management.newDraft({ name, providerId, modelId })
+        // Keep the live fields, including edits since the view rendered. Saving is still explicit.
+        replaceDraft({ mode: 'new', dirty: true, form: { ...current, source } })
+        setFeedback('copyPreview')
+        copied = true
+      }, 'copyFailed')
+    } finally { finishFocus?.(copied ? 'agent-copy-preview' : undefined) }
+  }
   const update = (key: TextField, value: string) => {
     // Selectors also emit the current option. Only a real switch invalidates the reviewed binding.
     if ((key === 'providerId' || key === 'modelId') && draftRevision.current.form?.[key] === value) return
@@ -244,7 +262,8 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const providerOptions = providers.map((provider) => ({ value: provider.id, label: providerLabels.get(provider.id) ?? providerFallbackName }))
   if (form && !configuredProvider) providerOptions.unshift({ value: form.providerId, label: `${form.providerId} (${t('agents.unresolved')})` })
   const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Conflict') || feedback?.endsWith('Failed')
-  const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
+  const feedbackNotice = feedback ? <Text {...(Platform.OS === 'web' && feedback === 'copyPreview' ? { ref: copyPreviewFocus.targetRef, tabIndex: -1 } : {})}
+    accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
   // Advance from the last visible match, leaving the lookahead available to the next page.
   const nextPageCursor = items.length > PAGE_SIZE ? items[PAGE_SIZE - 1]?.id : undefined
@@ -324,15 +343,8 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       </View> : null}
       {feedbackNotice}
       <View style={rowsStyle}>
-        {canEditCopy ? <IsleButton label={t('agents.editCopy')} tone="primary" disabled={busy} onPress={() => { void operation(async () => {
-          const current = draftRevision.current.form
-          if (!current || current.source !== form.source) return
-          const { name, modelBinding: { providerId, modelId } } = current.source
-          const source = management.newDraft({ name, providerId, modelId })
-          // Keep the live fields, including edits made since the conflict. Saving is still explicit.
-          replaceDraft({ mode: 'new', dirty: true, form: { ...current, source } })
-          setFeedback('copyPreview')
-        }, 'copyFailed') }} /> : <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
+        {canEditCopy || mode === 'edit' ? <IsleButton label={t('agents.editCopy')} tone={canEditCopy ? 'primary' : 'soft'} disabled={busy} onPress={event => { void editCopy(event) }} /> : null}
+        {!canEditCopy ? <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
           if (referencesLoading) return
           void operation(async signal => {
           const reviewed = draftRevision.current
@@ -348,7 +360,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
             replaceDraft({ ...current, form: { ...current.form, source: saved }, mode: 'edit' })
           }
           setRefresh((value) => value + 1)
-        }, 'saveFailed', showSaveFeedback) }} />}
+        }, 'saveFailed', showSaveFeedback) }} /> : null}
         <IsleButton label={t(dirty ? 'common.cancel' : 'capabilityExperience.backToList')} disabled={busy} onPress={() => { void requestCloseDraft(() => undefined) }} />
       </View>
     </WorkspaceSurface>,

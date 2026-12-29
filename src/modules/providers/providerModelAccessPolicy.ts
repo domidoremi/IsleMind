@@ -13,6 +13,12 @@ export interface ProviderModelAccessSettings {
   modelBlocklist?: string[]
 }
 
+interface ProviderModelListOptions {
+  limit?: number
+  /** Keep an exact selectable ID outside the sample without increasing its size. */
+  retainModel?: string
+}
+
 export interface ProviderModelAccessPolicyDependencies {
   getProviderManualModels(provider: AIProvider): string[]
   getProviderPreferredModel(provider: AIProvider): string | undefined
@@ -34,7 +40,7 @@ export interface ProviderModelAccessPolicy {
   getPolicyAllowedProviderModels(
     provider: AIProvider,
     settings?: ProviderModelAccessSettings,
-    options?: { limit?: number },
+    options?: ProviderModelListOptions,
   ): string[]
   getPolicyPreferredProviderModel(provider: AIProvider, settings?: ProviderModelAccessSettings): string | undefined
   providerHasPolicyAllowedModel(provider: AIProvider, settings?: ProviderModelAccessSettings): boolean
@@ -146,25 +152,37 @@ function mergeRuntimeAliasAccessPolicy(requested: AccessPolicyDecision, upstream
   return upstream
 }
 
-function getPolicyAllowedProviderModels(provider: AIProvider, settings?: ProviderModelAccessInput['settings'], options: { limit?: number } = {}): string[] {
+function getPolicyAllowedProviderModels(provider: AIProvider, settings?: ProviderModelAccessInput['settings'], options: ProviderModelListOptions = {}): string[] {
   const limit = normalizeModelLimit(options.limit)
   const enforceAccessRules = hasProviderModelAccessRules(settings)
   const allowed: string[] = []
   const seen = new Set<string>()
   let checkChatCompatibility: ((model: string) => boolean) | undefined
-  const pushAllowed = (model: string | undefined): boolean => {
-    const normalized = model?.trim()
-    if (!normalized || seen.has(normalized)) return false
-    seen.add(normalized)
+  const isAllowed = (normalized: string): boolean => {
     if (!isProviderModelSelected(provider, normalized)) return false
     // Full enumeration reuses one lookup; a bounded sample can stop before scanning the detailed catalog.
     const chatCompatible = limit === undefined
       ? (checkChatCompatibility ??= dependencies.createProviderChatCompatibilityCheck(provider))(normalized)
       : dependencies.isProviderChatCompatibleModel(provider, normalized)
-    if (!chatCompatible) return false
-    if (enforceAccessRules && !resolveProviderModelAliasAccess({ provider, model: normalized, settings }).allowed) return false
+    return chatCompatible && (!enforceAccessRules || resolveProviderModelAliasAccess({ provider, model: normalized, settings }).allowed)
+  }
+  const pushAllowed = (model: string | undefined): boolean => {
+    const normalized = model?.trim()
+    if (!normalized) return false
+    // Past the limit, scan IDs only. An alias target usable at runtime isn't necessarily a listed choice.
+    if (limit !== undefined && allowed.length === limit) {
+      if (normalized !== options.retainModel) return false
+      if (isAllowed(normalized)) {
+        allowed.pop()
+        allowed.unshift(normalized)
+      }
+      return true
+    }
+    if (seen.has(normalized)) return false
+    seen.add(normalized)
+    if (!isAllowed(normalized)) return false
     allowed.push(normalized)
-    return limit !== undefined && allowed.length >= limit
+    return limit !== undefined && allowed.length === limit && (!options.retainModel || seen.has(options.retainModel))
   }
 
   const manualModels = dependencies.getProviderManualModels(provider)

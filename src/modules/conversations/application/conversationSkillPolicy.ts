@@ -89,6 +89,7 @@ export interface ConversationSkillPolicy {
   importSkill(raw: string): SkillImportResult
   applySkillStack(input: SkillApplyInput): SkillApplyResult
   extractSkillVariables(skill: SkillDefinition): string[]
+  renderSkillSystemPrompt(skill: SkillDefinition, variables: SkillSnapshot['variables']): string
   renderSkillTemplate(
     template: string,
     variables: Record<string, string | number | boolean>,
@@ -273,9 +274,7 @@ export function createConversationSkillPolicy(
     let expectedReplyFormat: string | undefined
 
     for (const skill of ordered) {
-      // Standard SKILL.md can contain code/templates; do not rewrite its {{...}}.
-      const renderedPrompt = (skill.tags.includes('format:agentskills')
-        ? skill.systemPrompt : renderSkillTemplate(skill.systemPrompt, variables)).trim()
+      const renderedPrompt = renderSkillSystemPrompt(skill, variables)
       if (renderedPrompt) {
         if (skill.stackPolicy === 'override') {
           promptParts.splice(0, promptParts.length, renderedPrompt)
@@ -386,6 +385,12 @@ export function createConversationSkillPolicy(
     return [...new Set([...explicit, ...templateNames])]
   }
 
+  function renderSkillSystemPrompt(skill: SkillDefinition, variables: SkillSnapshot['variables']): string {
+    // Standard SKILL.md can contain code/templates; do not rewrite its {{...}}.
+    return (skill.tags.includes('format:agentskills')
+      ? skill.systemPrompt : renderSkillTemplate(skill.systemPrompt, variables)).trim()
+  }
+
   function renderSkillTemplate(
     template: string,
     variables: Record<string, string | number | boolean>,
@@ -488,6 +493,7 @@ export function createConversationSkillPolicy(
     importSkill,
     applySkillStack,
     extractSkillVariables,
+    renderSkillSystemPrompt,
     renderSkillTemplate,
   })
 }

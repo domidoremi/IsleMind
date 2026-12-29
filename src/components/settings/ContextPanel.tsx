@@ -74,6 +74,7 @@ import { MemoryReviewSection } from '@/components/settings/MemoryReviewSection'
 import { ManualMemorySection } from '@/components/settings/ManualMemorySection'
 import { MemoryCorrectionSection } from '@/components/settings/MemoryCorrectionSection'
 import { saveManualMemory } from '@/bootstrap/manualMemory'
+import { MemoryBatchReview } from './MemoryBatchReview'
 import { SettingsSummaryStrip, type SettingsSummaryItem } from '@/components/settings/SettingsSummaryStrip'
 import { ContextSettingsLead } from '@/components/settings/theme-experiences/ContextSettingsExperiences'
 
@@ -848,7 +849,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
     }
   }
 
-  async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = pendingMemories, filtered = false) {
+  async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = filteredPendingMemories, filtered = false) {
     if (signal.aborted || !targetMemories.length || confirmingMemories) return
     const competing = findCompetingMemoryFacts(targetMemories)
     if (competing) {
@@ -860,20 +861,19 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       })
       return
     }
-    const targets = targetMemories.map(memory => ({
-      id: memory.id,
-      options: { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal },
-    }))
+    const targets = targetMemories.map(memory => ({ ...knowledgeMemoryReviewMutationOptions(memory, memories), signal }))
+    const reviewed = targets.map(target => target.expectedMemory)
     const review = beginMemoryReview(signal)
     if (!review) return
     try {
       let confirmed: boolean
       try {
         confirmed = await dialog.confirm({
-          title: t(filtered ? 'contextPanel.confirmFilteredPendingMemoriesTitle' : 'contextPanel.confirmPendingMemoriesTitle', { count: targetMemories.length }),
-          message: [t('contextPanel.confirmPendingMemoriesMessage'), ...targets.map(target => memoryReplacementMessage(target.options))]
+          title: t(filtered ? 'contextPanel.confirmFilteredPendingMemoriesTitle' : 'contextPanel.confirmPendingMemoriesTitle', { count: targets.length }),
+          message: [t('contextPanel.confirmPendingMemoriesMessage'), ...targets.map(memoryReplacementMessage)]
             .filter(Boolean).join('\n\n'),
-          confirmLabel: t(filtered ? 'contextPanel.confirmFilteredPendingMemories' : 'contextPanel.confirmPendingMemories', { count: targetMemories.length }),
+          renderBody: () => <MemoryBatchReview memories={reviewed} pageSize={memoryPreviewLimit} />,
+          confirmLabel: t(filtered ? 'contextPanel.confirmFilteredPendingMemories' : 'contextPanel.confirmPendingMemories', { count: targets.length }),
           cancelLabel: t('common.cancel'),
           tone: 'mint',
           signal: review.signal,
@@ -885,13 +885,13 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       if (signal.aborted || review.signal.aborted || !confirmed) return
       review.operation.phase = 'running'
       setConfirmingMemories(true)
-      const results = await Promise.allSettled(targets.map(target => knowledgeRepository.updateMemoryStatus(target.id, 'active', target.options)))
+      const results = await Promise.allSettled(targets.map(options => knowledgeRepository.updateMemoryStatus(options.expectedMemory.id, 'active', options)))
       const failed = results.find(result => result.status === 'rejected')
       if (signal.aborted) return
       if (failed?.status === 'rejected') throw failed.reason
       if (!await refreshAfterAssetWrite(signal)) return
       dialog.toast({
-        title: t('contextPanel.pendingMemoriesConfirmed', { count: targetMemories.length }),
+        title: t('contextPanel.pendingMemoriesConfirmed', { count: targets.length }),
         tone: 'mint',
         replaceKey: assetFeedbackKey,
       })
@@ -910,9 +910,10 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       let confirmed: boolean
       try {
         confirmed = await dialog.confirm({
-          title: t('contextPanel.rejectFilteredPendingMemoriesTitle', { count: targetMemories.length }),
+          title: t('contextPanel.rejectFilteredPendingMemoriesTitle', { count: targets.length }),
           message: t('contextPanel.rejectFilteredPendingMemoriesMessage'),
-          confirmLabel: t('contextPanel.rejectFilteredPendingMemories', { count: targetMemories.length }),
+          renderBody: () => <MemoryBatchReview memories={targets} pageSize={memoryPreviewLimit} />,
+          confirmLabel: t('contextPanel.rejectFilteredPendingMemories', { count: targets.length }),
           cancelLabel: t('common.cancel'),
           tone: 'danger',
           signal: review.signal,
@@ -928,7 +929,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       if (signal.aborted) return
       if (!await refreshAfterAssetWrite(signal)) return
       dialog.toast({
-        title: t('contextPanel.pendingMemoriesRejected', { count: targetMemories.length }),
+        title: t('contextPanel.pendingMemoriesRejected', { count: targets.length }),
         tone: 'amber',
         replaceKey: assetFeedbackKey,
       })

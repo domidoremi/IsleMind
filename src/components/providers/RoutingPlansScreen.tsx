@@ -180,6 +180,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
     && !sameModelRoutingPlan(reviewedPlan, plans.find(plan => plan.id === reviewedPlan.id))
   const full = plans.length >= MAX_MODEL_ROUTING_PLANS
   const needsSpace = full && (changed || !reviewedPlan) && !busy
+  const copyNeedsSpace = full && !!reviewedPlan && !changed && !busy
   // Retire callbacks when switching between the saved list and a draft.
   useLayoutEffect(() => {
     activeList.current = !draft && !busy ? plans : undefined
@@ -298,9 +299,11 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
           {error || changed ? <Text accessibilityRole="alert" style={textStyle}>
             {t(error === 'failed' ? 'routing.saveFailed' : changed ? 'routing.planChanged' : 'settingsWorkspace.conflict')}
           </Text> : null}
-          {needsSpace ? <Text accessibilityRole="alert" style={textStyle}>{t('routing.planLimit', { count: MAX_MODEL_ROUTING_PLANS })}</Text> : null}
+          {needsSpace || copyNeedsSpace ? <Text accessibilityRole="alert" style={textStyle}>
+            {copyNeedsSpace ? `${t('routing.saveAsNew')} · ` : ''}{t('routing.planLimit', { count: MAX_MODEL_ROUTING_PLANS })}
+          </Text> : null}
           <View style={styles.actions}>
-            {changed ? <IsleButton testID="routing-save-as-new" label={t('routing.saveAsNew')} tone="primary" busy={pending === 'copy'}
+            {reviewedPlan ? <IsleButton testID="routing-save-as-new" label={t('routing.saveAsNew')} tone={changed ? 'primary' : 'soft'} busy={pending === 'copy'}
               disabled={!canSave || busy || full} onPress={() => { if (valid) void persist('copy', valid) }} /> : null}
             <IsleButton testID="routing-save" label={t('common.save')} tone={changed ? 'soft' : 'primary'} busy={pending === 'save'}
               disabled={!canSave || busy || changed || needsSpace} onPress={() => { if (valid && !changed) void persist('save', valid) }} />
