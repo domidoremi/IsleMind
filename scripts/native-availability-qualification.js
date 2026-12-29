@@ -436,15 +436,19 @@ function assertRestartReconciliation(value) {
   return value.lifecycle[firstActive]
 }
 
+// Harness samples the run patch before queueing its journal write. Equal
+// milliseconds are valid; a clock rollback makes the timing inconclusive.
+function assertScheduleTimes(stage, ...times) {
+  assert(times.every((time, index) => Number.isSafeInteger(time) && time > 0 && (!index || time >= times[index - 1])),
+    'Missing or inconsistent scheduled ' + stage + ' times')
+}
+
 function assertAdmittedSchedule(launchId, snapshot) {
   assert(snapshot?.run && snapshot.latest?.claim && Array.isArray(snapshot.journal), 'Missing scheduled admission receipt')
   assert.equal(snapshot.startAttempts, 1, 'Expected one synthetic scheduled Agent start')
   const { requestedAt, preparationStartedAt, plan, latest, claimCount, run, journal } = snapshot
   const prefix = 'local-qualification-admitted-', id = prefix + 'plan-' + launchId
   const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
-  assert(Number.isSafeInteger(requestedAt) && requestedAt > 0 && Number.isSafeInteger(run.createdAt)
-    && Number.isSafeInteger(preparationStartedAt) && preparationStartedAt >= dueAt && preparationStartedAt <= run.createdAt,
-    'Expected scheduled Agent preparation between the deadline and run creation')
   assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'absent-chat-' + launchId,
     agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
     revision: 1, repeat: 'once', timeZone: 'UTC', analysisOnly: true })
@@ -461,6 +465,8 @@ function assertAdmittedSchedule(launchId, snapshot) {
   assert.equal(run.checkpoint?.outputText, lifecycleText(launchId))
   assert.equal(run.checkpoint.streamEventCount, 1)
   assert.deepEqual(journal.map(entry => entry.type), ['run.created', 'run.started', 'run.checkpointed', 'stream.event'])
+  assertScheduleTimes('admission', requestedAt, dueAt, preparationStartedAt, run.createdAt, journal[0].occurredAt,
+    run.startedAt, journal[1].occurredAt, journal[2].occurredAt, journal[3].occurredAt)
   assert(run.journalSequence === journal.length && journal.every((entry, i) => entry.runId === runId && entry.sequence === i + 1))
   const checkpoint = run.lifecycleCheckpoint, binding = run.agentDefinition.modelBinding
   assert(run.providerId === lifecycleProviderId && run.model === lifecycleModel
@@ -499,12 +505,11 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   } else {
     // Bootstrap may recover before first activation, but a pause predating
     // this entry cannot establish that this launch recovered the run.
-    assert(Number.isSafeInteger(pause.occurredAt) && pause.occurredAt >= value.lifecycle[0].at,
-      'Expected a valid pause time at or after the recovery launch')
+    assertScheduleTimes('pause', before.journal.at(-1).occurredAt, value.lifecycle[0].at, pause.occurredAt)
   }
 }
 
-function assertAdmittedScheduleCancellation(paused, saved) {
+function assertAdmittedScheduleCancellation(paused, saved, activeAt) {
   assert(saved?.run && saved.latest?.claim && Array.isArray(saved.journal), 'Missing scheduled cancellation receipt')
   assert.equal(saved.startAttempts, 0, 'Expected no scheduled Agent start during cancellation')
   assert.deepEqual(saved.requestIdentity, paused.requestIdentity, 'Cancellation changed the scheduled request')
@@ -522,7 +527,8 @@ function assertAdmittedScheduleCancellation(paused, saved) {
     'Expected one scheduled cancellation result')
   assertTerminalCheckpoint(terminal, paused.run.checkpoint)
   const { cancellationRequestedAt, completedAt } = run
-  assert(Number.isSafeInteger(cancellationRequestedAt) && cancellationRequestedAt > 0 && Number.isSafeInteger(completedAt) && completedAt > 0)
+  assertScheduleTimes('cancellation', paused.journal.at(-1).occurredAt, activeAt,
+    cancellationRequestedAt, request.occurredAt, completedAt, terminal.occurredAt)
   assert.deepEqual(run, { ...paused.run, status: 'cancelled', journalSequence: terminal.sequence, cancellationRequestedAt, completedAt,
     lifecycleCheckpoint: { ...paused.run.lifecycleCheckpoint, phase: 'complete' } })
 }
@@ -541,7 +547,7 @@ async function collectAdmittedScheduleRecovery(bench, { readPids, record, comman
     const value = record(name, { ...snapshot, observedPids: readPids() })
     assertQualificationLifecycleRead(launch, value)
     assertAdmittedScheduleRecovery(bench.runId, admitted, value, previous)
-    return value.admittedSchedule
+    return value
   }
   // No edits or foreground returns between reads: only bootstrap can reconcile
   // the claim. Close this probe before starting unrelated lifecycle fixtures.
@@ -550,9 +556,9 @@ async function collectAdmittedScheduleRecovery(bench, { readPids, record, comman
     'Expected a new process after bench admission')
   const paused = await inspect('recovered-admission', first)
   const startup = await launchApp('full-app-launch', first)
-  const repeated = await inspect('repeat-admission', startup, paused)
+  const repeated = await inspect('repeat-admission', startup, paused.admittedSchedule)
   const cancelledAdmission = record('cancel-admitted-schedule', await command('lifecycle-cancel-admitted-schedule', input))
-  assertAdmittedScheduleCancellation(repeated, cancelledAdmission)
+  assertAdmittedScheduleCancellation(repeated.admittedSchedule, cancelledAdmission, repeated.lifecycle.at(-1).at)
   return { startup, cancelledAdmission }
 }
 

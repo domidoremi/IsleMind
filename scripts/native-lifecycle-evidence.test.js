@@ -638,6 +638,17 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     for (const preparationStartedAt of [dueAt, before.run.createdAt]) {
       expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, { ...before, preparationStartedAt })).not.toThrow()
     }
+    for (const change of [
+      v => { v.requestIdentity.capturedAt = v.journal[0].occurredAt = v.run.createdAt - 1 },
+      v => { delete v.run.startedAt }, v => { v.run.startedAt = v.journal[0].occurredAt - 1 },
+      v => { v.journal[1].occurredAt = v.run.startedAt - 1 },
+      v => { v.journal[2].occurredAt = v.journal[1].occurredAt - 1 },
+      v => { v.journal[3].occurredAt = v.journal[2].occurredAt - 1 },
+    ]) {
+      const invalid = copy(before)
+      change(invalid)
+      expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, invalid)).toThrow(/admission times/)
+    }
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
       v => { delete v.preparationStartedAt }, v => { v.preparationStartedAt = dueAt - 1 },
       v => { v.preparationStartedAt = v.run.createdAt + 1 }, v => { v.preparationStartedAt = dueAt + 0.5 },
@@ -656,6 +667,13 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     const recovered = events['recovered-admission'], repeated = events['repeat-admission']
     const pauseAt = recovered.admittedSchedule.journal.at(-1).occurredAt
     const launch = { ...recovered.lifecycle[0], at: pauseAt }
+    const streamAt = before.journal.at(-1).occurredAt
+    expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, { ...recovered,
+      lifecycle: [{ ...launch, at: streamAt }],
+    })).not.toThrow()
+    expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, { ...recovered,
+      lifecycle: [{ ...launch, at: streamAt - 1 }],
+    })).toThrow(/pause time/)
     // Bootstrap can pause the run before the first active state arrives.
     expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, { ...recovered,
       lifecycle: [{ ...launch, state: null }, { ...launch, at: pauseAt + 1 }],
@@ -692,6 +710,28 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId })).rejects.toThrow(/paused/)
     expect(tasks.cancel).toHaveBeenCalledTimes(1)
     expect(cancelledAdmission).toEqual(events['cancel-admitted-schedule'])
+    // The second launch reuses the first pause, but the cancellation must be
+    // new. Each run timestamp and the corresponding journal write can differ.
+    const activeAt = Math.max(pauseAt, repeated.lifecycle.at(-1).at) + 1
+    const timedCancellation = (requested, recorded, completed, terminal) => {
+      const receipt = copy(cancelledAdmission)
+      receipt.run.cancellationRequestedAt = requested
+      receipt.journal.at(-2).occurredAt = recorded
+      receipt.run.completedAt = completed
+      receipt.journal.at(-1).occurredAt = terminal
+      return () => assertAdmittedScheduleCancellation(paused, receipt, activeAt)
+    }
+    expect(timedCancellation(activeAt, activeAt, activeAt, activeAt)).not.toThrow()
+    expect(timedCancellation(activeAt, activeAt + 1, activeAt + 2, activeAt + 3)).not.toThrow()
+    for (const times of [
+      [activeAt - 1, activeAt, activeAt, activeAt],
+      [activeAt + 1, activeAt, activeAt + 2, activeAt + 3],
+      [activeAt, activeAt + 1, activeAt, activeAt + 2],
+      [activeAt, activeAt, activeAt + 1, activeAt],
+      [activeAt, undefined, activeAt, activeAt],
+      [activeAt, activeAt + 0.5, activeAt + 1, activeAt + 1],
+      [activeAt, activeAt, activeAt, String(activeAt)],
+    ]) expect(timedCancellation(...times)).toThrow(/cancellation time/)
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
       v => { delete v.requestIdentity },
       v => { v.claimCount++ }, v => { v.latest.claim.revision = paused.latest.claim.revision },
@@ -702,7 +742,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       v => { v.journal[0].occurredAt++ }, v => { v.journal.push(v.journal.at(-1)) }]) {
       const invalid = copy(cancelledAdmission)
       change(invalid)
-      expect(() => assertAdmittedScheduleCancellation(paused, invalid)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+      expect(() => assertAdmittedScheduleCancellation(paused, invalid, repeated.lifecycle.at(-1).at))
+        .toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
     }
     let previous = startup
     for (let index = 0; index < 2; index++) {
