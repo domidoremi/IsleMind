@@ -128,10 +128,34 @@ test('returns an unstarted receipt when preparation loses foreground before the 
 })
 
 test('reports a rejected preparation before the Harness boundary without retrying it', async () => {
-  const f = fixture(), error = new Error('Synthetic start rejection')
+  const f = fixture(), error = new Error('Agent definition is unavailable')
   f.start.mockRejectedValueOnce(error)
   await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).toHaveBeenCalledTimes(1)
+})
+
+test('retains a confirmed Agent mismatch when backgrounding interrupts preparation', async () => {
+  const f = fixture(), controller = new AbortController()
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    scheduled?.onPreparationRejected?.('agent-unavailable')
+    controller.abort()
+    f.state.foreground = false
+    throw new Error('Synthetic binding mismatch')
+  })
+  expect(await f.port.launch(identity, { signal: controller.signal })).toEqual({
+    runId: identity.runId, kind: 'preparation-failed', reason: 'agent-unavailable',
+  })
+})
+
+test('a late Agent mismatch cannot prove non-admission once Harness was invoked', async () => {
+  const f = fixture(), error = new Error('Synthetic lost reply')
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    await scheduled?.assertCurrent()
+    scheduled?.onAdmissionStarted?.()
+    scheduled?.onPreparationRejected?.('agent-unavailable')
+    throw error
+  })
+  await expect(f.port.launch(identity, {})).rejects.toBe(error)
 })
 
 test.each(['active', 'foreground', 'cancelled', 'none'] as const)(

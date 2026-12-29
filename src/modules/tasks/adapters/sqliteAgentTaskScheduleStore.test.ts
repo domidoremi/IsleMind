@@ -211,12 +211,12 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
     expect(await f.dueAt()).toBe(1_000)
     expect(await store.claimDue({ now: 1_000, limit: 1 })).toHaveLength(1)
     expect(await f.database.getFirst('SELECT COUNT(*) AS count FROM platform_schema_migrations WHERE scope = ?',
-      ['agent-task-schedules'])).toEqual({ count: 3 })
+      ['agent-task-schedules'])).toEqual({ count: 4 })
   } finally { f.dispose() }
 })
 
 test.each([
-  { scope: 'agent-task-schedules', version: 4, kind: 'claim' },
+  { scope: 'agent-task-schedules', version: 5, kind: 'claim' },
   { scope: 'agent-task-execution-plans', version: 4, kind: 'plan' },
 ])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
   const f = fixture()
@@ -789,11 +789,12 @@ test('only the original preparation can settle its unchanged claim after expiry'
     const dispatching = await store.compareAndSet(recovered, { state: 'dispatching' }, expired)
     if (!dispatching) throw new Error('Expected a committed dispatch barrier')
     expect(await store.settlePreparationFailure(dispatching, { now: 1_200 })).toBe(false)
+    await expect(store.settlePreparationFailure(dispatching, { now: 1_200 }, 'release' as never)).rejects.toThrow()
     expect((await store.readOccurrence(original.id))?.claim).toEqual(dispatching)
   } finally { f.dispose() }
 })
 
-test('a recovered preparation failure commits with skipped-date correction or rolls back both', async () => {
+test.each([undefined, 'agent-unavailable'] as const)('a recovered preparation failure (%s) commits with skipped-date correction or rolls back both', async reason => {
   const f = fixture()
   try {
     await f.seed()
@@ -801,11 +802,11 @@ test('a recovered preparation failure commits with skipped-date correction or ro
     await store.claimDue({ now: 1_000, limit: 1 })
     const [recovered] = await store.claimUnsettled({ now: 1_100, limit: 1 })
     f.plans.restoreSkippedDates.mockRejectedValueOnce(new Error('Synthetic cursor failure'))
-    await expect(store.settlePreparationFailure(recovered, expired)).rejects.toThrow('Synthetic cursor failure')
+    await expect(store.settlePreparationFailure(recovered, expired, reason)).rejects.toThrow('Synthetic cursor failure')
     expect((await store.readOccurrence(recovered.id))?.claim).toEqual(recovered)
-    expect(await store.settlePreparationFailure(recovered, expired)).toBe(true)
-    expect(await store.settlePreparationFailure(recovered, expired)).toBe(false)
-    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: 'preparation-failed', runId: recovered.runId,
+    expect(await store.settlePreparationFailure(recovered, expired, reason)).toBe(true)
+    expect(await store.settlePreparationFailure(recovered, expired, reason)).toBe(false)
+    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: reason ?? 'preparation-failed', runId: recovered.runId,
       leaseOwner: null, leaseExpiresAt: null, revision: recovered.revision + 1 }])
   } finally { f.dispose() }
 })
@@ -1508,7 +1509,7 @@ test.each([
   } finally { f.dispose() }
 })
 
-test.each([1, 2])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
+test.each([1, 2, 3])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
   const f = fixture()
   try {
     await f.seed('plan', 1_000, 100)
@@ -1516,7 +1517,7 @@ test.each([1, 2])('upgrading version %i preserves claims, leases, revisions and 
     const rows = await f.rows(), cursor = await f.dueAt()
     const version1 = await f.database.getFirst('SELECT * FROM platform_schema_migrations WHERE scope = ? AND version = 1', ['agent-task-schedules'])
     // Reconstruct a deployed schema, keeping its actual row and migrations.
-    await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
+    if (version < 3) await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
     if (version === 1) await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
     await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version > ?', ['agent-task-schedules', version])
     f.reopen()
@@ -1529,6 +1530,7 @@ test.each([1, 2])('upgrading version %i preserves claims, leases, revisions and 
       { version: 1, name: 'scheduled-occurrences-and-dispatch-claims' },
       { version: 2, name: 'latest-occurrence-per-plan' },
       { version: 3, name: 'latest-occurrence-per-plan-revision' },
+      { version: 4, name: 'scheduled-agent-failure-reason' },
     ])
     const columns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_plan)')
     expect(columns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
@@ -1539,7 +1541,7 @@ test.each([1, 2])('upgrading version %i preserves claims, leases, revisions and 
       ['planId', 0], ['planRevision', 1], ['dueAt', 1], ['id', 1],
     ])
     await observer.listLatestOccurrences({ planIds: ['plan'] })
-    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(3)
+    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(4)
     expect(f.plans.advance).toHaveBeenCalledTimes(1)
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }

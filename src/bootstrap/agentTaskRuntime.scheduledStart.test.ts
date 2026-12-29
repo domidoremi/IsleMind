@@ -150,13 +150,24 @@ test('scheduled start uses the pinned revision and fixed run ID without UUID or 
 })
 
 test('a changed pinned Agent revision rejects before task preparation', async () => {
-  const scheduled = scheduledOptions({ agentRevision: definition.revision - 1 })
+  const onPreparationRejected = jest.fn()
+  const scheduled = scheduledOptions({ agentRevision: definition.revision - 1, onPreparationRejected })
   await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('The scheduled Agent revision has changed')
+  expect(onPreparationRejected.mock.calls).toEqual([['agent-unavailable']])
   expect(conversationPersistence.loadRecord).not.toHaveBeenCalled()
   expect(mockAssemble).not.toHaveBeenCalled()
   expect(scheduled.assertCurrent).not.toHaveBeenCalled()
   expect(mockHarnessStart).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test.each(['absent', 'read failed'] as const)('only a successful lookup can confirm a missing Agent (%s)', async outcome => {
+  const onPreparationRejected = jest.fn(), scheduled = scheduledOptions({ onPreparationRejected })
+  if (outcome === 'absent') jest.mocked(agentDefinitionManagement.get).mockResolvedValueOnce(undefined)
+  else jest.mocked(agentDefinitionManagement.get).mockRejectedValueOnce(new Error('Agent definition is unavailable'))
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('Agent definition is unavailable')
+  expect(onPreparationRejected.mock.calls).toEqual(outcome === 'absent' ? [['agent-unavailable']] : [])
+  expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
 test('a stale schedule cannot start with different instructions at the same Agent ID and revision', async () => {

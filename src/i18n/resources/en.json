@@ -699,6 +699,7 @@
       "missing-run": "The matching task record could not be found. Review task history; nothing is restarted automatically.",
       "run-id-mismatch": "The returned task identity does not match this occurrence. Review is required.",
       "launch-unconfirmed": "Task startup was not confirmed. Review task history before any new request.",
+      "agent-unavailable": "The task did not start because the scheduled agent changed or is unavailable. To continue, review the agent, remove the old schedule and create a new one.",
       "plan-unavailable": "The plan changed or became unavailable. Review its current state."
     }
   },

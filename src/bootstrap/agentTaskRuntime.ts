@@ -37,8 +37,13 @@ export interface AgentTaskScheduledStartOptions {
   /** Synchronous observation immediately before Harness start is invoked, after
    * all preparation and cancellation fences. It grants no execution authority. */
   readonly onAdmissionStarted?: () => void
-  /** Harness confirmed failure before creating this fixed run. Settle, never replay. */
-  readonly onPreparationRejected?: () => void
+  /** The launcher or Harness confirmed failure before creating this run. Settle, never replay. */
+  readonly onPreparationRejected?: (reason?: 'agent-unavailable') => void
+}
+
+function rejectAgentBinding(scheduled: AgentTaskScheduledStartOptions | undefined, message: string): never {
+  scheduled?.onPreparationRejected?.('agent-unavailable')
+  throw new Error(message)
 }
 
 async function taskSources(id: string) {
@@ -135,10 +140,10 @@ export const agentTaskRuntime = {
     if (!text || text.length > 32_000) throw new Error('Agent task must contain 1–32000 characters')
     const definition = await agentDefinitionManagement.get(input.agentId)
     throwIfAborted(scheduled?.signal)
-    if (!definition) throw new Error('Agent definition is unavailable')
-    if (scheduled && definition.revision !== scheduled.agentRevision) throw new Error('The scheduled Agent revision has changed')
+    if (!definition) rejectAgentBinding(scheduled, 'Agent definition is unavailable')
+    if (scheduled && definition.revision !== scheduled.agentRevision) rejectAgentBinding(scheduled, 'The scheduled Agent revision has changed')
     if (scheduled?.agentDefinitionDigest !== undefined && agentDefinitionDigest(definition) !== scheduled.agentDefinitionDigest) {
-      throw new Error('The scheduled Agent definition has changed')
+      rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
     }
     const prepared = await prepareTask(input.conversationId, definition, text)
     throwIfAborted(scheduled?.signal)
@@ -154,7 +159,7 @@ export const agentTaskRuntime = {
       // reuse both the ID and revision, so compare the parsed definition too.
       const current = await agentDefinitionManagement.get(input.agentId)
       throwIfAborted(scheduled.signal)
-      if (JSON.stringify(current) !== JSON.stringify(definition)) throw new Error('The scheduled Agent definition has changed')
+      if (JSON.stringify(current) !== JSON.stringify(definition)) rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
       // A known resource refusal belongs to this occurrence, not an uncertain
       // launch. Admission can also close while the dispatch barrier is written.
       assertExecutionResourcesAvailable()

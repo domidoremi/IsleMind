@@ -336,7 +336,7 @@ function assertScheduleResult(plan, snapshot) {
   assert.deepEqual(snapshot, {
     plan: { ...plan, nextDueAt: null }, claimCount: 1, hasRun: false, journalLength: 0,
     latest: { claim: { id: claim.id, planId: id, occurrenceId, runId: claim.runId, revision: 2, state: 'failed' },
-      occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: 'preparation-failed' },
+      occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: 'agent-unavailable' },
   }, 'Expected one consumed schedule and one pre-admission failure without a Harness run')
 }
 

@@ -224,9 +224,10 @@ describe('isolated once schedule across lifecycle reads', () => {
   async function mount(autoAdvance = true, scheduleProvider = provider) {
     const attempts = []
     runtime.readStage9MissingStarts = () => [...attempts]
-    start.mockImplementation(async ({ agentId, conversationId, text, background }, { runId, agentRevision, analysisOnly }) => {
+    start.mockImplementation(async ({ agentId, conversationId, text, background }, { runId, agentRevision, analysisOnly, onPreparationRejected }) => {
       const matchesTask = conversationId === agentId.replace('-missing-', '-absent-chat-') && text === 'Offline schedule qualification'
       attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly, matchesTask, appState: AppState.currentState, background: !!background })
+      onPreparationRejected?.('agent-unavailable')
       throw new Error('Synthetic missing Agent')
     })
     owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined,
@@ -292,6 +293,7 @@ describe('isolated once schedule across lifecycle reads', () => {
     ['uncertain dispatch', value => { value.latest.claim.state = 'dispatching' }],
     ['pending observation', value => { value.latest.observationPending = true }],
     ['missing failure reason', value => { value.latest.reason = null }],
+    ['generic failure instead of a missing Agent', value => { value.latest.reason = 'preparation-failed' }],
     ['unexpected Harness run', value => { value.hasRun = true }],
     ['unexpected journal', value => { value.journalLength++ }],
   ])('a stable snapshot is insufficient for %s', (_, change) => {

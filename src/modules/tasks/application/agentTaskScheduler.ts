@@ -21,9 +21,16 @@ export interface AgentTaskSchedulerClaim {
   readonly state: AgentTaskSchedulerClaimState
 }
 
+export const AGENT_TASK_PREPARATION_FAILURES = ['preparation-failed', 'agent-unavailable'] as const
+export type AgentTaskPreparationFailure = typeof AGENT_TASK_PREPARATION_FAILURES[number]
+
 export interface AgentTaskSchedulerClaimUpdate {
   readonly state: AgentTaskSchedulerClaimState
-  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable' | 'preparation-failed'
+  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable' | AgentTaskPreparationFailure
+}
+
+export function isAgentTaskPreparationFailure(update: AgentTaskSchedulerClaimUpdate): boolean {
+  return update.state === 'failed' && AGENT_TASK_PREPARATION_FAILURES.some(reason => reason === update.reason)
 }
 
 export interface AgentTaskSchedulerOccurrence {
@@ -111,7 +118,7 @@ export interface AgentTaskSchedulerClaimsPort {
   /** A matching preparation failure may close this owner's unchanged claimed
    * revision after expiry. Never renew it or settle a dispatch in progress. */
   settlePreparationFailure?(
-    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
+    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions, reason?: AgentTaskPreparationFailure,
   ): Promise<boolean>
   compareAndSet(
     expected: AgentTaskSchedulerClaim,
@@ -140,7 +147,7 @@ export interface AgentTaskSchedulerRunsPort {
     /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'not-started' }
     /** The adapter or Harness confirmed failure before attempting run creation. */
-    | { readonly runId: string; readonly kind: 'preparation-failed' }
+    | { readonly runId: string; readonly kind: 'preparation-failed'; readonly reason?: 'agent-unavailable' }
   >
 }
 
@@ -222,7 +229,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
               expected = fresh
               recorded = await dependencies.claims.compareAndSet(expected, update, operationOptions())
             }
-          } else if (!recorded && claim.state === 'dispatching' && update.reason === 'preparation-failed') {
+          } else if (!recorded && claim.state === 'dispatching' && isAgentTaskPreparationFailure(update)) {
             // This launch proved it never attempted creation, but its barrier
             // expired during preparation. Renew only to record that receipt,
             // even if the app has since backgrounded. A takeover still wins.
@@ -261,16 +268,16 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           else if (!conflictAlreadyCounted) counts.conflicts += 1
         }
 
-        async function settlePreparationFailure(claim: AgentTaskSchedulerClaim) {
+        async function settlePreparationFailure(claim: AgentTaskSchedulerClaim, reason: AgentTaskPreparationFailure = 'preparation-failed') {
           // A known failure must outlive cancellation while SQLite is queued.
           // A dispatch barrier still requires the ordinary live-lease CAS.
           const options = { now: dependencies.clock.now() }
           if (claim.state === 'claimed' && dependencies.claims.settlePreparationFailure) {
-            const settled = await dependencies.claims.settlePreparationFailure(claim, options)
+            const settled = await dependencies.claims.settlePreparationFailure(claim, options, reason)
             if (!settled) counts.conflicts += 1
             return settled
           }
-          const failed = await recordPreparation(claim, { state: 'failed', reason: 'preparation-failed' }, options)
+          const failed = await recordPreparation(claim, { state: 'failed', reason }, options)
           return !!failed?.recorded
         }
 
@@ -321,7 +328,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           if (acknowledgement?.kind === 'preparation-failed' && acknowledgement.runId === claim.runId) {
             // Creation was never attempted. Settle this occurrence without
             // replaying it or blocking a later independent periodic occurrence.
-            const settled = await settlePreparationFailure(current)
+            const settled = await settlePreparationFailure(current, acknowledgement.reason)
             if (settled) recordProgress(claim, recovered)
             return blocked(signal)
           }

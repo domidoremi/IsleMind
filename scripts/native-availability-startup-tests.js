@@ -63,7 +63,9 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
     assert.doesNotMatch(receipt, /absent-chat-|Offline schedule qualification|other task|other conversation/)
     return () => assertQualificationScheduleStarts({ restartSchedule, missingAgentStarts: JSON.parse(receipt) }, [plan])
   }
-  assert.doesNotThrow(await attempt(1000, scheduled))
+  const rejections = []
+  assert.doesNotThrow(await attempt(1000, { ...scheduled, onPreparationRejected: reason => rejections.push(reason) }))
+  assert.deepEqual(rejections, ['agent-unavailable'])
   assert.throws(await attempt(1000, undefined), /start attempts/)
   assert.throws(await attempt(999, scheduled), /before.*due/)
   // Both kinds of rejection can leave the same failure and no Harness journal.

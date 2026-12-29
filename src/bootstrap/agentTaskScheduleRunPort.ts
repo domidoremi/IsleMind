@@ -57,7 +57,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     dispatchAfterPreparation: true,
     async launch(input, { signal, beginDispatch }) {
       let admissionStarted = false
-      let preparationRejected = false
+      let rejection: 'agent-unavailable' | 'preparation-failed' | undefined
       const state = beginDispatch ? 'claimed' : 'dispatching'
       try {
         const captured = await readBinding(input, state, signal)
@@ -67,7 +67,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
           agentDefinitionDigest: captured.plan.agentDefinitionDigest,
           analysisOnly: captured.plan.analysisOnly, signal,
           onAdmissionStarted() { admissionStarted = true },
-          onPreparationRejected() { preparationRejected = true },
+          onPreparationRejected(reason) { rejection = reason ?? 'preparation-failed' },
           async assertCurrent() {
             const current = await readBinding(input, state, signal)
             if (current.recorded.claim.revision !== captured.recorded.claim.revision
@@ -85,6 +85,11 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
         // returned identity so the coordinator can detect a mismatched run.
         return { runId: run.id }
       } catch (error) {
+        // A successful lookup proved the saved binding unusable. Preserve this
+        // receipt even if the app backgrounded before the rejection reached us.
+        if (!admissionStarted && rejection === 'agent-unavailable') {
+          return { runId: input.runId, kind: 'preparation-failed', reason: rejection }
+        }
         // Only this invocation's observed boundary can prove preparation was
         // interrupted before Harness. A lost reply after it remains uncertain.
         // Yield a revoked, still-claimed occurrence for the store to retire
@@ -96,7 +101,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
         }
         // After invocation only an explicit rejection before creation proves
         // non-admission. Never turn it into a requeue, even on backgrounding.
-        if (!admissionStarted || preparationRejected) return { runId: input.runId, kind: 'preparation-failed' }
+        if (!admissionStarted || rejection === 'preparation-failed') return { runId: input.runId, kind: 'preparation-failed' }
         throw error
       }
     },

@@ -3,9 +3,9 @@ import type { SqliteDatabaseProvider, SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
 import { AgentTaskExecutionPlanConflictError, MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
-import { isTerminalScheduleClaim } from '../application/agentTaskScheduler'
+import { AGENT_TASK_PREPARATION_FAILURES, isAgentTaskPreparationFailure, isTerminalScheduleClaim } from '../application/agentTaskScheduler'
 import type {
-  AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
+  AgentTaskPreparationFailure, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
   AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOccurrence, AgentTaskSchedulerOperationOptions,
 } from '../application/agentTaskScheduler'
@@ -70,7 +70,7 @@ const rowSchema = v.object({
   runId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/)),
   planRevision: positiveInteger, dueAt: timestamp, revision: positiveInteger, recoveryOrder: positiveInteger,
   state: v.picklist(states), leaseOwner: v.nullable(identifier), leaseExpiresAt: v.nullable(timestamp),
-  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed', 'plan-unavailable', 'preparation-failed'])),
+  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed', 'plan-unavailable', ...AGENT_TASK_PREPARATION_FAILURES])),
 })
 type ClaimRow = v.InferOutput<typeof rowSchema>
 
@@ -156,6 +156,9 @@ export function createSqliteAgentTaskScheduleStore(
       name: 'latest-occurrence-per-plan-revision', async up(transaction) {
         await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_revision
           ON agent_task_schedule_claims (planId, planRevision DESC, dueAt DESC, id DESC)`)
+      } }, { scope: CLAIM_SCOPE, version: 4,
+      name: 'scheduled-agent-failure-reason', async up() {
+        // Older readers reject agent-unavailable. Fence downgrades without rewriting receipts.
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
@@ -226,7 +229,7 @@ export function createSqliteAgentTaskScheduleStore(
   }
 
   async function finishUnstarted(expected: AgentTaskSchedulerClaim, request: AgentTaskSchedulerOperationOptions,
-    outcome: 'release' | 'preparation-failed') {
+    outcome: 'release' | AgentTaskPreparationFailure) {
     throwIfAborted(request.signal)
     const release = outcome === 'release'
     if (expected.state !== (release ? 'dispatching' : 'claimed')) return false
@@ -242,7 +245,7 @@ export function createSqliteAgentTaskScheduleStore(
         SET revision = ?, state = ?, reason = ?, leaseOwner = NULL, leaseExpiresAt = NULL
         WHERE id = ? AND revision = ? AND state = ? AND leaseOwner = ?`,
       [v.parse(positiveInteger, row.revision + 1), revoked ? 'cancelled' : release ? 'claimed' : 'failed',
-        revoked ? 'plan-unavailable' : release ? null : 'preparation-failed',
+        revoked ? 'plan-unavailable' : release ? null : outcome,
         row.id, row.revision, row.state, options.ownerId])
       throwIfAborted(input.signal)
       if (result.changes !== 1) return false
@@ -434,7 +437,9 @@ export function createSqliteAgentTaskScheduleStore(
     },
     reclaimObservation: reclaimExpired,
     releaseUnstartedDispatch: (expected, request) => finishUnstarted(expected, request, 'release'),
-    settlePreparationFailure: (expected, request) => finishUnstarted(expected, request, 'preparation-failed'),
+    async settlePreparationFailure(expected, request, reason = 'preparation-failed') {
+      return finishUnstarted(expected, request, v.parse(v.picklist(AGENT_TASK_PREPARATION_FAILURES), reason))
+    },
     async compareAndSet(expected, update, request) {
       throwIfAborted(request.signal)
       v.parse(timestamp, request.now)
@@ -468,7 +473,7 @@ export function createSqliteAgentTaskScheduleStore(
         // The claim may have skipped dates using a fast clock. A recovered
         // reservation has a new lease, so it cannot prove the original time.
         const unstarted = retainedLease || update.state === 'claimed'
-          || (update.state === 'failed' && update.reason === 'preparation-failed' && (row.state === 'claimed' || row.state === 'dispatching'))
+          || (isAgentTaskPreparationFailure(update) && (row.state === 'claimed' || row.state === 'dispatching'))
         if (unstarted && !revoked && (rolledBack || (row.state === 'claimed' && row.revision > 1))) {
           await plans.restoreSkippedDates(transaction, occurrence(row), input)
           throwIfAborted(input.signal)

@@ -461,7 +461,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [true, false]
       expect(createConversationModelOperationSession).toHaveBeenCalledTimes(replaced ? 0 : 1)
       const [original] = await f.claims()
       if (replaced) {
-        expect(original).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+        expect(original).toMatchObject({ state: 'failed', reason: 'agent-unavailable' })
         expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
       } else {
         await f.waitForExecution(0)
@@ -502,10 +502,12 @@ test.each([
     expect(await definitions.get(plan.agentId)).toEqual(change === 'removed' ? undefined
       : { ...edited, revision: change === 'edited' ? plan.agentRevision + 1 : plan.agentRevision })
     const [original] = await f.claims()
-    expect(original).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+    expect(original).toMatchObject({ state: 'failed', reason: 'agent-unavailable' })
     await f.reopen()
     const restarted = await f.coordinator('after-definition-change')
     expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    const [feedback] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+    expect(feedback.reason).toBe('agent-unavailable')
     expect(await f.claims()).toEqual([original])
     expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
     expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual([])
