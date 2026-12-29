@@ -147,6 +147,69 @@ test.each(['manual', 'scheduled'])('%s Agent operation discovery keeps the sourc
   expect(mockHarnessStart.mock.calls[0][0].request.messages).toEqual([expect.objectContaining({ text: 'inspect the fixture' })])
 })
 
+test.each(['manual', 'scheduled'])('%s start does not depend on unrelated skills storage', async mode => {
+  jest.mocked(readApplicationDataRecord).mockRejectedValueOnce(new Error('Synthetic unreadable skills'))
+  await agentTaskRuntime.start(input, mode === 'scheduled' ? scheduledOptions() : undefined)
+  expect(readApplicationDataRecord).not.toHaveBeenCalled()
+  expect(mockHarnessStart).toHaveBeenCalledTimes(1)
+})
+
+test.each(['available', 'missing', 'read failed'] as const)('scheduled skill binding: %s', async availability => {
+  definition.skillIds = ['selected']
+  const skills = jest.mocked(readApplicationDataRecord)
+  if (availability === 'read failed') skills.mockRejectedValueOnce(new Error('Synthetic unreadable skills'))
+  if (availability === 'available') skills.mockResolvedValueOnce([
+    { id: 'selected', name: 'Fixture', systemPrompt: 'Selected instructions' },
+    { id: 'other', name: 'Unrelated', systemPrompt: 'Other instructions' },
+  ])
+  const started = agentTaskRuntime.start(input, scheduledOptions())
+  if (availability === 'available') {
+    await started
+    const prompt = mockHarnessStart.mock.calls[0][0].request.systemPrompt
+    expect(prompt).toContain('Selected instructions')
+    expect(prompt).not.toContain('Other instructions')
+  } else {
+    await expect(started).rejects.toThrow(availability === 'missing' ? 'Agent skill is unavailable' : 'Synthetic unreadable skills')
+    expect(mockAssemble).not.toHaveBeenCalled()
+    expect(mockHarnessStart).not.toHaveBeenCalled()
+  }
+  expect(skills).toHaveBeenCalledWith('SKILLS')
+})
+
+test.each(['provider', 'session', 'skills'] as const)('aborted preparation during %s does not start the next read or persist unused context', async stage => {
+  const controller = new AbortController(), options = scheduledOptions({ signal: controller.signal })
+  definition.skillIds = ['selected']
+  const skills = jest.mocked(readApplicationDataRecord)
+  skills.mockImplementationOnce(async () => {
+    if (stage === 'skills') controller.abort()
+    return [{ id: 'selected', name: 'Fixture', systemPrompt: 'Selected instructions' }]
+  })
+  if (stage === 'provider') mockHydrateProviderKey.mockImplementationOnce(async () => {
+    controller.abort()
+    return { id: 'fixture-provider', name: 'Fixture', type: 'openai', enabled: true }
+  })
+  if (stage === 'session') jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async () => {
+    controller.abort()
+    return unscopedSession
+  })
+  await expect(agentTaskRuntime.start(input, options)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(createConversationModelOperationSession).toHaveBeenCalledTimes(stage === 'provider' ? 0 : 1)
+  expect(skills).toHaveBeenCalledTimes(stage === 'skills' ? 1 : 0)
+  expect(packChatMessages).not.toHaveBeenCalled()
+  expect(mockAssemble).not.toHaveBeenCalled()
+  expect(options.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})
+
+test('the preparation signal reaches provider selection and context assembly but not an admitted operation session', async () => {
+  const { signal } = new AbortController()
+  await agentTaskRuntime.start(input, scheduledOptions({ signal }))
+  expect(mockHydrateProviderKey).toHaveBeenCalledWith(definition.modelBinding.providerId, { signal })
+  expect(mockAssemble).toHaveBeenCalledWith(expect.objectContaining({ cancellationSignal: signal }))
+  expect(jest.mocked(createConversationModelOperationSession).mock.calls[0][0].signal).toBeUndefined()
+  expect(mockHarnessStart.mock.calls[0][0]).not.toHaveProperty('signal')
+})
+
 test('manual background start retains explicit opt-in before Harness admission', async () => {
   await agentTaskRuntime.start({ ...input, background: true })
   expect(assistantExecutionHost.enableBackground).toHaveBeenCalledTimes(1)

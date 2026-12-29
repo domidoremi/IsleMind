@@ -75,14 +75,18 @@ async function loadTaskConversation(conversationId: string, scheduled?: AgentTas
 }
 
 async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
+  const signal = scheduled?.signal
   const conversation = await loadTaskConversation(conversationId, scheduled)
   const resourceRevision = scheduled && conversationResourceScopeRevision(conversation)
-  const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
+  const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId, { signal })
+  throwIfAborted(signal)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
   assertAgentModelBinding(provider, freezeAgentDefinition(definition))
   const settings = { ...useSettingsStore.getState().settings }
   const scopedConversation = { ...conversation, providerId: provider.id, model: definition.modelBinding.modelId }
+  // The session can be reused after admission, beyond the preparation signal's lifetime.
   const session = await createConversationModelOperationSession({ conversation: scopedConversation, provider, settings })
+  throwIfAborted(signal)
   const gateway = createProviderGateway([createProviderRuntimeAdapter({ provider, settings })])
   const runtime = bindAssistantRuntimeGateway(gateway)
   return { resourceRevision, provider, settings, session, runtime, gateway }
@@ -98,9 +102,12 @@ function agentResolver(conversationId: string): AssistantAgentResolver {
 }
 
 async function prepareTask(conversationId: string, definition: AgentDefinition, text: string, scheduled?: AgentTaskScheduledStartOptions) {
+  const signal = scheduled?.signal
   const binding = await executionBinding(conversationId, definition, scheduled)
+  throwIfAborted(signal)
   const { provider, settings } = binding
-  const skills = await readApplicationDataRecord<SkillDefinition[]>('SKILLS') ?? []
+  const skills = definition.skillIds.length ? await readApplicationDataRecord<SkillDefinition[]>('SKILLS') ?? [] : []
+  throwIfAborted(signal)
   const selectedSkills = definition.skillIds.map((id) => {
     const skill = skills.find((item) => item.id === id)
     if (!skill || skill.systemPrompt.length > 24_000) throw new Error('Agent skill is unavailable or oversized')
@@ -120,7 +127,8 @@ async function prepareTask(conversationId: string, definition: AgentDefinition, 
     providerId: provider.id, model: definition.modelBinding.modelId, systemPrompt,
     messages: packed.messages.map((message, index) => ({ id: `task:message:${index}`, role: message.role, text: message.content })),
     maxTokens: model.defaultMaxTokens, generationParameterSources: {} }
-  const assembled = await snapshots.assemble({ conversationId, conversationMessageIds: [], requestText: text })
+  const assembled = await snapshots.assemble({ conversationId, conversationMessageIds: [], requestText: text, cancellationSignal: signal })
+  throwIfAborted(signal)
   if (!assembled.ok) throw new Error(assembled.error.message)
   return { ...binding, request, context: assembled.value.snapshot }
 }
