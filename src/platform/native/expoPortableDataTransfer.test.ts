@@ -4,31 +4,35 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
 import { publishPortableJsonFileToDownloads } from './androidDownloadsPublisher'
-import { readContentUriUtf8 } from './contentUriReader'
+import { readContentUriBytes } from './contentUriReader'
 import { createExpoPortableDataTransferPort } from './expoPortableDataTransfer'
 
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-crypto', () => ({ getRandomBytes: jest.fn() }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
+const encode = (text: string) => new TextEncoder().encode(text)
+const mockReadBytes = jest.fn<Promise<Uint8Array>, []>()
+jest.mock('expo-file-system', () => ({ File: class { size = 0; bytes = mockReadBytes } }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8' },
   documentDirectory: 'file:///documents/',
 }))
 jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
 jest.mock('./androidDownloadsPublisher', () => ({ publishPortableJsonFileToDownloads: jest.fn() }))
-jest.mock('./contentUriReader', () => ({ readContentUriUtf8: jest.fn() }))
+jest.mock('./contentUriReader', () => ({ readContentUriBytes: jest.fn() }))
 
 const port = createExpoPortableDataTransferPort({ maxImportBytes: 64, exportDialogTitle: () => 'Export', now: () => new Date('2026-10-08T00:00:00Z') })
 beforeEach(() => {
   jest.clearAllMocks()
-  jest.mocked(readContentUriUtf8).mockReset()
+  mockReadBytes.mockReset()
+  jest.mocked(readContentUriBytes).mockReset()
   jest.mocked(Crypto.getRandomBytes).mockReset()
     .mockReturnValueOnce(new Uint8Array(16).fill(1))
     .mockReturnValueOnce(new Uint8Array(16).fill(2))
 })
 
 const createBrowserPickerInput = () => Object.assign(new EventTarget(), {
-  files: [] as Pick<File, 'size' | 'text'>[], showPicker: jest.fn(), click: jest.fn(), remove: jest.fn(),
+  files: [] as Pick<File, 'size' | 'arrayBuffer'>[], showPicker: jest.fn(), click: jest.fn(), remove: jest.fn(),
 })
 
 describe('browser backup selection', () => {
@@ -48,20 +52,39 @@ describe('browser backup selection', () => {
   })
 
   it('reads the selected local File without invoking Expo or its filesystem', async () => {
-    const file = { size: 13, text: jest.fn(async () => '{"version":1}') }
+    const file = { size: 13, arrayBuffer: jest.fn(async () => encode('{"version":1}').buffer) }
     const selection = port.selectJsonFile()
     input.files = [file]
     input.dispatchEvent(new Event('change'))
     await expect(selection).resolves.toEqual({ ok: true, json: '{"version":1}' })
-    expect(file.text).toHaveBeenCalledTimes(1)
+    expect(file.arrayBuffer).toHaveBeenCalledTimes(1)
     expect(input.remove).toHaveBeenCalledTimes(1)
     expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    expect(mockReadBytes).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed bytes inside a JSON string and accepts a valid replacement character on retry', async () => {
+    const damaged = new File(['{"text":"', new Uint8Array([0xd6, 0xd0]), '"}'], 'backup.json')
+    const selection = port.selectJsonFile()
+    input.files = [damaged]
+    input.dispatchEvent(new Event('change'))
+    await expect(selection).resolves.toEqual({ ok: false, reason: 'read_failed' })
+    expect(input.remove).toHaveBeenCalledTimes(1)
+
+    const retryInput = createBrowserPickerInput()
+    createElement.mockReturnValueOnce(retryInput)
+    const retry = port.selectJsonFile()
+    const json = '{"text":"原文\uFFFD"}'
+    retryInput.files = [new File([json], 'intact.json')]
+    retryInput.dispatchEvent(new Event('change'))
+    await expect(retry).resolves.toEqual({ ok: true, json })
+    expect(retryInput.remove).toHaveBeenCalledTimes(1)
   })
 
   it('enforces the actual UTF-8 size when the file metadata understates it', async () => {
     const selection = port.selectJsonFile()
-    input.files = [{ size: 1, text: jest.fn(async () => '中'.repeat(30)) }]
+    input.files = [{ size: 1, arrayBuffer: jest.fn(async () => encode('中'.repeat(30)).buffer) }]
     input.dispatchEvent(new Event('change'))
     await expect(selection).resolves.toEqual({ ok: false, reason: 'file_too_large' })
   })
@@ -77,13 +100,13 @@ describe('browser backup selection', () => {
     const second = createBrowserPickerInput()
     createElement.mockReturnValueOnce(second)
     const retry = port.selectJsonFile()
-    const lateFile = { size: 2, text: jest.fn(async () => '{}') }
+    const lateFile = { size: 2, arrayBuffer: jest.fn(async () => encode('{}').buffer) }
     input.files = [lateFile]
     input.dispatchEvent(new Event('change'))
     input.dispatchEvent(new Event('cancel'))
-    expect(lateFile.text).not.toHaveBeenCalled()
+    expect(lateFile.arrayBuffer).not.toHaveBeenCalled()
     expect(input.remove).toHaveBeenCalledTimes(1)
-    second.files = [{ size: 2, text: async () => '[]' }]
+    second.files = [{ size: 2, arrayBuffer: async () => encode('[]').buffer }]
     second.dispatchEvent(new Event('change'))
     await expect(retry).resolves.toEqual({ ok: true, json: '[]' })
   })
@@ -94,27 +117,27 @@ describe('browser backup selection', () => {
     expect(input.remove).toHaveBeenCalledTimes(1)
   })
 
-  it('does not wait for or encode a stalled local read after cancellation', async () => {
-    let finishRead!: (text: string) => void
-    const read = new Promise<string>(resolve => { finishRead = resolve })
-    const text = jest.fn(() => read)
+  it('does not wait for or decode a stalled local read after cancellation', async () => {
+    let finishRead!: (bytes: ArrayBuffer) => void
+    const read = new Promise<ArrayBuffer>(resolve => { finishRead = resolve })
+    const arrayBuffer = jest.fn(() => read)
     const controller = new AbortController()
-    const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+    const decode = jest.spyOn(TextDecoder.prototype, 'decode')
     try {
       const selection = port.selectJsonFile({ signal: controller.signal })
-      input.files = [{ size: 2, text }]
+      input.files = [{ size: 2, arrayBuffer }]
       input.dispatchEvent(new Event('change'))
-      expect(text).toHaveBeenCalledTimes(1)
+      expect(arrayBuffer).toHaveBeenCalledTimes(1)
       expect(input.remove).toHaveBeenCalledTimes(1)
 
       controller.abort()
       await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
-      finishRead('{}')
+      finishRead(encode('{}').buffer)
       await read
-      expect(encode).not.toHaveBeenCalled()
+      expect(decode).not.toHaveBeenCalled()
       expect(input.remove).toHaveBeenCalledTimes(1)
     } finally {
-      encode.mockRestore()
+      decode.mockRestore()
     }
   })
 
@@ -149,8 +172,8 @@ it.each(['dismissed', 'empty', 'rejected', 'selected'] as const)(
       })
 
       await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
-      expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
-      expect(readContentUriUtf8).not.toHaveBeenCalled()
+      expect(mockReadBytes).not.toHaveBeenCalled()
+      expect(readContentUriBytes).not.toHaveBeenCalled()
       if (stage === 'selected') expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
       else expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     } finally {
@@ -168,7 +191,7 @@ it.each(['dismissed', 'rejected'] as const)('preserves the uncancelled native pi
     await expect(port.selectJsonFile()).resolves.toEqual({
       ok: false, reason: stage === 'rejected' ? 'picker_failed' : 'selection_cancelled',
     })
-    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    expect(mockReadBytes).not.toHaveBeenCalled()
     expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   } finally {
     jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
@@ -196,8 +219,8 @@ it('returns cancellation before a silent native picker closes and cleans up its 
     finishPicker({ canceled: false, assets: [{ name: 'backup.json', uri, size: 2, lastModified: 0 }] })
     await cleaned
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
-    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
-    expect(readContentUriUtf8).not.toHaveBeenCalled()
+    expect(mockReadBytes).not.toHaveBeenCalled()
+    expect(readContentUriBytes).not.toHaveBeenCalled()
     expect(settled).toHaveBeenCalledTimes(1)
   } finally {
     finishPicker({ canceled: true, assets: null })
@@ -212,7 +235,7 @@ it.each([false, true])('returns cancellation during a native content read, permi
   const controller = new AbortController()
   const oldUri = 'file:///cache/cancelled-reading-backup.json'
   const retryUri = 'file:///cache/retry-backup.json'
-  let finishRead!: (json: string) => void
+  let finishRead!: (bytes: Uint8Array) => void
   let failRead!: (error: Error) => void
   let beginRead!: () => void
   let finishCleanup!: () => void
@@ -221,9 +244,9 @@ it.each([false, true])('returns cancellation during a native content read, permi
   jest.mocked(DocumentPicker.getDocumentAsync)
     .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'backup.json', uri: oldUri, size: 2, lastModified: 0 }] })
     .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'retry.json', uri: retryUri, size: 2, lastModified: 0 }] })
-  jest.mocked(FileSystem.readAsStringAsync)
+  mockReadBytes
     .mockImplementationOnce(() => { beginRead(); return new Promise((resolve, reject) => { finishRead = resolve; failRead = reject }) })
-    .mockResolvedValueOnce('[]')
+    .mockResolvedValueOnce(encode('[]'))
   jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => { if (uri === oldUri) finishCleanup() })
   const settled = jest.fn()
   try {
@@ -238,15 +261,15 @@ it.each([false, true])('returns cancellation during a native content read, permi
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(retryUri, { idempotent: true })
     expect(FileSystem.deleteAsync).not.toHaveBeenCalledWith(oldUri, expect.anything())
     if (failed) failRead(new Error('Cancelled native read failed late'))
-    else finishRead('{}')
+    else finishRead(encode('{}'))
     await cleaned
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(oldUri, { idempotent: true })
-    expect(readContentUriUtf8).not.toHaveBeenCalled()
+    expect(readContentUriBytes).not.toHaveBeenCalled()
     expect(settled).toHaveBeenCalledTimes(1)
   } finally {
-    finishRead('{}')
+    finishRead(encode('{}'))
     jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
-    jest.mocked(FileSystem.readAsStringAsync).mockReset()
+    mockReadBytes.mockReset()
     jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
     platform.restore()
   }
@@ -257,7 +280,7 @@ it('preserves the native picker, bounded read, and temporary-copy cleanup', asyn
   const uri = 'file:///cache/qa.json'
   try {
     jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'qa.json', uri, size: 2, lastModified: 0 }] })
-    jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('{}')
+    mockReadBytes.mockResolvedValueOnce(encode('{}'))
     await expect(port.selectJsonFile()).resolves.toEqual({ ok: true, json: '{}' })
     expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith(expect.objectContaining({ copyToCacheDirectory: true }))
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
@@ -266,19 +289,33 @@ it('preserves the native picker, bounded read, and temporary-copy cleanup', asyn
   }
 })
 
-it('reports an oversized native content result, releases the import copy and permits a fresh selection', async () => {
+it('does not pass damaged JSON to the restore flow and still removes the cached copy', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const uri = 'file:///cache/damaged.json'
+  try {
+    const bytes = new Uint8Array([...encode('{"text":"'), 0xff, ...encode('"}')])
+    jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'backup.json', uri, size: bytes.length, lastModified: 0 }] })
+    mockReadBytes.mockResolvedValueOnce(bytes)
+    await expect(port.selectJsonFile()).resolves.toEqual({ ok: false, reason: 'read_failed' })
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+  } finally {
+    platform.restore()
+  }
+})
+
+it('reports oversized content, keeps the original URI and permits a fresh selection', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   const uri = 'content://synthetic-import/document/backup.json'
   try {
     jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({ canceled: false, assets: [{ name: 'backup.json', uri, size: 1, lastModified: 0 }] })
-    jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('中'.repeat(22)).mockResolvedValueOnce('{}')
-    jest.mocked(readContentUriUtf8).mockResolvedValueOnce('{}')
+    mockReadBytes.mockResolvedValueOnce(encode('中'.repeat(22))).mockResolvedValueOnce(encode('{}'))
+    jest.mocked(readContentUriBytes).mockResolvedValueOnce(encode('{}').buffer)
 
     await expect(port.selectJsonFile()).resolves.toEqual({ ok: false, reason: 'file_too_large' })
-    expect(readContentUriUtf8).not.toHaveBeenCalled()
-    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+    expect(readContentUriBytes).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     await expect(port.selectJsonFile()).resolves.toEqual({ ok: true, json: '{}' })
-    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   } finally {
     jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
     platform.restore()
@@ -298,9 +335,9 @@ it.each([64, 65])('reports whether the complete %i-byte Android export can be se
 
     const uri = 'file:///cache/selected.json'
     jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'selected.json', uri, size: bytes, lastModified: 0 }] })
-    if (bytes === 64) jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(json)
+    if (bytes === 64) mockReadBytes.mockResolvedValueOnce(encode(json))
     await expect(port.selectJsonFile()).resolves.toEqual(bytes === 64 ? { ok: true, json } : { ok: false, reason: 'file_too_large' })
-    expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(bytes === 64 ? 1 : 0)
+    expect(mockReadBytes).toHaveBeenCalledTimes(bytes === 64 ? 1 : 0)
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   } finally {
     platform.restore()

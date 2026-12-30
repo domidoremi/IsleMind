@@ -236,7 +236,7 @@ export function createConversationSkillPolicy(
           message: dependencies.translate('skills.importedInstructionsOnly', { name: skill.name }),
         }
       }
-      const parsed = JSON.parse(raw)
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
       const envelope = parsePortableSkillEnvelope(parsed)
       const skill = normalizeSkill(envelope?.skill ?? parsed)
       if (!skill) {

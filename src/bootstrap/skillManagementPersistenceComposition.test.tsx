@@ -68,6 +68,15 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke
 jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('expo-clipboard', () => ({ getStringAsync: jest.fn(), setStringAsync: jest.fn() }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
+const mockReadBytes = jest.fn<Promise<Uint8Array>, [string]>()
+jest.mock('expo-file-system', () => ({
+  File: class {
+    size = 0
+    readonly uri: string
+    constructor(uri: string) { this.uri = uri }
+    bytes() { return mockReadBytes(this.uri) }
+  },
+}))
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///owned-skill-cache/', documentDirectory: 'file:///owned-documents/',
   EncodingType: { UTF8: 'utf8' }, getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(),
@@ -168,6 +177,7 @@ beforeEach(() => {
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({ canceled: true, assets: null })
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, isDirectory: false, uri: '' })
   jest.mocked(FileSystem.readAsStringAsync).mockRejectedValue(new Error('Unselected native read forbidden'))
+  mockReadBytes.mockReset().mockRejectedValue(new Error('Unselected native read forbidden'))
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(false)
@@ -259,17 +269,17 @@ async function chooseReference(screen: ManagementScreen, index: number, label: s
 }
 function selectedSkillFile(raw: string, options: {
   uri?: string; name?: string; size?: number; fileSize?: number; mimeType?: string
-  text?: () => Promise<string>
+  arrayBuffer?: () => Promise<ArrayBuffer>
 } = {}) {
   const uri = options.uri ?? 'file:///owned-skill-cache/selected-SKILL.md'
-  const text = jest.fn(options.text ?? (async () => raw))
+  const arrayBuffer = jest.fn(options.arrayBuffer ?? (async () => new TextEncoder().encode(raw).buffer))
   const asset: DocumentPicker.DocumentPickerAsset = {
     uri, name: options.name ?? 'SKILL.md', mimeType: options.mimeType ?? 'text/markdown',
     size: options.size ?? raw.length, lastModified: 1,
-    file: { size: options.fileSize ?? raw.length, text } as unknown as File,
+    file: { size: options.fileSize ?? raw.length, arrayBuffer } as unknown as File,
   }
   const result: DocumentPicker.DocumentPickerResult = { canceled: false, assets: [asset] }
-  return { uri, text, asset, result }
+  return { uri, arrayBuffer, asset, result }
 }
 function browserSkillExportFixture() {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
@@ -573,12 +583,12 @@ it('preserves a Skill write already admitted before unmount without claiming can
 
 it('imports an instruction-only SKILL.md through the actual picker, bounded UTF8 reader, parser and JSON repository', async () => {
   const raw = '---\nname: local-research\ndescription: Read local notes carefully.\n---\nKeep {{example}} literal and use local evidence.'
-  const text = jest.fn(async () => raw)
+  const arrayBuffer = jest.fn(async () => new TextEncoder().encode(raw).buffer)
   const uri = 'file:///owned-skill-cache/picked-SKILL.md'
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({
     canceled: false, assets: [{
       uri, name: 'SKILL.md', mimeType: 'text/markdown', size: raw.length, lastModified: 1,
-      file: { size: raw.length, text } as unknown as File,
+      file: { size: raw.length, arrayBuffer } as unknown as File,
     }],
   })
   const screen = await managementScreen()
@@ -592,7 +602,8 @@ it('imports an instruction-only SKILL.md through the actual picker, bounded UTF8
   })
   expect(imported).not.toHaveProperty('providerId')
   expect(imported).not.toHaveProperty('model')
-  expect(text).toHaveBeenCalledTimes(1)
+  expect(arrayBuffer).toHaveBeenCalledTimes(1)
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   await waitFor(() => expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true }))
   await expect(freshRepository().listSkills()).resolves.toEqual(expect.arrayContaining([expect.objectContaining(imported)]))
@@ -1086,9 +1097,9 @@ it.each(['picker', 'reader'] as const)('ignores late actual file %s results afte
   const before = records.get(skillKey)
   const raw = '---\nname: late-local-file\ndescription: Local instructions.\n---\nUse local evidence.'
   const pickerGate = deferred<DocumentPicker.DocumentPickerResult>()
-  const readerGate = deferred<string>()
+  const readerGate = deferred<ArrayBuffer>()
   const file = selectedSkillFile(raw, {
-    text: phase === 'reader' ? () => readerGate.promise : undefined,
+    arrayBuffer: phase === 'reader' ? () => readerGate.promise : undefined,
   })
   if (phase === 'picker') jest.mocked(DocumentPicker.getDocumentAsync).mockReturnValue(pickerGate.promise)
   else jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue(file.result)
@@ -1096,20 +1107,21 @@ it.each(['picker', 'reader'] as const)('ignores late actual file %s results afte
   try {
     await importPage(screen)
     await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-    if (phase === 'reader') await waitFor(() => expect(file.text).toHaveBeenCalledTimes(1))
+    if (phase === 'reader') await waitFor(() => expect(file.arrayBuffer).toHaveBeenCalledTimes(1))
     await screen.unmount()
     await act(async () => {
       pickerGate.resolve(file.result)
-      readerGate.resolve(raw)
+      readerGate.resolve(new TextEncoder().encode(raw).buffer)
     })
     await waitFor(() => expect(FileSystem.deleteAsync).toHaveBeenCalledWith(file.uri, { idempotent: true }))
-    expect(file.text).toHaveBeenCalledTimes(phase === 'picker' ? 0 : 1)
+    expect(file.arrayBuffer).toHaveBeenCalledTimes(phase === 'picker' ? 0 : 1)
+    expect(mockReadBytes).not.toHaveBeenCalled()
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
     expect(records.get(skillKey)).toBe(before)
     expect(skillWrites()).toHaveLength(0)
     expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
   } finally {
-    await act(async () => { pickerGate.resolve(file.result); readerGate.resolve(raw) })
+    await act(async () => { pickerGate.resolve(file.result); readerGate.resolve(new TextEncoder().encode(raw).buffer) })
     await screen.unmount()
   }
 })
@@ -1122,7 +1134,8 @@ it('rejects an oversized selected Skill file at the real bounded-reader admissio
   await importPage(screen)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
   await waitFor(() => expect(screen.getByText('error.fileTooLarge')).toBeTruthy())
-  expect(file.text).not.toHaveBeenCalled()
+  expect(file.arrayBuffer).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
@@ -1139,7 +1152,7 @@ it('rejects an unsupported selected Skill file without reading or persisting it 
   await importPage(screen)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
   await waitFor(() => expect(screen.getByText('skills.unsupportedFile')).toBeTruthy())
-  expect(file.text).not.toHaveBeenCalled()
+  expect(file.arrayBuffer).not.toHaveBeenCalled()
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(file.uri, { idempotent: true })
@@ -1171,6 +1184,7 @@ it('keeps a canceled file selection side-effect free and ready for another impor
   await waitFor(() => expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled())
   expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
@@ -1183,12 +1197,12 @@ it('surfaces a real selected native-file read failure, cleans its copy and retai
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({
     canceled: false, assets: [{ uri, name: 'SKILL.md', size: 100, lastModified: 1 }],
   })
-  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValue(new Error('synthetic-private-native-read-error'))
+  mockReadBytes.mockRejectedValue(new Error('synthetic-private-native-read-error'))
   const screen = await managementScreen()
   await importPage(screen)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
   await waitFor(() => expect(screen.getByText('skills.importFailed')).toBeTruthy())
-  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(uri, { encoding: FileSystem.EncodingType.UTF8 })
+  expect(mockReadBytes).toHaveBeenCalledWith(uri)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
@@ -1197,11 +1211,20 @@ it('surfaces a real selected native-file read failure, cleans its copy and retai
   await screen.unmount()
 })
 
+it('round-trips an exported Skill file with one UTF-8 BOM without stripping characters inside its prompt', () => {
+  const systemPrompt = 'Keep \uFEFF and \uFFFD verbatim'
+  const raw = conversationSkillApplication.exportSkill({ ...savedSkill, id: 'bom-skill', systemPrompt })
+  expect(conversationSkillApplication.importSkill('\uFEFF' + raw)).toMatchObject({
+    ok: true, skill: { id: 'bom-skill', systemPrompt },
+  })
+  expect(conversationSkillApplication.importSkill('\uFEFF\uFEFF' + raw).ok).toBe(false)
+})
+
 it('retries an actual file import after a JSON write failure and cleans each owned selection without duplicating the saved skill', async () => {
   const before = records.get(skillKey)
   const raw = conversationSkillApplication.exportSkill({ ...savedSkill, id: 'file-imported', name: 'File imported skill' })
   const first = selectedSkillFile(raw, { name: 'local.isleskill', uri: 'file:///owned-skill-cache/first.isleskill' })
-  const second = selectedSkillFile(raw, { name: 'local.isleskill', uri: 'file:///owned-skill-cache/second.isleskill' })
+  const second = selectedSkillFile('\uFEFF' + raw, { name: 'local.isleskill', uri: 'file:///owned-skill-cache/second.isleskill' })
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce(first.result).mockResolvedValueOnce(second.result)
   const screen = await managementScreen()
   await importPage(screen)

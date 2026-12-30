@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
-import { readContentUriUtf8 } from '@/platform/native/contentUriReader'
+import { readContentUriBytes } from '@/platform/native/contentUriReader'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { appendRuntimeLog, readStoredRuntimeLogOptions } from '@/platform/native/runtimeLog'
 import { ProviderConfigurationConflictError, ProviderContextCapacityError, reportProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
@@ -19,7 +19,10 @@ let mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-lo
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('@/platform/native/browserFilePicker', () => ({ pickBrowserFile: jest.fn() }))
-jest.mock('@/platform/native/contentUriReader', () => ({ readContentUriUtf8: jest.fn() }))
+jest.mock('@/platform/native/contentUriReader', () => ({ readContentUriBytes: jest.fn() }))
+const mockReadBytes = jest.fn<Promise<Uint8Array>, []>()
+const encode = (value: string) => new TextEncoder().encode(value)
+jest.mock('expo-file-system', () => ({ File: class { size = 0; bytes = mockReadBytes } }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8', Base64: 'base64' },
 }))
@@ -57,7 +60,8 @@ beforeEach(() => {
   jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
   jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
-  jest.mocked(readContentUriUtf8).mockReset()
+  mockReadBytes.mockReset()
+  jest.mocked(readContentUriBytes).mockReset()
   mockImport.mockReset().mockImplementation(async (input: any) => ({ documentId: 'owned-document', title: input.title, chunkCount: 1 }))
   mockInitialize.mockReset().mockResolvedValue([])
   mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-local' } as Settings
@@ -139,7 +143,7 @@ it.each([undefined, null, 0])('uses the untrimmed UTF-8 byte count for native te
   const text = ' 知识 📚\n'
   pickNativeText(uri, size)
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, uri, isDirectory: false })
-  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(text)
+  mockReadBytes.mockResolvedValueOnce(encode(text))
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .resolves.toMatchObject({ ok: true })
   expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 13, text: text.trim() }), expect.anything())
@@ -150,7 +154,7 @@ it('keeps a measured file size including the BOM when the native picker size is 
   const uri = 'file:///owned-cache/notes.txt'
   pickNativeText(uri, null)
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: true, uri, size: 6, isDirectory: false, modificationTime: 0 })
-  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('知')
+  mockReadBytes.mockResolvedValueOnce(encode('\uFEFF知'))
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .resolves.toMatchObject({ ok: true })
   expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 6, text: '知' }), expect.anything())
@@ -160,6 +164,7 @@ it.each([-1, 1.25, '0'])('rejects invalid native picker size %j before reading',
   pickNativeText('file:///owned-cache/notes.txt', size)
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .rejects.toThrow('Invalid document picker asset size')
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
 })
@@ -171,6 +176,7 @@ it('checks newly available metadata on a second native text read admission', asy
     .mockResolvedValueOnce({ exists: true, uri, size: MAX_IMPORT_TEXT_FILE_BYTES + 1, isDirectory: false, modificationTime: 0 })
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .resolves.toEqual({ ok: false, message: 'chat.fileTooLarge20' })
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
@@ -180,11 +186,11 @@ it('does not try the content fallback when native text size is still unknown', a
   const uri = 'content://synthetic-import/document/notes.txt'
   pickNativeText(uri)
   jest.mocked(FileSystem.getInfoAsync).mockRejectedValue(new Error('No size available'))
-  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Native reader unavailable'))
-  jest.mocked(readContentUriUtf8).mockResolvedValueOnce('Should not be read')
+  mockReadBytes.mockRejectedValueOnce(new Error('Native reader unavailable'))
+  jest.mocked(readContentUriBytes).mockResolvedValueOnce(encode('Should not be read').buffer)
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .rejects.toThrow('error.importReadFailed')
-  expect(readContentUriUtf8).not.toHaveBeenCalled()
+  expect(readContentUriBytes).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
 })
 
@@ -194,11 +200,12 @@ it('allows the content fallback once the native file size becomes available', as
   pickNativeText(uri)
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri, isDirectory: false })
     .mockResolvedValueOnce({ exists: true, uri, size: 3072, isDirectory: false, modificationTime: 0 })
-  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Native reader unavailable'))
-  jest.mocked(readContentUriUtf8).mockResolvedValueOnce(text)
+  mockReadBytes.mockRejectedValueOnce(new Error('Native reader unavailable'))
+  jest.mocked(readContentUriBytes).mockResolvedValueOnce(encode(text).buffer)
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
     .resolves.toMatchObject({ ok: true })
-  expect(readContentUriUtf8).toHaveBeenCalledTimes(1)
+  expect(readContentUriBytes).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 3072, text }), expect.anything())
 })
 
@@ -225,6 +232,7 @@ it.each(['initial', 'retry'])('ends a native knowledge-file import when the %s m
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   finishMetadata({ exists: true, uri, size: 2, isDirectory: false, modificationTime: 0 })
   await metadata
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(mockInitialize).toHaveBeenCalledTimes(phase === 'initial' ? 0 : 1)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
@@ -328,6 +336,23 @@ it('passes captured request settings and provider to PDF extraction after a dela
   }))
 })
 
+it('declines malformed knowledge file bytes before indexing and accepts a corrected file on retry', async () => {
+  const choose = (file: Blob) => jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'notes.txt', uri: 'blob:http://127.0.0.1:8097/notes', mimeType: 'text/plain', size: file.size, file,
+  }] } as never)
+  const signal = new AbortController().signal
+  choose(new Blob(['notes: ', new Uint8Array([0xe4, 0xb8])]))
+  await expect(importKnowledgeFile(undefined, undefined, { signal }))
+    .resolves.toEqual({ ok: false, message: 'contextImport.invalidUtf8' })
+  expect(mockCreateIndex).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+
+  const text = 'notes: 中\uFFFD'
+  choose(new Blob([text]))
+  await expect(importKnowledgeFile(undefined, undefined, { signal })).resolves.toMatchObject({ ok: true })
+  expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ text }), expect.anything())
+})
+
 it('imports the selected browser text locally, using actual File bytes rather than native blob-URI reads', async () => {
   const text = '本机知识: synthetic local text.'
   const file = new Blob([text], { type: 'text/plain' })
@@ -337,24 +362,25 @@ it('imports the selected browser text locally, using actual File bytes rather th
   const signal = new AbortController().signal
   await expect(importKnowledgeFile(undefined, undefined, { signal })).resolves.toEqual({ ok: true, message: 'contextImport.importedFile' })
   expect(mockImport).toHaveBeenCalledWith({ title: 'qa.txt', mimeType: 'text/plain', size: file.size, text, sourceUri: 'qa.txt' }, { signal: expect.any(AbortSignal) })
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
-it.each(['browser', 'native'] as const)('does not encode late %s knowledge text after cancellation', async source => {
-  let finishRead!: (text: string) => void
+it.each(['browser', 'native'] as const)('does not decode late %s knowledge text after cancellation', async source => {
+  let finishRead!: (bytes: ArrayBuffer) => void
   let enteredRead!: () => void
   const reachedRead = new Promise<void>(resolve => { enteredRead = resolve })
-  const read = jest.fn(() => new Promise<string>(resolve => { finishRead = resolve; enteredRead() }))
+  const read = jest.fn(() => new Promise<ArrayBuffer>(resolve => { finishRead = resolve; enteredRead() }))
   const file = new BrowserFile(['Late knowledge text'], 'late-text.txt', { type: 'text/plain', lastModified: 0 })
-  Object.defineProperty(file, 'text', { value: read })
+  Object.defineProperty(file, 'arrayBuffer', { value: read })
   const uri = source === 'browser' ? 'blob:http://127.0.0.1:8097/late-text' : 'file:///owned-cache/late-text.txt'
-  if (source === 'native') jest.mocked(FileSystem.readAsStringAsync).mockImplementationOnce(read)
+  if (source === 'native') mockReadBytes.mockImplementationOnce(async () => new Uint8Array(await read()))
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
     name: file.name, uri, mimeType: file.type, size: file.size, lastModified: file.lastModified,
     ...(source === 'browser' ? { file } : {}),
   }] })
   const controller = new AbortController()
-  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  const decode = jest.spyOn(TextDecoder.prototype, 'decode')
   let settled = false
   try {
     const pending = importKnowledgeFile(undefined, undefined, { signal: controller.signal }).finally(() => { settled = true })
@@ -364,14 +390,14 @@ it.each(['browser', 'native'] as const)('does not encode late %s knowledge text 
     controller.abort()
     await Promise.resolve()
     expect(settled).toBe(false)
-    finishRead('迟到正文 📚')
+    finishRead(encode('迟到正文 📚').buffer)
 
     await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
-    expect(encode).not.toHaveBeenCalled()
+    expect(decode).not.toHaveBeenCalled()
     expect(mockImport).not.toHaveBeenCalled()
     if (source === 'native') expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   } finally {
-    encode.mockRestore()
+    decode.mockRestore()
   }
 })
 
@@ -409,6 +435,7 @@ it.each(['https://fixture.invalid/qa.txt', 'blob:http://127.0.0.1:8097/unselecte
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'qa.txt', uri, size: 1 }] } as never)
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal })).rejects.toThrow('Invalid document picker asset URI')
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
@@ -555,6 +582,7 @@ it('waits for a late picker result and owned temporary-copy cleanup without disp
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith('file:///owned-cache/qa.txt', { idempotent: true })
   expect(settled).toBe(false)
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   cleanup()
   await rejection
@@ -570,7 +598,7 @@ it.each([false, true])('honors cancellation that begins during temporary-copy cl
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
     name: 'qa.txt', uri: 'file:///owned-cache/qa.txt', mimeType: 'text/plain', size: 10, lastModified: 0,
   }] })
-  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('Owned local text')
+  mockReadBytes.mockResolvedValueOnce(encode('Owned local text'))
   jest.mocked(FileSystem.deleteAsync).mockImplementationOnce(() => { enterCleanup(); return cleanup })
   mockImport.mockImplementationOnce(async () => {
     if (backgroundUpgrade) mockObserveUpgrade.mock.calls[0][0](upgrade)
@@ -678,6 +706,7 @@ it.each([false, true])('extracts a browser PDF from its actual binary File bytes
   await expect(importKnowledgeFile(provider, 'owned-model', { signal })).resolves.toEqual({
     ok: true, message: 'contextImport.pdfImported',
   })
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   const { signal: operationSignal } = mockImport.mock.calls[0][1] as { signal: AbortSignal }
   expect(generateProviderText.mock.calls[0][0].signal).toBe(operationSignal)
@@ -732,6 +761,7 @@ it('waits for an admitted browser PDF read to settle before completing cancellat
   expect(resolveProvider).toHaveBeenCalledTimes(1)
   expect(generateProviderText).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
@@ -810,6 +840,7 @@ it('bounds the actual browser PDF read result even if an adapter reports a small
   })
   expect(generateProviderText).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
@@ -885,6 +916,7 @@ it('continues to refuse an uncredentialed browser PDF before reading bytes or ac
   expect(read).not.toHaveBeenCalled()
   expect(generateProviderText).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
@@ -906,6 +938,7 @@ it('explains unmeasured PDF extraction refusal without indexing and permits an e
     ok: false, message: 'contextImport.pdfCapacityUnavailable', reason: 'pdf_capacity_unavailable',
   })
   expect(mockImport).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(generateProviderText).toHaveBeenCalledTimes(1)
   generateProviderText.mockResolvedValueOnce('Owned extract from a subsequently admitted request')
@@ -969,6 +1002,7 @@ it('identifies picker cancellation without initializing, importing, or reading a
   expect(mockInitialize).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
   expect(mockCreateIndex).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
 })

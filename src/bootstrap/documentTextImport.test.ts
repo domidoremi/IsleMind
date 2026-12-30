@@ -9,6 +9,7 @@ jest.mock('react-native', () => ({ Platform: { OS: 'android' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('expo-file-system', () => ({
   File: class {
+    size = 20
     constructor(readonly uri: string) {}
     bytes() { return mockReadBytes(this.uri) }
   },

@@ -1,0 +1,29 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "file-import-text-integrity",
+  "createdAtMs": 1798610723247,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/platform/native/boundedImportFile.ts",
+    "src/platform/native/contentUriReader.ts",
+    "src/platform/native/textFileImport.ts",
+    "src/platform/native/agentDefinitionFileTransfer.web.ts",
+    "src/bootstrap/knowledgeDocumentImportRuntime.ts",
+    "src/modules/conversations/application/conversationSkillPolicy.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/i18n/resources/ja.json"
+  ],
+  "texts": {
+    "en": "Backup, knowledge, provider, skill and agent imports now stop on invalid UTF-8 instead of saving garbled text. Skill JSON files can start with a UTF-8 BOM. Large local files are read in chunks. On Android, cleanup leaves the original content URI untouched.",
+    "zh-CN": "恢复备份或导入知识、模型服务配置、技能和智能体定义时，遇到无效的 UTF-8 编码会停止读取，避免保存乱码。技能 JSON 支持 UTF-8 BOM。本地大文件分段读取，Android 清理临时副本时会保留内容提供方的源文件。",
+    "ja": "バックアップの復元やナレッジ、プロバイダー設定、スキル、エージェント定義の取り込みで、不正な UTF-8 を検出した場合は文字化けした内容を保存せずに停止します。BOM 付き UTF-8 のスキル JSON にも対応しました。大きなローカルファイルは分割して読み込み、Android の一時ファイル削除時も提供元のファイルを残します。"
+  }
+}

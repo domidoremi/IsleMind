@@ -1,4 +1,5 @@
 import { throwIfAborted } from '@/core/abortSignal'
+import { isFileTooLargeError, readUtf8ImportFile } from './boundedImportFile'
 import { pickBrowserFile } from './browserFilePicker'
 import type { ExpoPortableDataTransferOptions, ExpoPortableDataTransferPort } from './expoPortableDataTransfer'
 
@@ -39,12 +40,11 @@ export function createAgentDefinitionFileTransfer(options: ExpoPortableDataTrans
           if (settled) return
           if (!file) return finish({ ok: false, reason: signal?.aborted ? 'operation_cancelled' : 'selection_cancelled' })
           try {
-            if (file.size > options.maxImportBytes) return finish({ ok: false, reason: 'file_too_large' })
-            const json = await file.text()
-            if (settled) return
-            if (new TextEncoder().encode(json).byteLength > options.maxImportBytes) return finish({ ok: false, reason: 'file_too_large' })
+            const json = await readUtf8ImportFile('', { file, signal, limitBytes: options.maxImportBytes })
             finish({ ok: true, json })
-          } catch { finish({ ok: false, reason: 'read_failed' }) }
+          } catch (error) {
+            finish({ ok: false, reason: isFileTooLargeError(error) ? 'file_too_large' : 'read_failed' })
+          }
         }, () => finish({ ok: false, reason: 'picker_failed' }))
       })
     },

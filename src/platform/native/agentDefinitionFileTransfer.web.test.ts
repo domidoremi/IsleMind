@@ -1,5 +1,6 @@
 import { createAgentDefinitionFileTransfer } from './agentDefinitionFileTransfer.web'
 
+const encode = (text: string) => new TextEncoder().encode(text)
 const port = createAgentDefinitionFileTransfer({
   maxImportBytes: 64, exportDialogTitle: () => 'Export', now: () => new Date('2026-10-08T00:00:00Z'),
 })
@@ -14,7 +15,7 @@ const revokeObjectURL = jest.fn()
 
 function pickerInput() {
   return Object.assign(new EventTarget(), {
-    style: {}, files: [] as Pick<File, 'size' | 'text'>[], click: jest.fn(), remove: jest.fn(),
+    style: {}, files: [] as Pick<File, 'size' | 'arrayBuffer'>[], click: jest.fn(), remove: jest.fn(),
   })
 }
 
@@ -80,7 +81,7 @@ it('does not create a download for an already-cancelled export', async () => {
 
 it('opens the local JSON picker synchronously and reads the selected file', async () => {
   const input = pickerInput()
-  const file = { size: 2, text: jest.fn(async () => '{}') }
+  const file = { size: 2, arrayBuffer: jest.fn(async () => encode('{}').buffer) }
   createElement.mockReturnValue(input)
   const selection = port.selectJsonFile()
   expect(input.click).toHaveBeenCalledTimes(1)
@@ -88,7 +89,7 @@ it('opens the local JSON picker synchronously and reads the selected file', asyn
   input.files = [file]
   input.dispatchEvent(new Event('change'))
   await expect(selection).resolves.toEqual({ ok: true, json: '{}' })
-  expect(file.text).toHaveBeenCalledTimes(1)
+  expect(file.arrayBuffer).toHaveBeenCalledTimes(1)
   expect(input.remove).toHaveBeenCalledTimes(1)
 })
 
@@ -102,39 +103,48 @@ it('cancels a retired picker without reading late files and permits a fresh sele
   const input = pickerInput()
   createElement.mockReturnValue(input)
   const retry = port.selectJsonFile()
-  const lateFile = { size: 2, text: jest.fn(async () => '{}') }
+  const lateFile = { size: 2, arrayBuffer: jest.fn(async () => encode('{}').buffer) }
   oldInput.files = [lateFile]
   oldInput.dispatchEvent(new Event('change'))
   oldInput.dispatchEvent(new Event('cancel'))
-  expect(lateFile.text).not.toHaveBeenCalled()
+  expect(lateFile.arrayBuffer).not.toHaveBeenCalled()
   expect(oldInput.remove).toHaveBeenCalledTimes(1)
-  input.files = [{ size: 2, text: async () => '[]' }]
+  input.files = [{ size: 2, arrayBuffer: async () => encode('[]').buffer }]
   input.dispatchEvent(new Event('change'))
   await expect(retry).resolves.toEqual({ ok: true, json: '[]' })
 })
 
-it('does not wait for a stalled read or encode its later result after cancellation', async () => {
+it('does not wait for a stalled read or decode its later result after cancellation', async () => {
   const input = pickerInput()
-  let finishRead!: (json: string) => void
-  const file = { size: 2, text: jest.fn(() => new Promise<string>(resolve => { finishRead = resolve })) }
+  let finishRead!: (data: ArrayBuffer) => void
+  const file = { size: 2, arrayBuffer: jest.fn(() => new Promise<ArrayBuffer>(resolve => { finishRead = resolve })) }
   createElement.mockReturnValue(input)
   const controller = new AbortController()
   const selection = port.selectJsonFile({ signal: controller.signal })
   input.files = [file]
   input.dispatchEvent(new Event('change'))
   await Promise.resolve()
-  expect(file.text).toHaveBeenCalledTimes(1)
-  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  expect(file.arrayBuffer).toHaveBeenCalledTimes(1)
+  const decode = jest.spyOn(TextDecoder.prototype, 'decode')
   try {
     controller.abort()
     await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
-    finishRead('中'.repeat(22))
+    finishRead(encode('中'.repeat(22)).buffer)
     await Promise.resolve()
-    expect(encode).not.toHaveBeenCalled()
+    expect(decode).not.toHaveBeenCalled()
     expect(input.remove).toHaveBeenCalledTimes(1)
   } finally {
-    encode.mockRestore()
+    decode.mockRestore()
   }
+})
+
+it('rejects malformed UTF-8 in the agent name before it reaches the editor', async () => {
+  const input = pickerInput()
+  createElement.mockReturnValue(input)
+  const selection = port.selectJsonFile()
+  input.files = [new File(['{"name":"', new Uint8Array([0x80]), '"}'], 'agent.json')]
+  input.dispatchEvent(new Event('change'))
+  await expect(selection).resolves.toEqual({ ok: false, reason: 'read_failed' })
 })
 
 it.each(['cancel', 'change'])('returns selection_cancelled when the browser dismisses with %s', async event => {
@@ -160,20 +170,20 @@ it.each([
   { size: 1, json: '中'.repeat(22), reads: 1 },
 ])('checks both metadata and actual UTF-8 bytes before accepting a file of reported size $size', async ({ size, json, reads }) => {
   const input = pickerInput()
-  const file = { size, text: jest.fn(async () => json) }
+  const file = { size, arrayBuffer: jest.fn(async () => encode(json).buffer) }
   createElement.mockReturnValue(input)
   const selection = port.selectJsonFile()
   input.files = [file]
   input.dispatchEvent(new Event('change'))
   await expect(selection).resolves.toEqual({ ok: false, reason: 'file_too_large' })
-  expect(file.text).toHaveBeenCalledTimes(reads)
+  expect(file.arrayBuffer).toHaveBeenCalledTimes(reads)
 })
 
 it('reports read_failed for a failed local file read', async () => {
   const input = pickerInput()
   createElement.mockReturnValue(input)
   const selection = port.selectJsonFile()
-  input.files = [{ size: 2, text: async () => { throw new Error('File unavailable') } }]
+  input.files = [{ size: 2, arrayBuffer: async () => { throw new Error('File unavailable') } }]
   input.dispatchEvent(new Event('change'))
   await expect(selection).resolves.toEqual({ ok: false, reason: 'read_failed' })
   expect(input.remove).toHaveBeenCalledTimes(1)

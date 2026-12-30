@@ -1637,7 +1637,7 @@ describe('Web Skill file selection', () => {
 
   it('opens synchronously once and imports a selected File directly without temporary URLs', async () => {
     const file = new File(['payload'], 'local.isleskill', { type: 'application/json' })
-    const text = jest.spyOn(file, 'text')
+    const arrayBuffer = jest.spyOn(file, 'arrayBuffer')
     const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
     try {
       await fireEvent.press(screen.getByTestId('settings-task-import'))
@@ -1658,7 +1658,7 @@ describe('Web Skill file selection', () => {
       expect(inputs[0].remove).toHaveBeenCalledTimes(1)
       expect(attached.size).toBe(0)
       expect(mockImportRead).toHaveBeenCalledWith('', expect.objectContaining({ file, size: file.size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal: expect.anything() }))
-      expect(text).toHaveBeenCalledTimes(1)
+      expect(arrayBuffer).toHaveBeenCalledTimes(1)
       expect(mockImport).toHaveBeenCalledWith('payload')
       expect(mockUpsert).toHaveBeenCalledTimes(1)
       expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'imported' }), expect.objectContaining({ expectedSkill: null, signal: expect.anything() }))
@@ -1697,7 +1697,7 @@ describe('Web Skill file selection', () => {
 
   it('releases an unanswered picker on unmount and ignores old selection events during a fresh import', async () => {
     const stale = new File(['stale'], 'old.isleskill')
-    const staleText = jest.spyOn(stale, 'text')
+    const staleText = jest.spyOn(stale, 'arrayBuffer')
     const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
     let unmounted = false
     let reopened: Awaited<ReturnType<typeof render>> | undefined
@@ -1736,14 +1736,14 @@ describe('Web Skill file selection', () => {
     }
   })
 
-  it('does not encode or import a pending File read after unmount', async () => {
-    let finishRead!: (text: string) => void
-    const body = new Promise<string>(resolve => { finishRead = resolve })
+  it('does not decode or import a pending File read after unmount', async () => {
+    let finishRead!: (bytes: ArrayBuffer) => void
+    const body = new Promise<ArrayBuffer>(resolve => { finishRead = resolve })
     const file = new File(['payload'], 'local.isleskill')
-    const text = jest.spyOn(file, 'text').mockImplementation(() => body)
+    const arrayBuffer = jest.spyOn(file, 'arrayBuffer').mockImplementation(() => body)
     const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
     let unmounted = false
-    let encode: jest.SpyInstance | undefined
+    let decode: jest.SpyInstance | undefined
     try {
       await fireEvent.press(screen.getByTestId('settings-task-import'))
       await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
@@ -1752,14 +1752,14 @@ describe('Web Skill file selection', () => {
         inputs[0].files = [file]
         inputs[0].dispatchEvent(new Event('change'))
       })
-      expect(text).toHaveBeenCalledTimes(1)
+      expect(arrayBuffer).toHaveBeenCalledTimes(1)
       expect(inputs[0].remove).toHaveBeenCalledTimes(1)
       const reading = (mockImportRead.mock.results[0].value as Promise<string>).then(value => value, error => error)
       await screen.unmount(); unmounted = true
-      encode = jest.spyOn(TextEncoder.prototype, 'encode')
-      await act(async () => { finishRead('payload'); await reading })
+      decode = jest.spyOn(TextDecoder.prototype, 'decode')
+      await act(async () => { finishRead(new TextEncoder().encode('payload').buffer); await reading })
       await expect(reading).resolves.toMatchObject({ name: 'AbortError' })
-      expect(encode).not.toHaveBeenCalled()
+      expect(decode).not.toHaveBeenCalled()
       expect(mockImport).not.toHaveBeenCalled()
       expect(mockUpsert).not.toHaveBeenCalled()
       expect(mockToast).not.toHaveBeenCalled()
@@ -1767,16 +1767,30 @@ describe('Web Skill file selection', () => {
       expect(mockPicker).not.toHaveBeenCalled()
       expect(mockImportCleanup).not.toHaveBeenCalled()
     } finally {
-      finishRead('payload')
-      encode?.mockRestore()
+      finishRead(new TextEncoder().encode('payload').buffer)
+      decode?.mockRestore()
       if (!unmounted) await screen.unmount()
     }
+  })
+
+  it('does not import a skill when its source ends with a partial UTF-8 character', async () => {
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      await selectFile(inputs[0], new File(['Instructions: ', new Uint8Array([0xe4, 0xb8])], 'SKILL.md'))
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'skills.importJsonFailed' }))
+      expect(mockImport).not.toHaveBeenCalled()
+      expect(mockUpsert).not.toHaveBeenCalled()
+      expect(attached.size).toBe(0)
+    } finally { await screen.unmount() }
   })
 
   it('rejects an oversized File before reading and accepts a smaller file on retry', async () => {
     const large = new File([new Uint8Array(MAX_IMPORT_TEXT_FILE_BYTES + 1)], 'large.isleskill')
     const small = new File(['payload'], 'local.isleskill')
-    const readLarge = jest.spyOn(large, 'text'), readSmall = jest.spyOn(small, 'text')
+    const readLarge = jest.spyOn(large, 'arrayBuffer'), readSmall = jest.spyOn(small, 'arrayBuffer')
+    const sliceLarge = jest.spyOn(large, 'slice')
     const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
     try {
       await fireEvent.press(screen.getByTestId('settings-task-import'))
@@ -1784,6 +1798,7 @@ describe('Web Skill file selection', () => {
       expect(inputs).toHaveLength(1)
       await selectFile(inputs[0], large)
       expect(readLarge).not.toHaveBeenCalled()
+      expect(sliceLarge).not.toHaveBeenCalled()
       expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20' }))
       expect(mockImport).not.toHaveBeenCalled()
       expect(mockUpsert).not.toHaveBeenCalled()

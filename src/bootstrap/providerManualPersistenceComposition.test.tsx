@@ -1247,7 +1247,7 @@ it.each([
 it('composes selected-file bounded reading, local review, explicit import, verified credentials and fresh JSON reload without automatic discovery', async () => {
   const input = importText('Selected file provider')
   const file = new File([input], 'provider.json', { type: 'application/json', lastModified: 0 })
-  const readText = jest.spyOn(file, 'text')
+  const readBytes = jest.spyOn(file, 'arrayBuffer')
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({
     canceled: false, assets: [{
       name: file.name, uri: 'file:///host-selected-provider.json', size: file.size,
@@ -1258,7 +1258,7 @@ it('composes selected-file bounded reading, local review, explicit import, verif
   const before = records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
   await waitFor(() => expect(screen.getByLabelText('providerSettings.importContent').props.value).toBe(input))
-  expect(readText).toHaveBeenCalledTimes(1)
+  expect(readBytes).toHaveBeenCalledTimes(1)
   expect(jest.mocked(FileSystem.readAsStringAsync)).not.toHaveBeenCalled()
   expect(jest.mocked(FileSystem.deleteAsync)).toHaveBeenCalledWith('file:///host-selected-provider.json', { idempotent: true })
   expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(before)

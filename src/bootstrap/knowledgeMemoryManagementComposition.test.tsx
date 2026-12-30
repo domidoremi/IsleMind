@@ -81,6 +81,15 @@ jest.mock('moti', () => ({
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
+const mockReadBytes = jest.fn<Promise<Uint8Array>, [string]>()
+jest.mock('expo-file-system', () => ({
+  File: class {
+    size = 0
+    readonly uri: string
+    constructor(uri: string) { this.uri = uri }
+    bytes() { return mockReadBytes(this.uri) }
+  },
+}))
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///owned-knowledge-cache/', documentDirectory: 'file:///owned-knowledge-documents/',
   EncodingType: { UTF8: 'utf8', Base64: 'base64' }, getInfoAsync: jest.fn(),
@@ -247,6 +256,7 @@ beforeEach(async () => {
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({ canceled: true, assets: null })
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, isDirectory: false, uri: '' })
   jest.mocked(FileSystem.readAsStringAsync).mockRejectedValue(new Error('Unselected native reads are forbidden'))
+  mockReadBytes.mockReset().mockRejectedValue(new Error('Unselected native reads are forbidden'))
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
   useSettingsStore.setState(initial, true)
   useSettingsStore.setState({
@@ -349,9 +359,9 @@ function selectedFile(text: string, name = 'Reviewed notes.md', mimeType = 'text
   const asset: DocumentPicker.DocumentPickerAsset = { uri, name, mimeType, size, lastModified: 1 }
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({ canceled: false, assets: [asset] })
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: true, uri, isDirectory: false, size, modificationTime: 1 })
-  jest.mocked(FileSystem.readAsStringAsync).mockImplementation(async selected => {
+  mockReadBytes.mockImplementation(async selected => {
     if (selected !== uri) throw new Error('Unowned native read')
-    return text
+    return new TextEncoder().encode(text)
   })
   return uri
 }
@@ -536,6 +546,7 @@ it('imports actual pasted text into canonical SQL records and all local indexes,
   expect(await freshRepository().listDocuments()).toEqual(documents)
   expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
 })
 
 it('fails closed on an actual SQL catalog read and retries without mutating the retained nonempty records', async () => {
@@ -691,7 +702,7 @@ it('imports a selected text file through the actual bounded reader and indexes w
   expect(added).toMatchObject({ title: 'Reviewed notes.md', sourceUri: 'Reviewed notes.md', status: 'ready' })
   expect(JSON.stringify(added)).not.toContain('file:///')
   expect(await freshRepository().listChunks(added.id)).toHaveLength(1)
-  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(uri, { encoding: 'utf8' })
+  expect(mockReadBytes).toHaveBeenCalledWith(uri)
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
@@ -1331,8 +1342,23 @@ it.each([
   expect(screen.getByText('settings.importSkipped')).toBeTruthy()
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+})
+
+it('explains invalid UTF-8 and leaves the saved knowledge catalog unchanged', async () => {
+  const saved = await seed()
+  const screen = await managementScreen('knowledge')
+  await ready(screen, saved.document.title)
+  const uri = selectedFile('note')
+  mockReadBytes.mockResolvedValueOnce(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]))
+  await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
+  await waitFor(() => expect(screen.getByText('contextImport.invalidUtf8')).toBeTruthy())
+  expect(screen.getByText('settings.importSkipped')).toBeTruthy()
+  expect(await freshRepository().listDocuments()).toEqual([saved.document])
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+  expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeEnabled()
 })
 
 it('rejects an invalid actual picker filename after owning its copy and cleans that copy without native read or SQL save', async () => {
@@ -1344,6 +1370,7 @@ it('rejects an invalid actual picker filename after owning its copy and cleans t
   await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockReadBytes).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
 })
 
@@ -1430,7 +1457,7 @@ it('retains the actual knowledge catalog after native text-read failure and retr
   const screen = await managementScreen('knowledge')
   await ready(screen, saved.document.title)
   const uri = selectedFile('Retry reviewed text')
-  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Owned native read failed'))
+  mockReadBytes.mockRejectedValueOnce(new Error('Owned native read failed'))
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
   await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
@@ -1465,6 +1492,7 @@ it('waits for the actual picker after cancellation and reopens admission only af
     await waitFor(() => expect(screen.getByText('contextPanel.knowledgeImportCancelled')).toBeTruthy())
     expect(await freshRepository().listDocuments()).toEqual([saved.document])
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    expect(mockReadBytes).not.toHaveBeenCalled()
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
   } finally { release.resolve(); await host.idle(); await settledTurn() }
@@ -1496,6 +1524,7 @@ it('fences an actual late selected file after unmount and cleans only its owned 
     await settledTurn()
     expect(await freshRepository().listDocuments()).toEqual([saved.document])
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    expect(mockReadBytes).not.toHaveBeenCalled()
     expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
     expect(mockNavigationDispatch).not.toHaveBeenCalled()
   } finally { release.resolve(); await host.idle(); await settledTurn() }
@@ -1699,10 +1728,10 @@ it('cancels actual file reading without releasing admission before the owned nat
   const uri = selectedFile('Cancelled during actual bounded text reading.')
   const entered = deferred<void>()
   const release = deferred<void>()
-  jest.mocked(FileSystem.readAsStringAsync).mockImplementation(async selected => {
+  mockReadBytes.mockImplementation(async selected => {
     expect(selected).toBe(uri)
     entered.resolve(); await release.promise
-    return 'Cancelled selected text'
+    return new TextEncoder().encode('Cancelled selected text')
   })
   try {
     await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))

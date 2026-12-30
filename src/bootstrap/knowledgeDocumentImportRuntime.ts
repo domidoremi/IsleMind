@@ -23,12 +23,13 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import {
   MAX_IMPORT_TEXT_FILE_BYTES,
+  InvalidUtf8ImportError,
   assertImportFileSize,
   assertImportFileSizeByUri,
   deleteTemporaryImportCopy,
   isFileTooLargeError,
   readBlobImportBase64,
-  readUtf8ImportFile,
+  readUtf8ImportFileWithSize,
 } from '@/platform/native/boundedImportFile'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { logContextOperation } from '@/services/runtimeHealthLog'
@@ -100,15 +101,13 @@ export async function importKnowledgeFile(
     throwIfAborted(signal)
 
     if (sourceType === 'text') {
-      const text = await readUtf8ImportFile(asset.uri, {
+      const { text, size } = await readUtf8ImportFileWithSize(asset.uri, {
         size: resolvedSize,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
         signal,
       })
       throwIfAborted(signal)
-      // Keep missing metadata unknown until the reader has checked the file and its fallback.
-      const size = resolvedSize || new TextEncoder().encode(text).byteLength
       await importKnowledgeDocumentThroughTarget(
         { title: asset.name, mimeType: asset.mimeType, size, text, sourceUri: asset.name },
         provider,
@@ -174,6 +173,7 @@ export async function importKnowledgeFile(
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
     if (isFileTooLargeError(error)) return { ok: false, message: st('chat.fileTooLarge20') }
+    if (error instanceof InvalidUtf8ImportError) return { ok: false, message: st('contextImport.invalidUtf8') }
     if (sourceType === 'pdf' && (error instanceof ProviderConfigurationConflictError
       || error instanceof ProviderExecutionTargetObserverError && error.cause instanceof ProviderConfigurationConflictError)) {
       return { ok: false, message: st('settingsWorkspace.conflict') }

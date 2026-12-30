@@ -923,22 +923,22 @@ it('cleans a late temporary file without reading it into a discarded session', a
 })
 
 it.each(['closed', 'hidden', 'reopened', 'unmounted', 'reviewed', 'clipboard-reviewed', 'submitted'] as const)(
-  'does not encode a pending file after its draft is %s and cleans its copy once', async outcome => {
+  'does not decode a pending file after its draft is %s and cleans its copy once', async outcome => {
     const { readUtf8ImportFile } = jest.requireActual('@/platform/native/boundedImportFile')
-    const body = deferred<string>()
-    const text = jest.fn(() => body.promise)
+    const body = deferred<ArrayBuffer>()
+    const arrayBuffer = jest.fn(() => body.promise)
     const uri = 'blob:pending-provider-import'
-    mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fixture.json', uri, size: 9, file: { size: 9, text } }] })
+    mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fixture.json', uri, size: 9, file: { size: 9, arrayBuffer } }] })
     mockReadFile.mockImplementationOnce(readUtf8ImportFile)
     const submit = jest.fn(async () => false)
     const props = { importProgress: null, onClose: jest.fn(), onSubmit: submit }
     const config = JSON.stringify({ name: 'Reviewed fixture', baseUrl: 'http://127.0.0.1:8097/v1', models: ['fixture-model'] })
     const screen = await render(<ProviderImportModal visible {...props} />)
     let unmounted = false
-    let encode: jest.SpyInstance | undefined
+    let decode: jest.SpyInstance | undefined
     try {
       await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-      expect(text).toHaveBeenCalledTimes(1)
+      expect(arrayBuffer).toHaveBeenCalledTimes(1)
       const reading = (mockReadFile.mock.results[0].value as Promise<string>).then(value => value, error => error)
       if (outcome === 'closed') await fireEvent.press(screen.getByRole('button', { name: 'dialog.close' }))
       if (outcome === 'hidden' || outcome === 'reopened') await screen.rerender(<ProviderImportModal visible={false} {...props} />)
@@ -959,9 +959,9 @@ it.each(['closed', 'hidden', 'reopened', 'unmounted', 'reviewed', 'clipboard-rev
         mockClipboard.mockResolvedValueOnce(config)
         await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
       }
-      encode = jest.spyOn(TextEncoder.prototype, 'encode')
-      await act(async () => { body.resolve('late body'); await reading })
-      expect(encode).not.toHaveBeenCalled()
+      decode = jest.spyOn(TextDecoder.prototype, 'decode')
+      await act(async () => { body.resolve(new TextEncoder().encode('late body').buffer); await reading })
+      expect(decode).not.toHaveBeenCalled()
       await expect(reading).resolves.toMatchObject({ name: 'AbortError' })
       expect(mockDeleteCopy).toHaveBeenCalledTimes(1)
       expect(mockDeleteCopy).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
@@ -972,7 +972,7 @@ it.each(['closed', 'hidden', 'reopened', 'unmounted', 'reviewed', 'clipboard-rev
       if (outcome === 'closed') expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
       if (outcome === 'reopened') expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'Reopened draft')
     } finally {
-      encode?.mockRestore()
+      decode?.mockRestore()
       if (!unmounted) await screen.unmount()
     }
   },
@@ -980,10 +980,10 @@ it.each(['closed', 'hidden', 'reopened', 'unmounted', 'reviewed', 'clipboard-rev
 
 it.each(['discarded', 'hidden'] as const)('accepts a fresh file read after the previous draft is %s', async outcome => {
   const { readUtf8ImportFile } = jest.requireActual('@/platform/native/boundedImportFile')
-  const firstBody = deferred<string>()
+  const firstBody = deferred<ArrayBuffer>()
   const latest = 'Fresh draft source'
-  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'first.txt', uri: 'blob:first-draft', size: 4, file: { size: 4, text: () => firstBody.promise } }] })
-    .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fresh.txt', uri: 'blob:fresh-draft', size: latest.length, file: { size: latest.length, text: async () => latest } }] })
+  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'first.txt', uri: 'blob:first-draft', size: 4, file: { size: 4, arrayBuffer: () => firstBody.promise } }] })
+    .mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fresh.txt', uri: 'blob:fresh-draft', size: latest.length, file: { size: latest.length, arrayBuffer: async () => new TextEncoder().encode(latest).buffer } }] })
   mockReadFile.mockImplementationOnce(readUtf8ImportFile).mockImplementationOnce(readUtf8ImportFile)
   const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
   const screen = await render(<ProviderImportModal visible {...props} />)
@@ -1001,7 +1001,7 @@ it.each(['discarded', 'hidden'] as const)('accepts a fresh file read after the p
     expect(oldSignal.aborted).toBe(true)
     expect(newSignal.aborted).toBe(false)
     expect(newSignal).not.toBe(oldSignal)
-    await act(async () => { firstBody.resolve('late'); await oldReading })
+    await act(async () => { firstBody.resolve(new TextEncoder().encode('late').buffer); await oldReading })
     expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', latest)
     expect(mockDeleteCopy.mock.calls).toEqual([
       ['blob:fresh-draft', { assumeTemporaryCopy: true }],
@@ -1014,8 +1014,8 @@ it.each(['discarded', 'hidden'] as const)('accepts a fresh file read after the p
 
 it.each(['manual edit', 'cancel declined'] as const)('keeps the active file read after %s', async action => {
   const { readUtf8ImportFile } = jest.requireActual('@/platform/native/boundedImportFile')
-  const body = deferred<string>()
-  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fixture.txt', uri: 'blob:active-draft', size: 11, file: { size: 11, text: () => body.promise } }] })
+  const body = deferred<ArrayBuffer>()
+  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fixture.txt', uri: 'blob:active-draft', size: 11, file: { size: 11, arrayBuffer: () => body.promise } }] })
   mockReadFile.mockImplementationOnce(readUtf8ImportFile)
   const close = jest.fn()
   const screen = await render(<ProviderImportModal visible importProgress={null} onClose={close} onSubmit={jest.fn()} />)
@@ -1028,7 +1028,7 @@ it.each(['manual edit', 'cancel declined'] as const)('keeps the active file read
       await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
     }
     const reading = mockReadFile.mock.results[0].value as Promise<string>
-    await act(async () => { body.resolve('File source'); await reading })
+    await act(async () => { body.resolve(new TextEncoder().encode('File source').buffer); await reading })
     expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', `${action === 'manual edit' ? 'Edited draft' : 'Original draft'}\n\nFile source`)
     expect(close).not.toHaveBeenCalled()
     expect(mockDeleteCopy).toHaveBeenCalledTimes(1)
@@ -1160,7 +1160,7 @@ describe('Web provider file selection', () => {
   it('opens synchronously, removes the selected input, and reads one File directly before review', async () => {
     const input = JSON.stringify({ name: 'Browser fixture', baseUrl: 'https://browser-file.invalid/v1', apiKey: 'fixture-only' })
     const file = new File([input], 'fixture.json', { type: 'application/json' })
-    const text = jest.spyOn(file, 'text')
+    const arrayBuffer = jest.spyOn(file, 'arrayBuffer')
     const submit = jest.fn()
     const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
     try {
@@ -1182,7 +1182,7 @@ describe('Web provider file selection', () => {
       expect(attached.size).toBe(0)
       expect(mockReadFile).toHaveBeenCalledTimes(1)
       expect(mockReadFile).toHaveBeenCalledWith('', expect.objectContaining({ file, size: file.size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES }))
-      expect(text).toHaveBeenCalledTimes(1)
+      expect(arrayBuffer).toHaveBeenCalledTimes(1)
       expect(mockPicker).not.toHaveBeenCalled()
       expect(createUrl).not.toHaveBeenCalled()
       expect(revokeUrl).not.toHaveBeenCalled()
@@ -1222,7 +1222,7 @@ describe('Web provider file selection', () => {
   it.each(['closed', 'hidden', 'reviewed'] as const)('aborts an unanswered picker when its draft is %s and keeps a fresh picker locked against old events', async outcome => {
     const reviewed = JSON.stringify({ name: 'Reviewed fixture', baseUrl: 'https://reviewed-file.invalid/v1', apiKey: 'fixture-only' })
     const stale = new File(['Stale source'], 'stale.txt', { type: 'text/plain' })
-    const staleText = jest.spyOn(stale, 'text')
+    const staleText = jest.spyOn(stale, 'arrayBuffer')
     const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
     const screen = await render(<ProviderImportModal visible {...props} />)
     try {
@@ -1266,11 +1266,26 @@ describe('Web provider file selection', () => {
     } finally { await screen.unmount() }
   })
 
+  it('keeps an existing draft untouched when a chosen config contains malformed UTF-8', async () => {
+    const submit = jest.fn()
+    const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+    try {
+      await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), 'Original')
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      await selectFile(inputs[0], new File(['{"name":"', new Uint8Array([0xff]), '"}'], 'config.json'))
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'Original')
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'providerSettings.fileUnsupportedMessage' }))
+      expect(submit).not.toHaveBeenCalled()
+      expect(attached.size).toBe(0)
+    } finally { await screen.unmount() }
+  })
+
   it('rejects an oversized File before reading it and accepts the next valid file', async () => {
     const input = JSON.stringify({ name: 'File fixture', baseUrl: 'https://file-fixture.invalid/v1', apiKey: 'fixture-only' })
     const large = new File([new Uint8Array(MAX_IMPORT_TEXT_FILE_BYTES + 1)], 'oversized.json', { type: 'application/json' })
     const small = new File([input], 'valid.json', { type: 'application/json' })
-    const readLarge = jest.spyOn(large, 'text'), readSmall = jest.spyOn(small, 'text')
+    const readLarge = jest.spyOn(large, 'arrayBuffer'), readSmall = jest.spyOn(small, 'arrayBuffer')
+    const sliceLarge = jest.spyOn(large, 'slice')
     const submit = jest.fn()
     const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
     try {
@@ -1278,6 +1293,7 @@ describe('Web provider file selection', () => {
       expect(inputs).toHaveLength(1)
       await selectFile(inputs[0], large)
       expect(readLarge).not.toHaveBeenCalled()
+      expect(sliceLarge).not.toHaveBeenCalled()
       expect(attached.size).toBe(0)
       expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
       expect(mockToast).toHaveBeenCalledWith({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20', tone: 'amber' })

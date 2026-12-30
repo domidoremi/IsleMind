@@ -1,22 +1,8 @@
 import * as DocumentPicker from 'expo-document-picker'
-import { File as ExpoFile } from 'expo-file-system'
 import { Platform } from 'react-native'
 import { throwIfAborted } from '@/core/abortSignal'
-import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy } from './boundedImportFile'
+import { deleteTemporaryImportCopy, readUtf8ImportFile } from './boundedImportFile'
 import { pickBrowserFile } from './browserFilePicker'
-import { readContentUriBytes } from './contentUriReader'
-
-async function readNativeTextBytes(uri: string, size: number | undefined, limitBytes: number, signal: AbortSignal) {
-  const knownSize = await assertImportFileSizeByUri(uri, { size, limitBytes, signal })
-  throwIfAborted(signal)
-  try {
-    return await new ExpoFile(uri).bytes()
-  } catch (error) {
-    throwIfAborted(signal)
-    if (knownSize === undefined || !/^content:\/\//i.test(uri)) throw error
-    return new Uint8Array(await readContentUriBytes(uri, signal))
-  }
-}
 
 export async function pickTextFile(options: {
   signal: AbortSignal
@@ -46,12 +32,8 @@ export async function pickTextFile(options: {
     }
     throwIfAborted(signal)
     options.validateName(name)
-    if (file) assertImportFileSize(file.size, options.limitBytes)
-    const bytes = file ? new Uint8Array(await file.arrayBuffer()) : await readNativeTextBytes(uri, size, options.limitBytes, signal)
+    const text = await readUtf8ImportFile(uri, { size, file, limitBytes: options.limitBytes, signal })
     throwIfAborted(signal)
-    assertImportFileSize(bytes.byteLength, options.limitBytes)
-    // Text readers replace malformed bytes. Preserve the BOM for the document parser to strip exactly once.
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
     return { name, text }
   } finally {
     // Content reads must settle before cleanup. Never delete a user source URI.
