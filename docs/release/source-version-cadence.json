@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.458",
-  "sourceAndroidVersionCode": 583,
-  "includedThroughCommit": "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f",
+  "sourceVersion": "1.1.459",
+  "sourceAndroidVersionCode": 584,
+  "includedThroughCommit": "4f7f855bef594a1ca8863327e0f2fdbde2903de6",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.457",
-    "previousVersionCommit": "c9d15a68fd442040fa9e4a6b47ea7bf7305406ba",
-    "previousIncludedThroughCommit": "fdf065ac3c7a646e0be2a64eb82788f171150abe",
+    "previousVersion": "1.1.458",
+    "previousVersionCommit": "8e72c02cd928da97a646bce1c417aa61ae127d14",
+    "previousIncludedThroughCommit": "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f",
     "verifiedLatestPushes": [
-      "c9d15a68fd442040fa9e4a6b47ea7bf7305406ba",
-      "309117cf117496aba9d8808a56b546f8e0e96a13",
-      "c045d909a7559561dfa434dd011dbe2663a4eb60",
-      "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f"
+      "8e72c02cd928da97a646bce1c417aa61ae127d14",
+      "3ec0d9a6fb78036f67ec0626ac1904aa016c9bc2",
+      "4f7f855bef594a1ca8863327e0f2fdbde2903de6"
     ],
-    "checkpointReason": "多选消息可直接保存为独立本地文档，减少复制和粘贴，也避免查找切换回复版本或工具栏遮挡造成误选。按聊天与文档的可用性和内容正确性推进补丁版。多选、查找、回复版本、列表、编辑器和路由离线回归、宿主 SQLite 文档持久化、类型、架构、三语手册及移动布局检查通过。用无头 Chrome 检查三种宽度下的三语工具栏与消息气泡。完整浏览器端到端、Android 真机、读屏和真实模型服务还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
+    "checkpointReason": "对话记录可置顶常用对话，直接找回远在后续分页的旧对话，不更改更新时间、搜索排名或启动选择。置顶仅保存在本机，导入成功后清理失效项，回滚保留原置顶。独立的历史浏览功能适合补丁版。离线列表、搜索、Web 焦点、状态和恢复回归通过；宿主 SQLite 覆盖迁移、并发上限、重开、分页、删除及替换回滚。类型、架构、三语手册、移动布局检查通过。Android 真机、完整浏览器端到端和读屏还没验证。仅发布源码更新说明，不发包、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
