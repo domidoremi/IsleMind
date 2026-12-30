@@ -7,7 +7,7 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { router } from 'expo-router'
 import { APP_UPDATE_QUIET_PERIOD_MS, scheduleIdleAppUpdate } from '@/core/appUpdateIdle'
 import { createApkUpdateDeliveryCoordinator } from './apkUpdateDeliveryCoordinator'
-import { apkUpdateDeliverySession } from './apkUpdateDeliverySession'
+import { APK_PROGRESS_LABEL, apkUpdateDeliverySession } from './apkUpdateDeliverySession'
 
 const BANNER_ID = 'apk-update-automatic-progress'
 const FEEDBACK_CLEAR_DELAY_MS = 12_000
@@ -116,8 +116,7 @@ export function useAutomaticApkUpdateInstall(loadNotifications: () => Promise<No
       onProgress: (progress, signal) => {
         const target = progress.release
         const { t: translate } = latest.current
-        const title = translate(progress.stage === 'downloading' ? 'settings.apkUpdateProgressDownloading'
-          : progress.stage === 'verifying' ? 'settings.apkUpdateProgressVerifying' : 'settings.apkUpdateProgressOpeningInstaller')
+        const title = translate(APK_PROGRESS_LABEL[progress.stage])
         const detail = progress.stage === 'downloading'
           ? `v${target.version} | ${formatSize(progress.bytesWritten)} / ${formatSize(progress.bytesExpected ?? target.sizeBytes)}`
           : `v${target.version} | ${target.apkName}`

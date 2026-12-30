@@ -56,6 +56,33 @@ const initial = useSettingsStore.getState()
 beforeEach(() => { jest.clearAllMocks(); appUpdateActivity.setForeground(true) })
 afterEach(() => { appUpdateActivity.setForeground(false); useSettingsStore.setState(initial, true) })
 
+it('names each transfer stage consistently in the banner and Android notification', async () => {
+  const f = fixture()
+  const hook = await renderHook(() => useAutomaticApkUpdateInstall(f.load))
+  let running: Promise<boolean> | undefined
+  try {
+    await act(() => { running = hook.result.current(target) })
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(1))
+    const options: ApkInstallOptions = mockDownload.mock.calls[0][1]
+    for (const [stage, title] of [
+      ['downloading', 'settings.downloadingApk'],
+      ['verifying', 'settings.verifyingApk'],
+      ['opening-installer', 'settings.openingInstaller'],
+    ] as const) {
+      await act(() => options.onProgress?.({ stage, release: target, bytesWritten: 25 }))
+      expect(mockDialog.banner).toHaveBeenLastCalledWith(expect.objectContaining({ title }))
+      await act(() => f.requests.at(-1)!.resolve(f.port))
+      expect(f.port.updateAndroidStatusNotification).toHaveBeenLastCalledWith(expect.objectContaining({
+        title, shortText: title, state: 'running',
+      }), expect.anything())
+    }
+  } finally {
+    await act(async () => { f.download.resolve({ status: 'cancelled', message: 'Cancelled' }); await running })
+    await hook.unmount()
+    await act(() => { f.requests.forEach(request => request.resolve(f.port)) })
+  }
+})
+
 it('does not let a delayed progress notification overwrite the terminal notification', async () => {
   const f = fixture()
   const hook = await renderHook(() => useAutomaticApkUpdateInstall(f.load))

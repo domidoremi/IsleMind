@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "apk-progress-details",
+  "createdAtMs": 1798613963581,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/components/updates/ApkUpdateDeliverySettings.tsx",
+    "src/components/updates/useApkUpdatePrompt.tsx",
+    "src/components/updates/apkUpdateDeliverySession.ts",
+    "src/components/updates/useAutomaticApkUpdateInstall.ts"
+  ],
+  "texts": {
+    "en": "Update settings show the file name, bytes downloaded and total size, even with progress banners off. Banners and Android notifications now show the current stage in your app language.",
+    "zh-CN": "关闭进度横幅后，仍可在更新设置中查看文件名、已下载大小和总大小。横幅和 Android 通知会按应用语言显示下载、校验和打开安装器的进度。",
+    "ja": "進捗バナーをオフにしても、更新設定でファイル名、ダウンロード済みの容量と合計サイズを確認できます。バナーと Android の通知に、ダウンロード、検証、インストーラーの起動の各段階がアプリの言語で表示されます。"
+  }
+}

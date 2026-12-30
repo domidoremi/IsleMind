@@ -10,8 +10,8 @@ import { beginManualApkUpdateCheck } from '@/presentation/features/settings/apkU
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { ApkAutomaticDownloadConsent } from './ApkAutomaticDownloadConsent'
 import type { ApkDeliverySnapshot } from './apkUpdateDeliveryCoordinator'
-import { apkUpdateDeliverySession } from './apkUpdateDeliverySession'
-import { ApkUpdateReleaseNotes, useApkUpdatePrompt } from './useApkUpdatePrompt'
+import { APK_PROGRESS_LABEL, apkUpdateDeliverySession } from './apkUpdateDeliverySession'
+import { ApkUpdateReleaseNotes, formatApkSize, useApkUpdatePrompt } from './useApkUpdatePrompt'
 
 function readableNotesTarget(snapshot: ApkDeliverySnapshot) {
   return ['preparing', 'prepared', 'waiting', 'validating'].includes(snapshot.stage) ? snapshot.target : undefined
@@ -116,17 +116,28 @@ export function ApkUpdateDeliverySettings() {
     }
   }
   const pending = snapshot.target && (notesTarget || snapshot.stage === 'cancelling' || snapshot.stage === 'opening')
-  const progressLabel = snapshot.progress ? t(snapshot.progress.stage === 'downloading' ? 'settings.apkUpdateProgressDownloading'
-    : snapshot.progress.stage === 'verifying' ? 'settings.apkUpdateProgressVerifying' : 'settings.apkUpdateProgressOpeningInstaller')
-    : t(`updates.deliveryStage.${snapshot.stage}`)
+  const { progress } = snapshot
+  const formatSize = (bytes?: number) => bytes === undefined ? t('updates.unknown') : formatApkSize(bytes)
+  const progressDetail = progress && (progress.stage === 'downloading'
+    ? t('settings.apkUpdateDownloadProgressDetail', {
+        stage: t(APK_PROGRESS_LABEL[progress.stage]), name: progress.release.apkName,
+        progress: `${formatSize(progress.bytesWritten)} / ${formatSize(progress.bytesExpected ?? progress.release.sizeBytes)}`,
+      })
+    : t('settings.apkUpdateProgressDetail', {
+        stage: t(APK_PROGRESS_LABEL[progress.stage]),
+        name: progress.release.apkName, size: formatSize(progress.release.sizeBytes),
+      }))
   return <View style={{ gap: 12 }} testID="apk-update-delivery-settings">
     {pending ? <View style={{ gap: 8 }} testID="apk-update-pending">
       <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>
         {t(`updates.deliveryStage.${snapshot.stage}`)} · v{snapshot.target?.version}
       </Text>
       <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>{t('updates.preparedNotInstalled')}</Text>
-      {snapshot.progress ? <IsleProgress size="small" percent={snapshot.progress.percent ?? 0}
-        indeterminate={snapshot.progress.percent === undefined} accessibilityLabel={progressLabel} /> : null}
+      {progress ? <>
+        <Text accessible={false} style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>{progressDetail}</Text>
+        <IsleProgress size="small" percent={progress.percent ?? 0}
+          indeterminate={progress.percent === undefined} accessibilityLabel={progressDetail} />
+      </> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {snapshot.stage === 'prepared' ? <IsleButton label={t('updates.reviewPrepared')} disabled={reviewing}
           onPress={() => void reviewPrepared()} /> : null}

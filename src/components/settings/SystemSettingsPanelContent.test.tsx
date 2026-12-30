@@ -66,7 +66,12 @@ jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ De
 const mockAppLanguageContext = createContext('zh-CN')
 const mockFocusContext = createContext(true)
 let mockShowLocalizedTime = false
-const mockTranslate = (key: string, values?: { time?: string; limit?: string; count?: number }) => {
+const mockTranslate = (key: string, values?: {
+  time?: string; limit?: string; count?: number; stage?: string; name?: string; progress?: string; size?: string
+}) => {
+  if (key === 'settings.apkUpdateProgressDetail' || key === 'settings.apkUpdateDownloadProgressDetail') {
+    return [values?.stage, values?.name, values?.progress ?? values?.size].join(' ')
+  }
   if (key === 'settings.backupOverImportLimit') return `${key}: ${values?.limit}`
   if (key === 'settings.importMem0DoneMessage') return `${key}: ${values?.count}`
   return mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
@@ -341,11 +346,12 @@ it.each(CANONICAL_THEME_IDS)('names actual %s APK progress, retires a percentage
     expect(currentValue('settings.checkingUpdate')).toBeUndefined()
     await act(async () => { check.resolve({ status: 'available', message: 'available', release }); await check.promise })
     const options = jest.mocked(prepareApkRelease).mock.calls[0][1]!
-    await act(() => options.onProgress?.({ stage: 'downloading', release, percent: 25 }))
-    expect(currentValue('settings.apkUpdateProgressDownloading')).toBe(25)
+    await act(() => options.onProgress?.({ stage: 'downloading', release, bytesWritten: 25, percent: 25 }))
+    const downloading = 'settings.downloadingApk update.apk 25 B / 100 B'
+    expect(currentValue(downloading)).toBe(25)
     await act(() => options.onProgress?.({ stage: 'verifying', release }))
-    expect(currentValue('settings.apkUpdateProgressVerifying')).toBeUndefined()
-    expect(screen.queryByRole('progressbar', { name: 'settings.apkUpdateProgressDownloading' })).toBeNull()
+    expect(currentValue('settings.verifyingApk update.apk 100 B')).toBeUndefined()
+    expect(screen.queryByRole('progressbar', { name: downloading })).toBeNull()
     expect(screen.queryByText('25%')).toBeNull()
     await fireEvent.press(screen.getByRole('button', { name: 'updates.cancelPending' }))
     expect(options.signal?.aborted).toBe(true)

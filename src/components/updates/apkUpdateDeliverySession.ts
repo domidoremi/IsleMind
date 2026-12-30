@@ -1,5 +1,11 @@
-import type { ApkReleaseInfo } from '@/platform/native/androidApkUpdates'
+import type { ApkInstallProgressStage, ApkReleaseInfo } from '@/platform/native/androidApkUpdates'
 import type { ApkDeliverySnapshot } from './apkUpdateDeliveryCoordinator'
+
+export const APK_PROGRESS_LABEL = {
+  downloading: 'settings.downloadingApk',
+  verifying: 'settings.verifyingApk',
+  'opening-installer': 'settings.openingInstaller',
+} as const satisfies Record<ApkInstallProgressStage, string>
 
 type DeliveryApi = { start(target: ApkReleaseInfo, prepareOnly?: boolean): Promise<boolean>; cancel(automaticOnly?: boolean): void }
 const idle: ApkDeliverySnapshot = Object.freeze({ stage: 'idle', approved: false })

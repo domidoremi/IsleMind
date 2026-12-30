@@ -160,7 +160,7 @@ function renderNoteLinks(text: string, color: string, open: (url: string) => voi
   return parts.length ? [...parts, text.slice(cursor)] : text
 }
 
-function formatApkSize(size: number): string {
+export function formatApkSize(size: number): string {
   if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${size} B`

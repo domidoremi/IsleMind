@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { createInstance } from 'i18next'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { useSettingsStore } from '@/store/settingsStore'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
@@ -9,6 +10,7 @@ import { ApkAutomaticDownloadConsent } from './ApkAutomaticDownloadConsent'
 import { ApkUpdateDeliverySettings } from './ApkUpdateDeliverySettings'
 
 const mockDialog = { confirm: jest.fn(), notice: jest.fn(), toast: jest.fn() }
+const mockI18n = createInstance()
 let mockFocused = true
 jest.mock('expo-router', () => ({
   useFocusEffect: (callback: () => void | (() => void)) => {
@@ -17,7 +19,7 @@ jest.mock('expo-router', () => ({
   },
 }))
 jest.mock('./ApkAutomaticDownloadConsent', () => ({ ApkAutomaticDownloadConsent: () => null }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockI18n.t }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
   colors: { text: '#111', textSecondary: '#555', primary: '#007' },
 }) }))
@@ -29,7 +31,10 @@ jest.mock('@/components/ui/isle', () => {
       <MockPressable accessibilityRole="button" disabled={disabled} onPress={onPress}><MockText>{label}</MockText></MockPressable>,
     IsleToggle: ({ title, active, onPress }: { title: string; active: boolean; onPress: () => void }) =>
       <MockPressable accessibilityRole="switch" accessibilityState={{ checked: active }} onPress={onPress}><MockText>{title}</MockText></MockPressable>,
-    IsleProgress: MockView,
+    IsleProgress: ({ accessibilityLabel, indeterminate, percent }: {
+      accessibilityLabel: string; indeterminate: boolean; percent: number
+    }) => <MockView accessible accessibilityRole="progressbar" accessibilityLabel={accessibilityLabel}
+      accessibilityValue={indeterminate ? undefined : { now: percent }} />,
   }
 })
 jest.mock('@/platform/native/androidApkUpdates', () => ({
@@ -56,6 +61,13 @@ function deferred<T>() {
   const promise = new Promise<T>((yes) => { resolve = yes })
   return { promise, resolve }
 }
+beforeAll(async () => {
+  const { settings, updates } = require('@/i18n/resources/en.json')
+  await mockI18n.init({
+    lng: 'en', resources: { en: { translation: { settings, updates: { unknown: updates.unknown } } } },
+    interpolation: { escapeValue: false },
+  })
+})
 beforeEach(() => {
   jest.clearAllMocks()
   mockFocused = true
@@ -244,6 +256,55 @@ it('offers read-only cumulative notes while waiting without another consent or d
   expect(useSettingsStore.getState().settings.ignoredApkUpdate).toBeUndefined()
 })
 
+it('shows the downloaded bytes and current total with the banner off, then clears them on cancellation', async () => {
+  await useSettingsStore.getState().updateSettings({ apkUpdateBannerEnabled: false })
+  const preparing = { stage: 'preparing', target, approved: false } as const
+  binding.publish({ ...preparing, progress: { stage: 'downloading', release: target, bytesWritten: 25, percent: 25 } })
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const first = 'Downloading… a.apk · 25 B / 100 B'
+  expect(screen.getByText(first)).toBeVisible()
+  expect(screen.getByRole('progressbar', { name: first })).toHaveAccessibilityValue({ now: 25 })
+  await act(() => binding.publish({ ...preparing,
+    progress: { stage: 'downloading', release: target, bytesWritten: 1024, bytesExpected: 2048, percent: 50 } }))
+  const latest = 'Downloading… a.apk · 1.0 KB / 2.0 KB'
+  expect(screen.queryByText(first)).toBeNull()
+  expect(screen.getByText(latest)).toBeVisible()
+  expect(screen.getByRole('progressbar', { name: latest })).toHaveAccessibilityValue({ now: 50 })
+  await fireEvent.press(screen.getByRole('button', { name: 'updates.cancelPending' }))
+  expect(screen.queryByText(latest)).toBeNull()
+  expect(screen.queryByRole('progressbar')).toBeNull()
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(install).not.toHaveBeenCalled()
+})
+
+it('distinguishes zero bytes downloaded from an unknown total without indicating a percentage', async () => {
+  const release = { ...target, sizeBytes: undefined }
+  binding.publish({ stage: 'preparing', target: release, approved: false,
+    progress: { stage: 'downloading', release, bytesWritten: 0 } })
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const detail = 'Downloading… a.apk · 0 B / Unknown'
+  expect(screen.getByText(detail)).toBeVisible()
+  expect(screen.getByRole('progressbar', { name: detail }).props.accessibilityValue?.now).toBeUndefined()
+})
+
+it('replaces transfer counts with the verification and installer stages and APK size', async () => {
+  const release = { ...target, sizeBytes: 1024 * 1024 }
+  binding.publish({ stage: 'validating', target: release, approved: true, progress: { stage: 'verifying', release } })
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const verifying = 'Verifying… a.apk · 1.0 MB'
+  expect(screen.getByText(verifying)).toBeVisible()
+  expect(screen.getByRole('progressbar', { name: verifying }).props.accessibilityValue?.now).toBeUndefined()
+  expect(screen.getByRole('button', { name: 'updates.cancelPending' })).toBeEnabled()
+  await act(() => binding.publish({ stage: 'opening', target: release, approved: true,
+    progress: { stage: 'opening-installer', release } }))
+  const opening = 'Opening installer… a.apk · 1.0 MB'
+  expect(screen.queryByText(verifying)).toBeNull()
+  expect(screen.getByText(opening)).toBeVisible()
+  expect(screen.getByRole('progressbar', { name: opening }).props.accessibilityValue?.now).toBeUndefined()
+  expect(screen.queryByRole('button', { name: 'updates.cancelPending' })).toBeNull()
+  expect(install).not.toHaveBeenCalled()
+})
+
 it('opens notes even when download progress changes during the request', async () => {
   binding.publish({ stage: 'preparing', target, approved: false })
   const screen = await render(<ApkUpdateDeliverySettings />)
@@ -292,7 +353,10 @@ it('keeps cancellation available during revalidation and shows the native-settle
 })
 
 it.each(['en', 'zh-CN', 'ja'])('provides the preparation, consent, cancellation and live-stage strings in %s', (language) => {
-  const updates = require(`@/i18n/resources/${language}.json`).updates
+  const { updates, settings } = require(`@/i18n/resources/${language}.json`)
+  for (const key of ['downloadingApk', 'verifyingApk', 'openingInstaller', 'apkUpdateDownloadProgressDetail', 'apkUpdateProgressDetail']) {
+    expect(settings[key].trim()).not.toBe('')
+  }
   for (const key of ['autoDownload', 'autoDownloadConsent', 'autoDownloadDescription', 'autoDownloadTitle',
     'enableAutoDownload', 'notNow', 'autoDownloadConditions', 'autoDownloadForeground', 'autoDownloadWifi',
     'autoDownloadProxyOff', 'autoDownloadInstallBoundary', 'autoDownloadInstallDetail', 'autoDownloadMeteredWarning',
