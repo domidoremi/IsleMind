@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-import-utf8",
+  "createdAtMs": 1798604577006,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/platform/native/textFileImport.ts",
+    "src/platform/native/contentUriReader.ts"
+  ],
+  "texts": {
+    "en": "If a Markdown or text file contains invalid UTF-8, the document library now asks you to retry with a UTF-8 file instead of importing garbled text.",
+    "zh-CN": "文档库导入 Markdown 或文本文件时，遇到无效的 UTF-8 编码会停止导入并提示改用 UTF-8 文件重试，避免保存乱码。",
+    "ja": "Markdown またはテキストファイルに不正な UTF-8 が含まれている場合、文字化けした文書を保存せず、UTF-8 ファイルで再試行するように案内します。"
+  }
+}
