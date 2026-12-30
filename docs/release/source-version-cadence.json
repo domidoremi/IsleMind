@@ -42,11 +42,11 @@
     "checkpointReason": "自 v1.1.450 起，主线已合入定时任务管理与派发复核、文档导入和修订搜索、任务交接、配置与记忆管理等改动。本次补齐 Android 文字草稿保存失败的重试入口，并阻止文档库将无效 UTF-8 保存成乱码。按主要使用路径和数据正确性影响推进源码补丁版本，累计说明覆盖未单独发布的源码改动。主客户端相关 Jest、SQLite、类型检查、架构和更新交付离线回归通过。真机、真实浏览器与模型服务、独立 Flutter 客户端验收还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
   },
   "lastPublication": {
-    "date": "2026-12-29",
-    "tag": "v1.1.450",
-    "sourceCommit": "d7bfb7989230f83a77813cee4e1305235698e4b2",
-    "publishedAt": "2026-12-28T20:22:03Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.450"
+    "date": "2026-12-30",
+    "tag": "v1.1.454",
+    "sourceCommit": "82861a284d22a685595016bfee69e20c7a559951",
+    "publishedAt": "2026-12-30T07:16:51Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.454"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
