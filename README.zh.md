@@ -45,19 +45,20 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.453.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.454.md)
 
 | 标识 | 版本 | Android 版本代码 |
 | --- | --- | --- |
 | 更新元数据中的 APK 验证候选 | `1.1.2` | `127` |
-| 当前源码 | `1.1.453` | `578` |
+| 当前源码 | `1.1.454` | `579` |
 
 更新元数据尚未记录此 APK 候选的发布日期和附件。实际发布情况请查看 [v1.1.2 Release 页面](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2)；源码版本号不代表已有对应 APK 可供下载。
 
 ### 当前源码更新亮点
 
-- 定时任务等待派发期间，若 Agent 或会话可用范围已变更，不再使用旧设置启动。
-- 准备或结果核对中断后，返回前台可及时继续处理；明确未启动的失败说明也能在临时保存错误后保留。
+- 可将 Markdown 和 TXT 文件导入文档库，按发送时的文档正文搜索聊天记录。编码有误的文件不会保存成乱码。
+- 任务可引用确认过的文档版本。任务总览集中显示所有定时计划和最近结果。
+- Android 上修改或清空草稿文字后保存失败时，可直接重试保存最新内容。
 
 ## 文档
 

@@ -45,19 +45,20 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.453.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.454.md)
 
 | Identity | Version | Android version code |
 | --- | --- | --- |
 | APK qualification candidate in update metadata | `1.1.2` | `127` |
-| Current source | `1.1.453` | `578` |
+| Current source | `1.1.454` | `579` |
 
 The update metadata records no publication date or assets for this APK candidate. Check the [v1.1.2 release page](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2) for release details; the source version does not identify an available APK.
 
 ### What’s new in the source
 
-- Scheduled tasks no longer start with stale settings if the Agent or the conversation’s available resources change while dispatch is waiting.
-- Returning to the foreground can promptly retry interrupted preparation or check the original task’s result. Confirmed preparation failures also retain their reason after a temporary save error.
+- Import Markdown and TXT files and search chats by the document text you sent. Invalid UTF-8 no longer produces garbled documents.
+- Reference a confirmed document revision in a task. Review all schedules and recent results in the task overview.
+- On Android, retry saving the latest draft if editing or clearing the text fails to save.
 
 ## Documentation
 
