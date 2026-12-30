@@ -30,6 +30,7 @@ jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}), stop
 jest.mock('@/modules/conversations', () => ({
   ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
   ...jest.requireActual('@/modules/conversations/application/conversationAttachmentPolicy'),
+  ...jest.requireActual('@/modules/conversations/application/responseLifecycle'),
 }))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   regenerateLastConversationAssistant: jest.fn(async () => {}), retryConversationMessage: jest.fn(async () => {}),
@@ -56,9 +57,10 @@ jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group,
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak,
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, multiSelectActive, selected, onToggleSelected, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak,
   onContinueWorkArtifact, onContinueAgentWorkflow, onPrepareAndroidUndo }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
+  multiSelectActive: boolean; selected: boolean; onToggleSelected: ChatActiveMessageItemProps['onToggleSelected']
   onBranch: (message: Conversation['messages'][number]) => void; onRetry: (message: Conversation['messages'][number]) => void
   onResumePaused: (message: Conversation['messages'][number]) => Promise<void>
   onSpeak: (text: string) => void
@@ -73,6 +75,8 @@ jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, o
   mockDraftActions = { artifact: () => onContinueWorkArtifact(message), workflow: () => onContinueAgentWorkflow(message),
     undo: () => onPrepareAndroidUndo(message) }
   return <>
+    {multiSelectActive ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
+      onPress={() => onToggleSelected(message)} /> : null}
     <Pressable accessibilityRole="button" accessibilityLabel="regenerate" onPress={onRegenerate} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch" onPress={() => onBranch(message)} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch retry" onPress={() => onRetry(message)} />
@@ -148,6 +152,63 @@ it('distinguishes a search excerpt from a deep link without changing the selecte
   expect(view.queryByTestId('chat-linked-message')).toBeNull()
   expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
   expect(props.onApplyStarter).not.toHaveBeenCalled()
+})
+
+it('keeps the checked reply visible and hides a conflicting search excerpt until it is unchecked', async () => {
+  const { props } = answerSelectionFixture()
+  const initial = props.answerGroup!.messages[0]
+  const focus = (message: ChatActiveMessageItemProps['message']) => ({
+    linkedMessage: message, searchMatch: { messageId: message.id, field: 'message' as const, preview: message.content },
+  })
+  const checked = { ...props, multiSelectActive: true, selectedMessageIds: new Set([initial.id, 'question']) }
+  const view = await render(<ChatActiveMessageItem {...props} {...focus(initial)} />)
+  await view.rerender(<ChatActiveMessageItem {...checked} {...focus(initial)} />)
+  expect(view.getByText('conversation.searchMatchMessage · Retained answer')).toBeVisible()
+  expect(view.getByRole('checkbox')).toBeChecked()
+
+  const next = focus(props.message)
+  await view.rerender(<ChatActiveMessageItem {...checked} {...next} />)
+  expect(view.getByTestId('chat-message-answer')).toBeVisible()
+  expect(view.queryByTestId('chat-linked-message')).toBeNull()
+  expect(view.getByRole('checkbox')).toBeChecked()
+  await fireEvent.press(view.getByRole('checkbox'))
+  expect(props.onToggleSelected).toHaveBeenCalledWith(initial)
+
+  await view.rerender(<ChatActiveMessageItem {...checked} selectedMessageIds={new Set(['question'])} {...next} />)
+  expect(view.getByTestId('chat-message-version')).toBeVisible()
+  expect(view.getByText('conversation.searchMatchMessage · Second retained answer')).toBeVisible()
+  expect(view.getByRole('checkbox')).not.toBeChecked()
+  expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
+  expect(props.onDismissLink).not.toHaveBeenCalled()
+})
+
+it('keeps a checked search hit above an earlier interrupted preview and restores the preview after multi-select', async () => {
+  const { props } = answerSelectionFixture()
+  const partial = { ...props.message, id: 'partial', status: 'cancelled' as const, model: 'Interrupted model' }
+  props.answerGroup!.messages.push(partial)
+  const navigator = jest.requireMock<typeof import('./AnswerVersionNavigator')>('./AnswerVersionNavigator')
+  const actual = jest.requireActual<typeof navigator>('./AnswerVersionNavigator')
+  const renderNavigator = jest.spyOn(navigator, 'AnswerVersionNavigator').mockImplementation(actual.AnswerVersionNavigator)
+  try {
+    const view = await render(<ChatActiveMessageItem {...props} />)
+    await fireEvent.press(view.getByText('answerVersions.attempts'))
+    await fireEvent.press(view.getByText('Interrupted model'))
+    expect(view.getByTestId('chat-message-partial')).toBeVisible()
+
+    const hit = { messageId: props.message.id, field: 'message' as const, preview: props.message.content }
+    const checked = { ...props, multiSelectActive: true, selectedMessageIds: new Set([props.message.id]) }
+    await view.rerender(<ChatActiveMessageItem {...checked} linkedMessage={props.message} searchMatch={hit} />)
+    expect(view.getByText('conversation.searchMatchMessage · Second retained answer')).toBeVisible()
+    await view.rerender(<ChatActiveMessageItem {...checked} />)
+    expect(view.getByTestId('chat-message-version')).toBeVisible()
+    expect(view.getByRole('checkbox')).toBeChecked()
+
+    await view.rerender(<ChatActiveMessageItem {...props} />)
+    expect(view.getByTestId('chat-message-partial')).toBeVisible()
+    await fireEvent.press(view.getByText('answerVersions.returnToAnswer'))
+    expect(view.getByTestId('chat-message-version')).toBeVisible()
+    expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
+  } finally { renderNavigator.mockRestore() }
 })
 
 it.each([

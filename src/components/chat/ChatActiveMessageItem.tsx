@@ -120,7 +120,9 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   const previewAttempt = preview && (multiSelectActive || preview.selectedId === selectedMessage.id)
     ? answerGroup?.messages.find(item => item.id === preview.attemptId) : undefined
   const selectedAnswer = multiSelectActive ? answerGroup?.messages.find(item => selectedMessageIds.has(item.id)) : undefined
-  const message = linkedMessage ?? previewAttempt ?? selectedAnswer ?? selectedMessage
+  // Keep the checked version visible until it is unchecked, even as search moves within this row.
+  const message = selectedAnswer ?? linkedMessage ?? previewAttempt ?? selectedMessage
+  const showingLink = linkedMessage?.id === message.id
   useEffect(() => {
     if (preview && !previewAttempt) setPreview(undefined)
   }, [preview, previewAttempt])
@@ -295,7 +297,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       transition={{ type: 'timing', duration: isRewinding && motion === 'full' ? 160 : 1 }}
       style={{ width: '100%' }}
     >
-      {linkedMessage && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id} match={searchMatch}
+      {showingLink && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id} match={searchMatch}
         canSelect={message.id !== selectedMessage.id && message.status === 'done'} disabled={answerBusy || multiSelectActive}
         dismissDisabled={multiSelectActive && message.id !== selectedMessage.id}
         onSelect={() => void selectAnswer(message)} onDismiss={() => { setPreview(undefined); onDismissLink() }} /> : null}
@@ -403,7 +405,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onConfigure={openAgentWorkflowSettings}
       />
       {answerGroup ? <AnswerVersionNavigator key={answerGroup.rootId} group={answerGroup} displayedMessage={message}
-        busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
+        busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={showingLink}
         onStop={() => void stopAnswer()}
         onPreviewAttempt={item => {
           onActionMessageChange(null)

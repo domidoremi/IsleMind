@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-multiselect-version-focus",
+  "createdAtMs": 1798626207000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ChatActiveMessageItem.tsx"
+  ],
+  "texts": {
+    "en": "Searching another version of a reply no longer hides the version you checked in multi-select. Uncheck it to preview another match.",
+    "zh-CN": "多选消息时，查找命中同一回复的其他版本不再遮住已勾选的版本。取消勾选后可查看其他匹配结果。",
+    "ja": "複数選択中に検索で同じ返信の別バージョンが見つかっても、チェックした返信は隠れません。チェックを外すと別の一致結果を確認できます。"
+  }
+}
