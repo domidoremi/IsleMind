@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.459",
-  "sourceAndroidVersionCode": 584,
-  "includedThroughCommit": "4f7f855bef594a1ca8863327e0f2fdbde2903de6",
+  "sourceVersion": "1.1.460",
+  "sourceAndroidVersionCode": 585,
+  "includedThroughCommit": "e7f4e6b7afd0bbfbd63e3d9ca29a6fa7785b47aa",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.458",
-    "previousVersionCommit": "8e72c02cd928da97a646bce1c417aa61ae127d14",
-    "previousIncludedThroughCommit": "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f",
+    "previousVersion": "1.1.459",
+    "previousVersionCommit": "033f537df9b5288b22a20a014b8e394b11a3c65c",
+    "previousIncludedThroughCommit": "4f7f855bef594a1ca8863327e0f2fdbde2903de6",
     "verifiedLatestPushes": [
-      "8e72c02cd928da97a646bce1c417aa61ae127d14",
-      "3ec0d9a6fb78036f67ec0626ac1904aa016c9bc2",
-      "4f7f855bef594a1ca8863327e0f2fdbde2903de6"
+      "033f537df9b5288b22a20a014b8e394b11a3c65c",
+      "91e1122cb8850bb5a1ec83e8dead019b5d6f0cf1",
+      "e7f4e6b7afd0bbfbd63e3d9ca29a6fa7785b47aa"
     ],
-    "checkpointReason": "对话记录可置顶常用对话，直接找回远在后续分页的旧对话，不更改更新时间、搜索排名或启动选择。置顶仅保存在本机，导入成功后清理失效项，回滚保留原置顶。独立的历史浏览功能适合补丁版。离线列表、搜索、Web 焦点、状态和恢复回归通过；宿主 SQLite 覆盖迁移、并发上限、重开、分页、删除及替换回滚。类型、架构、三语手册、移动布局检查通过。Android 真机、完整浏览器端到端和读屏还没验证。仅发布源码更新说明，不发包、不上传附件、不部署。"
+    "checkpointReason": "重复导入相同资料曾生成额外文档和索引，还可能让按唯一标题选定的资料失去匹配。现在写入前核对来源及有序正文，命中时沿用原件并保留粘贴草稿，未完成索引引导恢复，适合独立修复版。宿主 SQLite 覆盖并发、分批比对、同名改文、来源隔离及取消；离线导入、筛选后打开、回读重试、改稿、清空与恢复回归，以及类型、架构、移动布局和三语手册检查通过。Android 真机、浏览器端到端和真实 PDF 模型提取还没验证。仅发布源码说明，不发包、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
