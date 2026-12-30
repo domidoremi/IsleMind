@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-draft-text-save-retry",
+  "createdAtMs": 1798604713430,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/components/chat/useComposerDraftPersistence.ts"
+  ],
+  "texts": {
+    "en": "Android now warns you if changes to draft text fail to save, even when you clear the text. Retry saves the latest edit. Oversized drafts show the length warning instead of a retry button.",
+    "zh-CN": "Android 上修改或清空草稿文字后，如果保存失败，会提示重试并保存最新内容。文字超出上限时会提示缩短内容，不再显示无效的重试按钮。",
+    "ja": "Android で下書きの本文を変更または消去した後に保存できなかった場合、通知から最新の内容で保存を再試行できます。文字数が上限を超えた場合は再試行ボタンの代わりに文字数の警告を表示します。"
+  }
+}

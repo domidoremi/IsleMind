@@ -63,8 +63,7 @@ interface ComposerDraftPersistenceState {
   claimDocumentSend(content: string, attachments: Attachment[]): (() => void) | null | undefined
   resetPending: boolean
   restoreFailed: boolean
-  documentSaveFailed: boolean
-  webDraftSaveFailed: boolean
+  draftSaveFailed: boolean
   webDraftConflict: boolean
   deferredDraftWaiting: boolean
   restoringDeferredDraft: boolean
@@ -129,8 +128,7 @@ export function useComposerDraftPersistence({
     return persistenceKey && snapshot !== undefined ? claimConversationDocumentDraftSend(persistenceKey, snapshot) : undefined
   }
   const [restoreState, setRestoreState] = useState<{ key: string; phase: DraftRestorePhase }>()
-  const [documentSaveFailedEpoch, setDocumentSaveFailedEpoch] = useState<number>()
-  const [webDraftIssue, setWebDraftIssue] = useState<{ epoch: number; kind: 'failed' | 'conflict' }>()
+  const [draftSaveIssue, setDraftSaveIssue] = useState<{ epoch: number; kind: 'failed' | 'conflict' }>()
   const [deferredState, setDeferredState] = useState<{ key: string; submissionId?: string; failed?: boolean }>()
   const [deferredReadRevision, requestDeferredRead] = useState(0)
   const [promotingKey, setPromotingKey] = useState<string>()
@@ -332,7 +330,7 @@ export function useComposerDraftPersistence({
         if (pendingWriteRef.current === write && guardedBaseRef.current === expectedBase) guardedBaseRef.current = undefined
       }
       settleConversationDraftRecovery(key, pending)
-      if (Platform.OS === 'android' && isCurrentWrite()) setDocumentSaveFailedEpoch(undefined)
+      if (Platform.OS === 'android' && isCurrentWrite()) setDraftSaveIssue(undefined)
       clearWebSaveIssue = Platform.OS === 'web' && isCurrentWrite()
         && webDraftSnapshot(nextContent, nextAttachments) === webDraftSnapshot(contentRef.current, attachmentsRef.current)
     } catch (error) {
@@ -343,7 +341,7 @@ export function useComposerDraftPersistence({
           rejectedWebDrafts.set(webConflictBase, webDraftSnapshot(nextContent, nextAttachments))
           if (isCurrentWrite()) {
             guardedBaseRef.current = webConflictBase
-            setWebDraftIssue({ epoch: write.epoch, kind: 'conflict' })
+            setDraftSaveIssue({ epoch: write.epoch, kind: 'conflict' })
           }
           const recovery = readConversationDraftRecovery(key)
           if (recovery?.writeId === write.id) {
@@ -364,7 +362,7 @@ export function useComposerDraftPersistence({
         const failedBase = retryBase ?? expectedBase ?? (base === undefined ? undefined : new ConversationComposerDraftWriteGuard(base))
         if (current && canPersistEditor() && !getConversationComposerDraftResetStatus().pending) {
           guardedBaseRef.current = failedBase
-          setWebDraftIssue({ epoch: write.epoch, kind: 'failed' })
+          setDraftSaveIssue({ epoch: write.epoch, kind: 'failed' })
         }
         const recovery = readConversationDraftRecovery(key)
         if (failedBase && recovery?.writeId === write.id) {
@@ -374,8 +372,12 @@ export function useComposerDraftPersistence({
       }
       if (isCurrentWrite() && persistTimerRef.current === null && canPersistEditor() && !getConversationComposerDraftResetStatus().pending) {
         // An older write can commit to storage without acknowledging the current editor revision.
-        const unsavedDocuments = documents !== undefined && JSON.stringify(documents) !== JSON.stringify(durableBaseRef.current?.base?.documents ?? [])
-        if (Platform.OS === 'android' && unsavedDocuments && write.retry !== 'document') setDocumentSaveFailedEpoch(write.epoch)
+        const stored = durableBaseRef.current?.base
+        const unsavedDocuments = documents !== undefined && JSON.stringify(documents) !== JSON.stringify(stored?.documents ?? [])
+        if (Platform.OS === 'android' && write.retry !== 'document' && submissionId === undefined) {
+          const unsavedText = nextContent !== (stored?.content ?? '')
+          setDraftSaveIssue(unsavedText || unsavedDocuments ? { epoch: write.epoch, kind: 'failed' } : undefined)
+        }
         const resume = androidResumeRef.current
         if (write.retry === 'background' && resume?.epoch === write.epoch) {
           // The native write may fail on either side of the foreground event.
@@ -392,7 +394,7 @@ export function useComposerDraftPersistence({
     }
     if (clearWebSaveIssue) {
       beforeClearingWebSaveIssue?.()
-      setWebDraftIssue(issue => issue?.epoch === write.epoch ? undefined : issue)
+      setDraftSaveIssue(issue => issue?.epoch === write.epoch ? undefined : issue)
     }
     return true
   }, [canPersistEditor])
@@ -499,11 +501,11 @@ export function useComposerDraftPersistence({
   const retryDraftSave = useCallback((beforeClearingWebSaveIssue?: () => void) => {
     const epoch = ownerEpochRef.current
     const pending = pendingWriteRef.current
-    const failed = documentSaveFailedEpoch === epoch || (webDraftIssue?.epoch === epoch && webDraftIssue.kind === 'failed')
+    const failed = draftSaveIssue?.epoch === epoch && draftSaveIssue.kind === 'failed'
     if (!failed || !dirtyRef.current || !canPersistEditor() || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending
       || (pending?.epoch === epoch && pending.revision === changeRevisionRef.current)) return
     void flush(contentRef.current, attachmentsRef.current, undefined, beforeClearingWebSaveIssue)
-  }, [canPersistEditor, documentSaveFailedEpoch, flush, pendingDeferredRestore, webDraftIssue])
+  }, [canPersistEditor, draftSaveIssue, flush, pendingDeferredRestore])
 
   const beginSubmission = useCallback((nextContent: string, nextAttachments: Attachment[], retainInEditor = false) => {
     const key = activeKeyRef.current
@@ -669,7 +671,7 @@ export function useComposerDraftPersistence({
 
   const clearEditorDraft = useCallback(() => {
     clearPersistTimer()
-    setWebDraftIssue(undefined)
+    setDraftSaveIssue(undefined)
     changeRevisionRef.current += 1
     submittedRevisionRef.current = undefined
     restoredSubmissionRef.current = undefined
@@ -910,7 +912,7 @@ export function useComposerDraftPersistence({
     const key = persistenceKey
     if (key && hydrated && recoveryConflictEpochRef.current === ownerEpochRef.current) {
       recoveryConflictEpochRef.current = undefined
-      setDocumentSaveFailedEpoch(undefined)
+      setDraftSaveIssue(undefined)
       clearPersistTimer()
       dirtyRef.current = false
       contentEditedRef.current = false
@@ -1005,9 +1007,8 @@ export function useComposerDraftPersistence({
   }, [appStateRevision, attachments, canPersistEditor, clearPersistTimer, content, flush, pendingDeferredRestore, persistenceKey, persistSnapshot, hydrated, resetStatus, restore, restoreFailed, restoreState, retainPendingAttachmentEdits, retryRestore, sending, shouldPreserveStoredDocuments])
 
   return { ready, documentSendPending, claimDocumentSend, resetPending: resetStatus.pending, restoreFailed: restoreFailed || !!deferredDraft?.failed,
-    documentSaveFailed: ready && documentSaveFailedEpoch === ownerEpochRef.current, retryDraftSave,
-    webDraftSaveFailed: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'failed',
-    webDraftConflict: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'conflict',
+    draftSaveFailed: ready && draftSaveIssue?.epoch === ownerEpochRef.current && draftSaveIssue.kind === 'failed', retryDraftSave,
+    webDraftConflict: ready && draftSaveIssue?.epoch === ownerEpochRef.current && draftSaveIssue.kind === 'conflict',
     deferredDraftWaiting: !!deferredDraft?.submissionId, restoringDeferredDraft, pendingDeferredRestore,
     appendTranscript, hasPendingAppend, rebasePendingAppend,
     retryRestore, captureOwner, captureUnchangedDraft, captureOwnerSignal, readCurrentContent, setCurrentContent, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }

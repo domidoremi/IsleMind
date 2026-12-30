@@ -229,8 +229,7 @@ export function Composer({
     claimDocumentSend,
     resetPending: draftResetPending,
     restoreFailed: draftRestoreFailed,
-    documentSaveFailed,
-    webDraftSaveFailed,
+    draftSaveFailed,
     webDraftConflict,
     deferredDraftWaiting,
     restoringDeferredDraft,
@@ -1000,7 +999,7 @@ export function Composer({
       {canPickSavedDocument && ownsSavedDocumentPicker?.() ? <SavedDocumentPicker onClose={() => closeSavedDocuments()}
         selectedIds={attachments.flatMap(item => item.savedDocumentId ? [item.savedDocumentId] : [])}
         onSelect={selectSavedDocument} /> : null}
-      {!draftResetPending && (webDraftConflict || draftRestoreFailed || ((webDraftSaveFailed || documentSaveFailed) && !sending)) ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
+      {!draftResetPending && (webDraftConflict || draftRestoreFailed || (draftSaveFailed && !draftOverLimit && !sending)) ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
         <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.danger.foreground, fontSize: 12, lineHeight: 18, flexShrink: 1 }}>
           {webDraftConflict
             ? t(content.trim() ? 'chat.draftSaveConflict' : attachments.length ? 'chat.draftAttachmentSaveConflict' : 'chat.draftSaveConflict')

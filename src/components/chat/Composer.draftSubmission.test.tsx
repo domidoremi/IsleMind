@@ -1562,6 +1562,94 @@ it.each([0, 1, 2])('persists an Android saved-document selection after %i transi
   }
 })
 
+it.each(['edit', 'clear', 'edit again'] as const)('offers to retry an unsaved Android text draft after users %s', async action => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const key = 'android-text-save-failed'
+  const original = 'Last saved text.'
+  const edit = action === 'clear' ? '' : 'Unsent changes.'
+  const draft = delayDraftRead(key, original, [])
+  const unavailable = new Error('Draft storage unavailable')
+  if (action === 'clear') jest.spyOn(draft.storage, 'remove').mockRejectedValueOnce(unavailable)
+  else draft.storage.write.mockRejectedValueOnce(unavailable)
+  const persistence = draft.restart()
+  bindConversationComposerDraftPersistence(persistence)
+  const onSend = jest.fn()
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(draft.finishRead)
+    const input = screen.getByLabelText('chat.inputAccessibility')
+    await fireEvent.changeText(input, edit)
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    expect(input).toHaveProp('value', edit)
+    await expect(draft.restart().load(key)).resolves.toMatchObject({ content: original })
+    expect(screen.getByText('chat.draftSaveFailed')).toHaveProp('accessibilityRole', 'alert')
+
+    if (action === 'edit') {
+      draft.storage.write.mockRejectedValueOnce(unavailable)
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.retryDraftSave' }))
+      expect(screen.getByText('chat.draftSaveFailed')).toBeTruthy()
+      await expect(draft.restart().load(key)).resolves.toMatchObject({ content: original })
+    }
+    const latest = action === 'edit again' ? 'Keep the most recent text.' : edit
+    if (action === 'edit again') await fireEvent.changeText(input, latest)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.retryDraftSave' }))
+    expect(screen.queryByText('chat.draftSaveFailed')).toBeNull()
+    expect(input).toHaveProp('value', latest)
+    expect(await draft.restart().load(key)).toEqual(latest ? { key, content: latest, updatedAt: 100 } : null)
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    expect(action === 'clear' ? draft.storage.remove : draft.storage.write).toHaveBeenCalledTimes(action === 'edit' ? 3 : 2)
+    expect(onSend).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    platform.restore()
+    jest.useRealTimers()
+  }
+})
+
+it.each(['android', 'web'] as const)('shows the length warning instead of offering to retry an oversized draft on %s', async os => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (os === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const key = 'draft-too-long-to-retry'
+  const draft = delayDraftRead(key, 'Stored text.', [])
+  const persistence = draft.restart()
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(draft.finishRead)
+    const input = screen.getByLabelText('chat.inputAccessibility')
+    const oversized = 'a'.repeat(CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH + 1)
+    await fireEvent.changeText(input, oversized)
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    expect(input).toHaveProp('value', oversized)
+    expect(screen.getByText('chat.composerDraftExceeded')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'chat.retryDraftSave' })).toBeNull()
+    await expect(draft.restart().load(key)).resolves.toMatchObject({ content: 'Stored text.' })
+    await fireEvent.changeText(input, 'Shortened text.')
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    await expect(draft.restart().load(key)).resolves.toMatchObject({ content: 'Shortened text.' })
+    expect(screen.queryByText('chat.draftSaveFailed')).toBeNull()
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    platform.restore()
+    if (os === 'web') {
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+    jest.useRealTimers()
+  }
+})
+
 it.each(['attach', 'remove a pending attachment'] as const)('shows an Android save failure and retries the current draft after users %s', async edit => {
   jest.useFakeTimers()
   const platform = jest.replaceProperty(Platform, 'OS', 'android')

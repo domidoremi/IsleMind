@@ -407,10 +407,12 @@ describe('useComposerDraftPersistence', () => {
       if (resume === 'before') await act(async () => onAppStateChange('active'))
       await act(async () => backgroundRetry.resolve())
       expect(await openDraftStore().load(key)).toMatchObject({ content: 'Last stored draft' })
+      expect(screen.result.current.draft.draftSaveFailed).toBe(true)
       if (resume === 'after') await act(async () => onAppStateChange('active'))
 
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
       expect(await openDraftStore().load(key)).toMatchObject({ content: 'Latest unsent draft', documents: [document] })
+      expect(screen.result.current.draft.draftSaveFailed).toBe(false)
       await screen.unmount()
       expect(write).toHaveBeenCalledTimes(3)
     } finally {
@@ -467,6 +469,7 @@ describe('useComposerDraftPersistence', () => {
         expect(await openDraftStore().load('other-conversation')).toBeNull()
         expect(screen.result.current.content).toBe('')
         expect(screen.result.current.attachments).toEqual([])
+        expect(screen.result.current.draft.draftSaveFailed).toBe(false)
       }
       await screen.unmount()
       expect(write).toHaveBeenCalledTimes(2)
@@ -2023,7 +2026,7 @@ describe('useComposerDraftPersistence', () => {
         await act(async () => finishRetry.resolve())
         expect(result.current.content).toBe('Not saved yet')
         expect(result.current.draft.webDraftConflict).toBe(false)
-        expect(result.current.draft.webDraftSaveFailed).toBe(false)
+        expect(result.current.draft.draftSaveFailed).toBe(false)
         expect(unload()).toBe(false)
         await unmount()
         expect(save).toHaveBeenCalledTimes(2)
@@ -2055,7 +2058,7 @@ describe('useComposerDraftPersistence', () => {
         expect(write).toHaveBeenCalledTimes(2)
         expect(screen.result.current.content).toBe(local)
         expect(screen.result.current.draft.webDraftConflict).toBe(true)
-        expect(screen.result.current.draft.webDraftSaveFailed).toBe(false)
+        expect(screen.result.current.draft.draftSaveFailed).toBe(false)
         expect(unload()).toBe(true)
       } finally {
         finishWrite.resolve()
@@ -2084,7 +2087,7 @@ describe('useComposerDraftPersistence', () => {
         expect(await other.load(key)).toBeNull()
         expect(screen.result.current.content).toBe(local)
         expect(screen.result.current.draft.webDraftConflict).toBe(false)
-        expect(screen.result.current.draft.webDraftSaveFailed).toBe(true)
+        expect(screen.result.current.draft.draftSaveFailed).toBe(true)
         expect(unload()).toBe(true)
 
         const competingEdit = peer === 'another tab saved'
@@ -2094,7 +2097,7 @@ describe('useComposerDraftPersistence', () => {
         expect(write).toHaveBeenCalledTimes(3)
         expect(screen.result.current.content).toBe(local)
         expect(screen.result.current.draft.webDraftConflict).toBe(competingEdit)
-        expect(screen.result.current.draft.webDraftSaveFailed).toBe(false)
+        expect(screen.result.current.draft.draftSaveFailed).toBe(false)
         expect(unload()).toBe(competingEdit)
       } finally {
         await screen.unmount()
