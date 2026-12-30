@@ -17,21 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.456",
-  "sourceAndroidVersionCode": 581,
-  "includedThroughCommit": "b69b988ef0cf1703cefe40c10d2784e38763dd8a",
+  "sourceVersion": "1.1.457",
+  "sourceAndroidVersionCode": 582,
+  "includedThroughCommit": "fdf065ac3c7a646e0be2a64eb82788f171150abe",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.455",
-    "previousVersionCommit": "fb8a9897d3fbd76b36964d92872dfec1223bf38f",
-    "previousIncludedThroughCommit": "77a1b40f629002defe07a5bbdff536e4ffdd38d8",
+    "previousVersion": "1.1.456",
+    "previousVersionCommit": "5fc085f83f8d27c864a667ae40bfdbb1e2c5af32",
+    "previousIncludedThroughCommit": "b69b988ef0cf1703cefe40c10d2784e38763dd8a",
     "verifiedLatestPushes": [
-      "fb8a9897d3fbd76b36964d92872dfec1223bf38f",
-      "5355a02629414a4282fe3b2fe7d619ae668423e7",
-      "0d68a774101f54dd8aa319c7f6a5411ba5de521e",
-      "b69b988ef0cf1703cefe40c10d2784e38763dd8a"
+      "5fc085f83f8d27c864a667ae40bfdbb1e2c5af32",
+      "edd2c89d76594cb91f0ab21eae3763e587344a0d",
+      "2b13a2a86650fea3a2d1211aa4fefcde8f48e97e",
+      "fdf065ac3c7a646e0be2a64eb82788f171150abe"
     ],
-    "checkpointReason": "在当前对话按消息查找正文、已发附件名和文档快照，支持逐条定位与保留版本预览；减少在长对话中反复翻找，不改变已选回复或草稿。按高频聊天流程的渐进功能增强推进源码补丁版本。搜索分片、会话隔离、取消与重试、版本定位、键盘返回、列表滚动、导航、草稿、三语手册、类型检查、架构和聊天离线兼容检查通过。另同步重启回复失败回归以校验操作归属和停止状态。Android 真机、真实浏览器、读屏与实机长列表帧率还没验证。只发布源码更新说明，不构建、不上传附件、不部署。"
+    "checkpointReason": "用量统计增加按 UTC 日和自然月核对的入口，保持请求详情、分页和导出时段一致，提示无法拆分的整日归档，并修正空区间误计费用。按账期查询的用户价值和数据正确性影响推进源码补丁版本。SQLite 离线测试验证了闰年跨月重试、归档前后汇总及 CSV/JSON，路由、页面、详情、统计服务、三语手册、类型、架构和产品布局检查通过，另在纽约时区复核日历区间。真机、真实浏览器、读屏和服务商账单还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
