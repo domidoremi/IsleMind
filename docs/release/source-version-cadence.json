@@ -17,22 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.455",
-  "sourceAndroidVersionCode": 580,
-  "includedThroughCommit": "77a1b40f629002defe07a5bbdff536e4ffdd38d8",
+  "sourceVersion": "1.1.456",
+  "sourceAndroidVersionCode": 581,
+  "includedThroughCommit": "b69b988ef0cf1703cefe40c10d2784e38763dd8a",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.454",
-    "previousVersionCommit": "82861a284d22a685595016bfee69e20c7a559951",
-    "previousIncludedThroughCommit": "0fc862d35a9b75705f26bfbcf22eafb7191019a2",
+    "previousVersion": "1.1.455",
+    "previousVersionCommit": "fb8a9897d3fbd76b36964d92872dfec1223bf38f",
+    "previousIncludedThroughCommit": "77a1b40f629002defe07a5bbdff536e4ffdd38d8",
     "verifiedLatestPushes": [
-      "82861a284d22a685595016bfee69e20c7a559951",
-      "002167cb8098a03a39f55d1742bbceb5dd96f57e",
-      "4693c316c4df1020ea84ab8c24ec9611ff19d7bf",
-      "3402d3a28b4a36f87b672b7fe6a601139c370149",
-      "77a1b40f629002defe07a5bbdff536e4ffdd38d8"
+      "fb8a9897d3fbd76b36964d92872dfec1223bf38f",
+      "5355a02629414a4282fe3b2fe7d619ae668423e7",
+      "0d68a774101f54dd8aa319c7f6a5411ba5de521e",
+      "b69b988ef0cf1703cefe40c10d2784e38763dd8a"
     ],
-    "checkpointReason": "文件导入统一校验 UTF-8 字节，避免损坏的备份或资料被当作合法文本保存。大文件分段读取，保留源文件；Android 恢复在更新设置中显示下载进度并修正横幅及通知的阶段名称。按数据正确性和常用流程的影响推进源码补丁版本。相关导入、更新、技能兼容回归、完整离线 provider-intelligence、类型、架构和产品体验检查通过。Android 真机、真实浏览器、大文件实际峰值内存、读屏及实际下载和安装还没验证。只发布源码更新说明，不构建、不上传附件、不部署。"
+    "checkpointReason": "在当前对话按消息查找正文、已发附件名和文档快照，支持逐条定位与保留版本预览；减少在长对话中反复翻找，不改变已选回复或草稿。按高频聊天流程的渐进功能增强推进源码补丁版本。搜索分片、会话隔离、取消与重试、版本定位、键盘返回、列表滚动、导航、草稿、三语手册、类型检查、架构和聊天离线兼容检查通过。另同步重启回复失败回归以校验操作归属和停止状态。Android 真机、真实浏览器、读屏与实机长列表帧率还没验证。只发布源码更新说明，不构建、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
