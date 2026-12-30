@@ -11946,13 +11946,11 @@ async function assertSelectiveImportAcrossClear(portableDataApplication) {
   let notifyClearEntered, finishClear
   const clearEntered = new Promise(resolve => { notifyClearEntered = resolve })
   const clearGate = new Promise(resolve => { finishClear = resolve })
-  const replaceAll = conversationPersistence.replaceAll
-  conversationPersistence.replaceAll = async chats => {
-    if (!chats.length) {
-      notifyClearEntered()
-      await clearGate
-    }
-    return replaceAll(chats)
+  const clearRecords = conversationPersistence.clear
+  conversationPersistence.clear = async () => {
+    notifyClearEntered()
+    await clearGate
+    return clearRecords()
   }
   let restore, clear, deadline
   const timeout = new Promise((_resolve, reject) => {
@@ -11981,7 +11979,7 @@ async function assertSelectiveImportAcrossClear(portableDataApplication) {
       'confirmation during Full Clear merges from the cleared data, not the waiting-time snapshot')
   } finally {
     finishClear()
-    conversationPersistence.replaceAll = replaceAll
+    conversationPersistence.clear = clearRecords
     try {
       await Promise.race([Promise.allSettled([clear, restore]), timeout])
     } finally {
@@ -12039,6 +12037,8 @@ async function assertPendingPortableImportAcrossClear(portableDataApplication) {
       app: 'islemind',
       version: 1,
       conversations: [{ ...original, id: 'incoming-interrupted-import', title: 'Incoming chat' }],
+      // A legacy backup without context skips the knowledge read that gates preparation here.
+      context: { memories: [], documents: [], chunks: [] },
       settings: null,
       providers: [],
       exportedAt: 1,

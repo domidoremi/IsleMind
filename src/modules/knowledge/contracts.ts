@@ -275,6 +275,11 @@ export interface KnowledgeDocumentMutationOptions extends KnowledgeRepositoryOpe
   expectedDocument?: Readonly<KnowledgeDocumentRecord>
 }
 
+export interface KnowledgeDocumentSaveOptions extends KnowledgeRepositoryOperationOptions {
+  /** Ordinary imports only. Check the title, content hash and ordered source chunks in the write transaction. */
+  reuseIdentical?: boolean
+}
+
 export interface KnowledgeDocumentStatusMutationOptions extends KnowledgeDocumentMutationOptions {
   /** Recovery may acknowledge only the source chunks that were actually indexed. */
   expectedChunks?: readonly KnowledgeChunkRecord[]
@@ -378,8 +383,8 @@ export interface KnowledgeDocumentRepository {
   saveDocument(
     document: KnowledgeDocumentRecord,
     chunks: readonly KnowledgeChunkRecord[],
-    options?: KnowledgeRepositoryOperationOptions,
-  ): Promise<void>
+    options?: KnowledgeDocumentSaveOptions,
+  ): Promise<void | { existing: KnowledgeDocumentRecord }>
   listDocuments(options?: KnowledgeRepositoryOperationOptions): Promise<readonly KnowledgeDocumentRecord[]>
   listChunks(
     documentId?: string,
@@ -432,6 +437,8 @@ export interface KnowledgeDocumentImportResult {
   documentId: string
   title: string
   chunkCount: number
+  /** Existing local source matched instead of writing or indexing a new document. */
+  existing?: KnowledgeDocumentImportIdentity
   sourceUri?: string
   rawPath?: string
   contentHash?: string

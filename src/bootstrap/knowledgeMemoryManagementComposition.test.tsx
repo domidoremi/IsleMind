@@ -297,9 +297,9 @@ afterEach(async () => {
   }
 })
 
-async function managementScreen(section: 'memory' | 'knowledge' = 'memory', focus?: 'import' | 'review') {
+async function managementScreen(section: 'memory' | 'knowledge' = 'memory', focus?: 'import' | 'review', onOpenKnowledge?: (id: string) => void) {
   const screen = await render(<IsleThemeProvider><IsleDialogProvider><SettingsEditBoundary>
-    <View testID="fixture-knowledge-page"><ContextPanel providers={[provider]} section={section} focus={focus} /></View>
+    <View testID="fixture-knowledge-page"><ContextPanel providers={[provider]} section={section} focus={focus} onOpenKnowledge={onOpenKnowledge} /></View>
   </SettingsEditBoundary></IsleDialogProvider></IsleThemeProvider>)
   screens.push(screen)
   if (section === 'knowledge') {
@@ -547,6 +547,109 @@ it('imports actual pasted text into canonical SQL records and all local indexes,
   expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(mockReadBytes).not.toHaveBeenCalled()
+})
+
+it.each(['paste', 'file'] as const)('reuses the original local source on a repeated %s, even when filtered out after reopening', async kind => {
+  const title = 'Weekly notes.md'
+  const text = 'Local observations about the harbor.'
+  const first = await managementScreen('knowledge', 'import')
+  await ready(first, 'contextPanel.noKnowledgeFiles')
+  await pasteDraft(first, title, text)
+  await importText(first)
+  await ready(first, title)
+  await first.unmount()
+  const [original] = await freshRepository().listDocuments()
+  const chunks = await freshRepository().listChunks(original.id)
+  const embeddings = indexedChunks(original.id)
+  const open = jest.fn()
+  const screen = await managementScreen('knowledge', 'import', open)
+  await ready(screen, title)
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeFilter'), 'unrelated')
+  const counts = () => ['INSERT INTO knowledge_documents', 'INSERT INTO knowledge_chunks', 'INSERT INTO knowledge_fts',
+    'INSERT INTO chunk_embeddings', 'UPDATE knowledge_documents SET status'].map(sql => writes(sql).length)
+  const before = counts()
+  expect(embeddings).toHaveLength(1)
+  if (kind === 'file') {
+    selectedFile(text, title)
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
+  } else {
+    await pasteDraft(screen, title, text)
+    await importText(screen)
+  }
+  await waitFor(() => expect(screen.getByText('contextImport.alreadyImported')).toBeTruthy())
+  expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toHaveProp('value', 'unrelated')
+  expect(screen.queryByTestId(`knowledge-item-${original.id}`)).toBeNull()
+  const openSaved = { name: `contextPanel.openExistingKnowledge:${title}` }
+  if (kind === 'paste') {
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
+    await waitFor(() => expect(screen.getByRole('button', openSaved)).toBeEnabled())
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1)
+  }
+  await fireEvent.press(screen.getByRole('button', openSaved))
+  expect(open).toHaveBeenCalledWith(original.id)
+  expect(counts()).toEqual(before)
+  expect(await freshRepository().listDocuments()).toEqual([original])
+  expect(await freshRepository().listChunks(original.id)).toEqual(chunks)
+  expect(indexedChunks(original.id)).toEqual(embeddings)
+  if (kind === 'file') {
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  } else {
+    expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
+    expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', text)
+    expect(screen.queryByRole('button', { name: 'contextPanel.importPastedText' })).toBeNull()
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Revised harbor observations.')
+    expect(screen.queryByRole('button', openSaved)).toBeNull()
+    await importText(screen)
+    await waitFor(() => expect(screen.getByText('contextPanel.knowledgeUpdated')).toBeTruthy())
+    const saved = await freshRepository().listDocuments()
+    expect(saved).toHaveLength(2)
+    expect(saved).toContainEqual(original)
+    expect(saved.find(document => document.id !== original.id)?.title).toBe(original.title)
+    expect(await freshRepository().listChunks(original.id)).toEqual(chunks)
+  }
+})
+
+it('retries the duplicate check after a catalog failure without attaching the old document to a changed draft', async () => {
+  const { document } = await seed()
+  const screen = await managementScreen('knowledge', 'import', jest.fn())
+  await ready(screen, document.title)
+  await pasteDraft(screen, document.title, '# Research notes\nIsleMind keeps reviewed local evidence. Research remains paused.')
+  const before = writes('INSERT INTO knowledge_documents').length
+  let compared = false
+  host.hooks.afterSql = async source => {
+    if (source.startsWith('SELECT ordinal, title, content FROM knowledge_chunks')) compared = true
+  }
+  host.hooks.beforeSql = async source => {
+    if (compared && isKnowledgeCatalogRead(source)) { compared = false; throw new Error('Readback unavailable') }
+  }
+  await importText(screen)
+  await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportUnverified')).toBeTruthy())
+  expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull()
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'New field notes')
+  expect(screen.getByRole('button', { name: 'contextPanel.importPastedText' })).toBeDisabled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  await ready(screen, document.title)
+  expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'New field notes')
+  expect(screen.getByRole('button', { name: 'contextPanel.importPastedText' })).toBeEnabled()
+  expect(screen.queryByText('contextPanel.pasteTextAlreadySaved')).toBeNull()
+  expect(screen.queryByRole('button', { name: /^contextPanel\.openExistingKnowledge/ })).toBeNull()
+  expect(writes('INSERT INTO knowledge_documents')).toHaveLength(before)
+})
+
+it('offers recovery for a repeat of an interrupted import without starting a second indexing job', async () => {
+  const { document } = await seed()
+  await knowledgeRepository.updateDocumentStatus(document.id, 'error', 'Interrupted indexing')
+  const screen = await managementScreen('knowledge', 'import')
+  await ready(screen, document.title)
+  const before = writes('INSERT INTO chunk_embeddings').length
+  await pasteDraft(screen, document.title, '# Research notes\nIsleMind keeps reviewed local evidence. Research remains paused.')
+  await importText(screen)
+  await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy())
+  expect(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild')).toBeEnabled()
+  expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
+  expect(screen.queryByText('contextImport.alreadyImported')).toBeNull()
+  expect(writes('INSERT INTO chunk_embeddings')).toHaveLength(before)
+  expect(await freshRepository().listDocuments()).toEqual([expect.objectContaining({ id: document.id, status: 'error' })])
 })
 
 it('fails closed on an actual SQL catalog read and retries without mutating the retained nonempty records', async () => {

@@ -4348,6 +4348,7 @@
   },
   "contextPanel": {
     "knowledgeUpdated": "Knowledge updated",
+    "openExistingKnowledge": "Open existing document: {{title}}",
     "knowledgeImportNeedsIndex": "The text was saved, but indexing is incomplete. Choose “Rebuild index” in Knowledge recovery instead of importing again.",
     "knowledgeImportSaved": "The document is saved and indexed. No need to import it again.",
     "knowledgeImportUnverified": "We couldn’t verify whether the document was saved. Retry loading the list before importing again.",
@@ -4985,6 +4986,7 @@
   "contextImport": {
     "noFileSelected": "No file selected.",
     "importedFile": "{{name}} imported",
+    "alreadyImported": "A document with the same title and text is already in Knowledge. No copy was added.",
     "pdfNeedsKey": "Importing PDF requires an API Key for the current default provider.",
     "pdfCapacityUnavailable": "PDF import stopped because the model's document context usage cannot be safely estimated. Nothing was added to knowledge. Export the PDF as TXT/Markdown, or paste its text to import locally.",
     "pdfExtractFailed": "PDF text extraction failed. Nothing was written to knowledge.",

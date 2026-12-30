@@ -15,6 +15,7 @@ const importResultSchema = v.object({
   sourceUri: v.nullish(v.string()),
   rawPath: v.nullish(v.string()),
   contentHash: v.nullish(v.string()),
+  existing: v.optional(v.object({ id: v.string(), createdAt: v.number(), contentHash: v.string() })),
 })
 
 export class KnowledgeDocumentImportDataError extends Error {
@@ -96,10 +97,16 @@ function normalizeResult(
   const sourceUri = normalizeOptionalText(result.sourceUri, 'imported document source URI', 2_048) ?? input.sourceUri
   const rawPath = normalizeOptionalText(result.rawPath, 'imported document raw path', 2_048) ?? input.rawPath
   const contentHash = normalizeOptionalText(result.contentHash, 'imported document content hash', 512)
+  const existing = result.existing
+  if (existing && (existing.id !== documentId || existing.contentHash !== contentHash || !result.chunkCount
+    || !Number.isSafeInteger(existing.createdAt) || existing.createdAt < 0)) {
+    throw new KnowledgeDocumentImportDataError('The existing knowledge source is inconsistent.')
+  }
   return {
     documentId,
     title,
     chunkCount: result.chunkCount,
+    ...(existing ? { existing } : {}),
     ...(sourceUri === undefined ? {} : { sourceUri }),
     ...(rawPath === undefined ? {} : { rawPath }),
     ...(contentHash === undefined ? {} : { contentHash }),

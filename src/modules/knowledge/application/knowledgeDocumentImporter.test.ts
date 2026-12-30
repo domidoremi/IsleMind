@@ -21,7 +21,7 @@ function fallback(mode: 'missing' | 'throws') {
   })
 }
 
-function importCapture(targetChunkLength = 1_200, index?: KnowledgeDocumentImporterDependencies['index']) {
+function importCapture(targetChunkLength = 1_200, index?: KnowledgeDocumentImporterDependencies['index'], selfTest = false) {
   const saveDocument = jest.fn<ReturnType<KnowledgeDocumentImporterDependencies['repository']['saveDocument']>,
     Parameters<KnowledgeDocumentImporterDependencies['repository']['saveDocument']>>(async () => undefined)
   const unexpected = async () => { throw new Error('Unexpected repository operation') }
@@ -44,6 +44,7 @@ function importCapture(targetChunkLength = 1_200, index?: KnowledgeDocumentImpor
     ids: { next: prefix => `${prefix}-${++sequence}` },
     targetChunkLength,
     index,
+    selfTest,
   })
   return {
     importer,
@@ -89,6 +90,26 @@ it.each(['Intl', 'fallback'] as const)('separates headings from the body with mi
 
   expect(chunks.map(chunk => chunk.content)).toEqual(['# 标题\n正文\n\n## 次节\n  内容\n- 条目'])
   expect(chunks[0].headingPath).toEqual(['notes.txt', '标题', '次节'])
+})
+
+it.each(['ready', 'error', 'extracting'] as const)('leaves the existing %s source in charge of indexing when imported again', async status => {
+  const synchronize = jest.fn(async () => undefined)
+  const capture = importCapture(1_200, { synchronize })
+  capture.saveDocument.mockImplementationOnce(async (document, _chunks, options) => {
+    expect(options?.reuseIdentical).toBe(true)
+    return { existing: { ...document, id: 'retained', createdAt: 0, status } }
+  })
+  const { result } = await capture.import('Already in the library.')
+  expect(result).toMatchObject({ documentId: 'retained', existing: { id: 'retained', createdAt: 0, contentHash: expect.any(String) } })
+  expect(synchronize).not.toHaveBeenCalled()
+  expect(capture.updateDocumentStatus).not.toHaveBeenCalled()
+})
+
+it('always creates an isolated source for diagnostics, even with matching library text', async () => {
+  const capture = importCapture(1_200, undefined, true)
+  const { result } = await capture.import('Diagnostic fixture.')
+  expect(result).toMatchObject({ documentId: 'knowledge-self-test-1' })
+  expect(capture.saveDocument.mock.calls[0][2]?.reuseIdentical).toBe(false)
 })
 
 it('preserves a failed canonical-only save without attempting index status recovery', async () => {

@@ -1,0 +1,33 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-import-reuse",
+  "createdAtMs": 1798633925877,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/knowledge.md",
+    "docs/user-guide/ja/knowledge.md",
+    "docs/user-guide/zh-CN/knowledge.md",
+    "src/bootstrap/knowledgeDocumentImportRuntime.ts",
+    "src/components/settings/ContextPanel.tsx",
+    "src/generated/userGuide.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts",
+    "src/modules/knowledge/application/knowledgeDocumentImport.ts",
+    "src/modules/knowledge/application/knowledgeDocumentImporter.ts",
+    "src/modules/knowledge/contracts.ts"
+  ],
+  "texts": {
+    "en": "Importing the same title, source and text again no longer creates a duplicate. Open the existing document even when filtered out, or edit the pasted title or text to save a separate copy.",
+    "zh-CN": "再次导入标题、来源和正文都相同的资料时，知识库不再生成副本。即使筛选隐藏了原件，也能直接打开；修改粘贴的标题或正文可另存。",
+    "ja": "タイトル、出典、本文が一致する資料は重複して取り込まれません。フィルターで非表示でも元の資料を開けます。貼り付けたタイトルか本文を変更すれば、別の資料として保存できます。"
+  }
+}

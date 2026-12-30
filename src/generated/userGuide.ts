@@ -37,8 +37,8 @@ export const userGuide = {
         "id": "knowledge",
         "slug": "knowledge",
         "title": "知识与记忆",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
         "anchors": [
           "goal",
           "steps",
@@ -47,7 +47,7 @@ export const userGuide = {
           "import-and-check",
           "review-memory"
         ],
-        "body": "# 知识与记忆\n\n<a id=\"goal\"></a>\n## 完成什么\n\n导入资料并审阅长期记忆。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 进入知识与联网 → 知识库，选择资料，查看解析与索引进度。\n\n2. 检查内容和筛选条件，返回聊天验证相关引用。\n\n3. 进入记忆审核待处理项，只批准正确且适合保留的信息。\n\n<a id=\"success\"></a>\n## 成功表现\n\n完成索引的资料可供检索；已批准记忆按当前策略使用。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n导入失败检查格式、容量和模型依赖。拒绝记忆不等于删除源文件。\n\n<a id=\"import-and-check\"></a>\n## 导入第一份资料\n\n1. 在知识库点击文件导入入口选择文件；只有一段文字时，展开粘贴文本区域，填写标题和正文，再点击导入。\n2. 查看资料列表的状态。**索引中**还未完成；**失败**需要检查错误；**空内容**不能作为可用资料。等待实际完成，不要只凭文件出现在列表中判断成功。\n3. 资料较多时展开筛选，按状态或关键词查找。无匹配项时先清除筛选，不要重复导入同一文件。\n4. 返回聊天，用资料中的具体事实提问，并打开回答中的来源检查原文。索引成功只表示可检索，不保证每次问题都能命中。\n\n检索范围和模型依赖见[联网与检索](search.md#dependencies)。资料可能进入模型上下文；导入前先检查是否包含不应发送给当前服务商的信息。\n\n<a id=\"review-memory\"></a>\n## 审阅和停用记忆\n\n打开记忆页，先看待确认、已启用和已停用的数量，再展开审阅队列。可按来源或低置信度筛选；置信度是辅助信号，不是事实保证。\n\n逐项检查内容后确认。批量操作前核对按钮说明的是「当前筛选」还是「全部待确认」，以及对应数量。已有记忆不再适用时可停用，需要时恢复；这些操作不修改原始聊天或知识文件。\n\n若记忆没有出现在回答中，先检查记忆开关、项目状态和当前检索范围。不要为提高命中率而批准不正确的信息。\n"
+        "body": "# 知识与记忆\n\n<a id=\"goal\"></a>\n## 完成什么\n\n导入资料并审阅长期记忆。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 进入知识与联网 → 知识库，选择资料，查看解析与索引进度。\n\n2. 检查内容和筛选条件，返回聊天验证相关引用。\n\n3. 进入记忆审核待处理项，只批准正确且适合保留的信息。\n\n<a id=\"success\"></a>\n## 成功表现\n\n完成索引的资料可供检索；已批准记忆按当前策略使用。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n导入失败检查格式、容量和模型依赖。拒绝记忆不等于删除源文件。\n\n<a id=\"import-and-check\"></a>\n## 导入第一份资料\n\n1. 在知识库点击文件导入入口选择文件；只有一段文字时，展开粘贴文本区域，填写标题和正文，再点击导入。\n2. 查看资料列表的状态。**索引中**还未完成；**失败**需要检查错误；**空内容**不能作为可用资料。等待实际完成，不要只凭文件出现在列表中判断成功。\n3. 资料较多时展开筛选，按状态或关键词查找。无匹配项时先清除筛选，不要重复导入同一文件。\n4. 返回聊天，用资料中的具体事实提问，并打开回答中的来源检查原文。索引成功只表示可检索，不保证每次问题都能命中。\n\n**重复导入时**，如果标题、来源和正文都与已有资料一致，知识库会保留原件，不再添加副本。原件已就绪时，即使当前筛选隐藏了它，也可以直接点「打开已有资料」。粘贴的文字会留在输入框中，修改标题或正文即可另存。若原件索引未完成，请到「知识恢复」重建索引。\n\nPDF 需要先调用模型提取正文，之后才能判断是否重复。再次选择同一 PDF 仍可能产生模型费用。\n\n检索范围和模型依赖见[联网与检索](search.md#dependencies)。资料可能进入模型上下文；导入前先检查是否包含不应发送给当前服务商的信息。\n\n<a id=\"review-memory\"></a>\n## 审阅和停用记忆\n\n打开记忆页，先看待确认、已启用和已停用的数量，再展开审阅队列。可按来源或低置信度筛选；置信度是辅助信号，不是事实保证。\n\n逐项检查内容后确认。批量操作前核对按钮说明的是「当前筛选」还是「全部待确认」，以及对应数量。已有记忆不再适用时可停用，需要时恢复；这些操作不修改原始聊天或知识文件。\n\n若记忆没有出现在回答中，先检查记忆开关、项目状态和当前检索范围。不要为提高命中率而批准不正确的信息。\n"
       },
       {
         "id": "models",
@@ -234,9 +234,9 @@ export const userGuide = {
         "id": "knowledge",
         "slug": "knowledge",
         "title": "Knowledge & memory",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "a8511d985a8fdcc56dc4337f19a997f2fc3df3952710ad6df6636336876ee8be",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "9e05ad51714c349375ed71d6d398749631a4ef6b8ba760320e0760ea8ef337bd",
         "anchors": [
           "goal",
           "steps",
@@ -245,7 +245,7 @@ export const userGuide = {
           "import-and-check",
           "review-memory"
         ],
-        "body": "# Knowledge & memory\n\n<a id=\"goal\"></a>\n## Outcome\n\nImport reference material and review long-term memory.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Open Knowledge & web → Knowledge, import material, and track parsing and indexing.\n\n2. Check content and filters, then verify relevant references in chat.\n\n3. Review pending memories and approve only accurate information worth retaining.\n\n<a id=\"success\"></a>\n## Success\n\nIndexed material is retrievable; approved memories follow current policy.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nFor import failures check format, capacity, and model dependencies. Rejecting memory does not delete source files.\n\n<a id=\"import-and-check\"></a>\n## Import your first source\n\n1. In Knowledge, choose the file import action. For a text excerpt, expand the paste-text area, enter its title and body, then import it.\n2. Check the source list. **Indexing** is unfinished; **Failed** needs an error check; **Empty content** is not usable material. A file appearing in the list does not mean processing succeeded.\n3. For a large library, expand filters and search by status or keyword. Clear filters before importing a file again just because no matching item appears.\n4. Return to chat, ask about a specific fact in the source, and open the answer's references to check the original. Successful indexing makes a source searchable; it does not guarantee a match for every question.\n\nSee [Search & retrieval](search.md#dependencies) for scope and model requirements. Sources may enter model context; check for information that should not be sent to the selected provider before importing.\n\n<a id=\"review-memory\"></a>\n## Review and disable memories\n\nOpen Memory and check pending, active, and disabled counts before expanding the review queue. Filter by source or low confidence when helpful. Confidence is a signal, not proof of accuracy.\n\nReview each item before confirming it. Before a batch action, check whether its label refers to the current filter or all pending items, and verify the count. Disable outdated memories and restore them when appropriate; these actions do not edit the original chat or knowledge file.\n\nIf a memory is absent from an answer, check the memory switch, item status, and retrieval scope first. Do not approve incorrect information to increase matches.\n"
+        "body": "# Knowledge & memory\n\n<a id=\"goal\"></a>\n## Outcome\n\nImport reference material and review long-term memory.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Open Knowledge & web → Knowledge, import material, and track parsing and indexing.\n\n2. Check content and filters, then verify relevant references in chat.\n\n3. Review pending memories and approve only accurate information worth retaining.\n\n<a id=\"success\"></a>\n## Success\n\nIndexed material is retrievable; approved memories follow current policy.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nFor import failures check format, capacity, and model dependencies. Rejecting memory does not delete source files.\n\n<a id=\"import-and-check\"></a>\n## Import your first source\n\n1. In Knowledge, choose the file import action. For a text excerpt, expand the paste-text area, enter its title and body, then import it.\n2. Check the source list. **Indexing** is unfinished; **Failed** needs an error check; **Empty content** is not usable material. A file appearing in the list does not mean processing succeeded.\n3. For a large library, expand filters and search by status or keyword. Clear filters before importing a file again just because no matching item appears.\n4. Return to chat, ask about a specific fact in the source, and open the answer's references to check the original. Successful indexing makes a source searchable; it does not guarantee a match for every question.\n\n**Importing the same material again?** If the title, source and text all match, Knowledge keeps the original without adding a copy. When it's ready, choose **Open existing document** even if your filters hide it. Pasted text stays in the form. Change its title or body to save a separate document. If indexing is incomplete, use **Rebuild index** in Knowledge recovery.\n\nPDFs require model-based text extraction before Knowledge can check for a match. Selecting the same PDF again may still incur model charges.\n\nSee [Search & retrieval](search.md#dependencies) for scope and model requirements. Sources may enter model context; check for information that should not be sent to the selected provider before importing.\n\n<a id=\"review-memory\"></a>\n## Review and disable memories\n\nOpen Memory and check pending, active, and disabled counts before expanding the review queue. Filter by source or low confidence when helpful. Confidence is a signal, not proof of accuracy.\n\nReview each item before confirming it. Before a batch action, check whether its label refers to the current filter or all pending items, and verify the count. Disable outdated memories and restore them when appropriate; these actions do not edit the original chat or knowledge file.\n\nIf a memory is absent from an answer, check the memory switch, item status, and retrieval scope first. Do not approve incorrect information to increase matches.\n"
       },
       {
         "id": "models",
@@ -441,9 +441,9 @@ export const userGuide = {
         "id": "knowledge",
         "slug": "knowledge",
         "title": "ナレッジとメモリ",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "a8511d985a8fdcc56dc4337f19a997f2fc3df3952710ad6df6636336876ee8be",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "9e05ad51714c349375ed71d6d398749631a4ef6b8ba760320e0760ea8ef337bd",
         "anchors": [
           "goal",
           "steps",
@@ -452,7 +452,7 @@ export const userGuide = {
           "import-and-check",
           "review-memory"
         ],
-        "body": "# ナレッジとメモリ\n\n<a id=\"goal\"></a>\n## 目的\n\n資料を取り込み、長期メモリを確認します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. ナレッジと検索 → ナレッジで資料を取り込み、解析と索引を確認します。\n\n2. 内容とフィルターを確認し、会話の参照を検証します。\n\n3. 保留メモリを確認し、正確で保存に適した情報だけを承認します。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n索引済み資料が検索対象になり、承認メモリは現在の方針で使われます。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n失敗時は形式、容量、依存モデルを確認します。メモリの却下は元ファイルの削除とは異なります。\n\n<a id=\"import-and-check\"></a>\n## 最初の資料を取り込む\n\n1. ナレッジのファイル取り込みから資料を選びます。短い文章なら、テキスト貼り付け欄を開き、タイトルと本文を入力して取り込みます。\n2. 一覧の状態を確認します。**索引作成中**は未完了、**失敗**はエラーの確認が必要です。**空の内容**は資料として使えません。一覧に表示されただけで完了と判断しないでください。\n3. 資料が多い場合はフィルターを開き、状態やキーワードで絞り込みます。見つからないときは、同じファイルを再度取り込む前にフィルターを解除します。\n4. チャットに戻り、資料にある具体的な事実を質問し、回答の出典を開いて原文を確認します。索引作成の成功は検索可能になったことを示し、すべての質問でのヒットを保証しません。\n\n検索範囲と必要なモデルは[ネット検索と情報検索](search.md#dependencies)を参照してください。資料がモデルのコンテキストに含まれる場合があります。選択したプロバイダーへ送信すべきでない情報がないか、取り込み前に確認してください。\n\n<a id=\"review-memory\"></a>\n## メモリの確認と無効化\n\nメモリ画面で保留、有効、無効の件数を確認してから、審査キューを開きます。出所や低信頼度で絞り込めます。信頼度は判断の補助であり、正確さの証明ではありません。\n\n内容を一件ずつ確認して承認します。一括操作の前に、対象が現在の絞り込み結果か、保留中の全件かをボタンの説明と件数で確認します。古くなったメモリは無効化し、必要に応じて復元できます。元のチャットや資料は変更されません。\n\n回答にメモリが使われない場合は、メモリのスイッチ、項目の状態、検索範囲を先に確認します。ヒットを増やすために誤った情報を承認しないでください。\n"
+        "body": "# ナレッジとメモリ\n\n<a id=\"goal\"></a>\n## 目的\n\n資料を取り込み、長期メモリを確認します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. ナレッジと検索 → ナレッジで資料を取り込み、解析と索引を確認します。\n\n2. 内容とフィルターを確認し、会話の参照を検証します。\n\n3. 保留メモリを確認し、正確で保存に適した情報だけを承認します。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n索引済み資料が検索対象になり、承認メモリは現在の方針で使われます。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n失敗時は形式、容量、依存モデルを確認します。メモリの却下は元ファイルの削除とは異なります。\n\n<a id=\"import-and-check\"></a>\n## 最初の資料を取り込む\n\n1. ナレッジのファイル取り込みから資料を選びます。短い文章なら、テキスト貼り付け欄を開き、タイトルと本文を入力して取り込みます。\n2. 一覧の状態を確認します。**索引作成中**は未完了、**失敗**はエラーの確認が必要です。**空の内容**は資料として使えません。一覧に表示されただけで完了と判断しないでください。\n3. 資料が多い場合はフィルターを開き、状態やキーワードで絞り込みます。見つからないときは、同じファイルを再度取り込む前にフィルターを解除します。\n4. チャットに戻り、資料にある具体的な事実を質問し、回答の出典を開いて原文を確認します。索引作成の成功は検索可能になったことを示し、すべての質問でのヒットを保証しません。\n\n**同じ資料を再度取り込むとき**、タイトル、出典、本文が一致すれば、元の資料を残し、コピーは追加しません。索引が完成していれば、フィルターで一覧に表示されない資料も「保存済みの資料を開く」から確認できます。貼り付けた文章は入力欄に残ります。タイトルか本文を変更すれば、別の資料として保存できます。索引が未完成の場合は「ナレッジ復旧」でインデックスを再構築してください。\n\nPDF は重複の判定前にモデルで本文を抽出します。同じ PDF を再度選択すると、モデルの利用料がかかることがあります。\n\n検索範囲と必要なモデルは[ネット検索と情報検索](search.md#dependencies)を参照してください。資料がモデルのコンテキストに含まれる場合があります。選択したプロバイダーへ送信すべきでない情報がないか、取り込み前に確認してください。\n\n<a id=\"review-memory\"></a>\n## メモリの確認と無効化\n\nメモリ画面で保留、有効、無効の件数を確認してから、審査キューを開きます。出所や低信頼度で絞り込めます。信頼度は判断の補助であり、正確さの証明ではありません。\n\n内容を一件ずつ確認して承認します。一括操作の前に、対象が現在の絞り込み結果か、保留中の全件かをボタンの説明と件数で確認します。古くなったメモリは無効化し、必要に応じて復元できます。元のチャットや資料は変更されません。\n\n回答にメモリが使われない場合は、メモリのスイッチ、項目の状態、検索範囲を先に確認します。ヒットを増やすために誤った情報を承認しないでください。\n"
       },
       {
         "id": "models",

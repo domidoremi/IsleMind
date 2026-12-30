@@ -4318,6 +4318,7 @@
   },
   "contextPanel": {
     "knowledgeUpdated": "ナレッジを更新しました",
+    "openExistingKnowledge": "保存済みの「{{title}}」を開く",
     "knowledgeImportNeedsIndex": "本文は保存済みですが、インデックス作成は未完了です。再インポートせず、「ナレッジ復旧」で「インデックス再構築」を選んでください。",
     "knowledgeImportSaved": "文書の保存とインデックス作成が完了しています。再インポートは不要です。",
     "knowledgeImportUnverified": "文書が保存されたか確認できません。再インポートする前に、一覧の読み込みをもう一度お試しください。",
@@ -4949,6 +4950,7 @@
   "contextImport": {
     "noFileSelected": "ファイルが選択されていません。",
     "importedFile": "{{name}} をインポートしました",
+    "alreadyImported": "同じタイトルと本文の資料がナレッジにあるため、重複して追加しませんでした。",
     "pdfNeedsKey": "PDF インポートには現在の既定プロバイダーの API キーが必要です。",
     "pdfCapacityUnavailable": "モデルが PDF を処理する際のコンテキスト使用量を安全に推定できないため、インポートを停止しました。ナレッジには追加していません。PDF を TXT/Markdown に書き出すか、本文を貼り付けてローカルでインポートしてください。",
     "pdfExtractFailed": "PDF テキスト抽出に失敗しました。ナレッジには書き込みませんでした。",

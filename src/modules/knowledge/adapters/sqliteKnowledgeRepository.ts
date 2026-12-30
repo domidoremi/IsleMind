@@ -8,6 +8,7 @@ import {
 import * as v from 'valibot'
 import type { KnowledgeImportMergeBase, KnowledgeRestoreRevisionOptions } from '../application/portableKnowledgeSnapshot'
 import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { isSelfTestDocument } from '../domain/knowledgeScope'
 import { KNOWLEDGE_MEMORY_TEXT_MAX_LENGTH, memoryCorrectionPreview, memoryCorrectionText } from '../domain/memoryTextCorrection'
 import {
   assertKnowledgeDocumentUnchanged,
@@ -32,6 +33,7 @@ import {
   type KnowledgeDocumentRecord,
   type KnowledgeDocumentMutationOptions,
   type KnowledgeDocumentClearOptions,
+  type KnowledgeDocumentSaveOptions,
   type KnowledgeDocumentStatus,
   type KnowledgeDocumentStatusMutationOptions,
   type KnowledgeEmbeddingProvider,
@@ -71,6 +73,7 @@ const MAX_CHUNK_CONTENT_LENGTH = 24_000
 const MAX_METADATA_ITEMS = 64
 const MAX_FTS_QUERY_LENGTH = 16_384
 const HIT_FILTER_BATCH_SIZE = 400
+const IMPORT_COMPARE_BATCH_SIZE = 128
 
 const DOCUMENT_SELECT_COLUMNS = `id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt`
 const MEMORY_SELECT_COLUMNS = `id, content, status, scopeKind, scopeId, subject, factKey, factValue,
@@ -327,6 +330,15 @@ export function createSqliteKnowledgeRepository(
           version: 5,
           name: 'local-retrieval-revisions',
           up: installRetrievalRevisions,
+        },
+        {
+          scope: MIGRATION_SCOPE,
+          version: 6,
+          name: 'knowledge-import-source-lookup',
+          up: transaction => transaction.exec(`
+            CREATE INDEX IF NOT EXISTS knowledge_documents_source_idx ON knowledge_documents(contentHash, title);
+            CREATE INDEX IF NOT EXISTS knowledge_chunks_document_ordinal_idx ON knowledge_chunks(documentId, ordinal);
+          `),
         },
       ])
     })()
@@ -659,13 +671,20 @@ export function createSqliteKnowledgeRepository(
   async function saveDocument(
     document: KnowledgeDocumentRecord,
     chunks: readonly KnowledgeChunkRecord[],
-    operation: KnowledgeRepositoryOperationOptions = {},
-  ): Promise<void> {
+    operation: KnowledgeDocumentSaveOptions = {},
+  ): Promise<void | { existing: KnowledgeDocumentRecord }> {
+    operation = { ...operation }
     const normalizedDocument = normalizeDocumentRecord(document)
     const normalizedChunks = chunks.map(normalizeChunkRecord)
     validateDocumentBundle(normalizedDocument, normalizedChunks)
     const value = await database(operation.signal)
-    await value.transaction(async (transaction) => {
+    const result = await value.transaction(async (transaction) => {
+      if (operation.reuseIdentical) {
+        // Serialize the comparison and the insert, including while another import is still indexing.
+        const existing = await findIdenticalImport(transaction, normalizedDocument, normalizedChunks, operation.signal)
+        if (existing) return { existing }
+        if (await readDocumentById(transaction, normalizedDocument.id, operation.signal)) throw new KnowledgeRepositoryConflictError()
+      }
       await run(transaction, 'DELETE FROM knowledge_fts WHERE documentId = ?', [normalizedDocument.id], operation.signal)
       await run(transaction, 'DELETE FROM knowledge_chunks WHERE documentId = ?', [normalizedDocument.id], operation.signal)
       const fields = [
@@ -728,6 +747,7 @@ export function createSqliteKnowledgeRepository(
       }
     })
     throwIfAborted(operation.signal)
+    return result
   }
 
   async function listDocuments(
@@ -1798,6 +1818,44 @@ async function readMemoryById(
   )
   throwIfAborted(signal)
   return row ? normalizeMemoryRow(row) : undefined
+}
+
+async function findIdenticalImport(
+  transaction: SqliteExecutor, document: KnowledgeDocumentRecord, chunks: readonly KnowledgeChunkRecord[], signal?: AbortSignal,
+): Promise<KnowledgeDocumentRecord | undefined> {
+  if (!document.contentHash || !chunks.length || isSelfTestDocument(document.id)) return
+  throwIfAborted(signal)
+  const candidates = await transaction.getAll<Record<string, unknown>>(
+    `SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents
+     WHERE contentHash = ? AND title = ? AND chunkCount = ? AND sourceUri IS ? AND rawPath IS ?
+       AND chunkCount = (SELECT COUNT(*) FROM knowledge_chunks WHERE documentId = knowledge_documents.id)
+     ORDER BY (status = 'ready') DESC, updatedAt DESC, id ASC`,
+    [document.contentHash, document.title, chunks.length, document.sourceUri ?? null, document.rawPath ?? null],
+  )
+  throwIfAborted(signal)
+  if (!candidates.length) return
+  // The marker only narrows candidates. Compare the actual source in bounded, ordered reads;
+  // retrieval hits, generated IDs and index metadata are not part of its identity.
+  const ordered = [...chunks].sort((a, b) => a.ordinal - b.ordinal)
+  for (const candidate of candidates) {
+    const saved = normalizeDocumentRow(candidate)
+    if (isSelfTestDocument(saved.id)) continue
+    let offset = 0
+    while (offset < ordered.length) {
+      const count = Math.min(IMPORT_COMPARE_BATCH_SIZE, ordered.length - offset)
+      const rows = await transaction.getAll<{ ordinal: number; title: string; content: string }>(
+        'SELECT ordinal, title, content FROM knowledge_chunks WHERE documentId = ? AND ordinal >= ? ORDER BY ordinal ASC LIMIT ?',
+        [saved.id, ordered[offset].ordinal, count],
+      )
+      throwIfAborted(signal)
+      if (rows.length !== count || rows.some((row, index) => {
+        const expected = ordered[offset + index]
+        return row.ordinal !== expected.ordinal || row.title !== expected.title || row.content !== expected.content
+      })) break
+      offset += count
+    }
+    if (offset === ordered.length) return saved
+  }
 }
 
 async function readDocumentById(

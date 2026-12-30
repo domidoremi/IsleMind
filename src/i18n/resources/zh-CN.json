@@ -4335,6 +4335,7 @@
   },
   "contextPanel": {
     "knowledgeUpdated": "知识库已更新",
+    "openExistingKnowledge": "打开已有资料「{{title}}」",
     "knowledgeImportNeedsIndex": "正文已保存，但索引未完成。请在“知识恢复”中重建索引，无需重复导入。",
     "knowledgeImportSaved": "文档已保存，索引已就绪，无需重复导入。",
     "knowledgeImportUnverified": "暂时无法确认文档是否已保存。请重试加载列表，先不要重复导入。",
@@ -4966,6 +4967,7 @@
   "contextImport": {
     "noFileSelected": "未选择文件。",
     "importedFile": "已导入 {{name}}",
+    "alreadyImported": "同名同内容的资料已在知识库，未重复导入。",
     "pdfNeedsKey": "导入 PDF 需要先配置当前默认服务商的 API Key。",
     "pdfCapacityUnavailable": "无法安全估算模型处理此 PDF 所需的上下文容量，已停止导入，未添加知识。请将 PDF 导出为 TXT/Markdown，或粘贴正文进行本地导入。",
     "pdfExtractFailed": "PDF 文本抽取失败，未写入知识库。",

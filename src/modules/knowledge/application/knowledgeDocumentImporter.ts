@@ -86,9 +86,12 @@ export function createKnowledgeDocumentImporter(
 
       dependencies.onDocumentPrepared?.({ id: documentId, contentHash, createdAt: now })
       const source = { expectedDocument: document, expectedChunks: chunks }
+      let existing: KnowledgeDocumentRecord | undefined
       try {
-        await dependencies.repository.saveDocument(document, chunks, { signal })
-        if (dependencies.index) {
+        const saved = await dependencies.repository.saveDocument(document, chunks, { signal, reuseIdentical: !dependencies.selfTest })
+        existing = saved?.existing
+        // The earlier import owns its indexes and status, even if still in progress.
+        if (!existing && dependencies.index) {
           throwIfAborted(signal)
           await dependencies.index.synchronize({ ...document, status: 'ready' }, chunks, { signal })
           throwIfAborted(signal)
@@ -103,13 +106,15 @@ export function createKnowledgeDocumentImporter(
         throw error
       }
 
+      const stored = existing ?? document
       return {
-        documentId,
-        title: document.title,
-        chunkCount: chunks.length,
-        ...(sourceUri === undefined ? {} : { sourceUri }),
-        ...(document.rawPath === undefined ? {} : { rawPath: document.rawPath }),
-        contentHash: document.contentHash,
+        documentId: stored.id,
+        title: stored.title,
+        chunkCount: stored.chunkCount,
+        ...(stored.sourceUri === undefined ? {} : { sourceUri: stored.sourceUri }),
+        ...(stored.rawPath === undefined ? {} : { rawPath: stored.rawPath }),
+        contentHash: stored.contentHash,
+        ...(existing ? { existing: { id: existing.id, createdAt: existing.createdAt, contentHash } } : {}),
       }
     },
   }

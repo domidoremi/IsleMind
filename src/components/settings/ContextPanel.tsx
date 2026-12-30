@@ -97,7 +97,7 @@ type KnowledgeIndexOperation = { controller: AbortController; phase: 'running' |
 type KnowledgeImportReview = {
   identity: KnowledgeDocumentImportIdentity
   draft?: { title: string; text: string }
-} & ({ outcome: 'committed'; message: string } | { outcome: 'failed' | 'conflict' | 'cancelled' })
+} & ({ outcome: 'committed'; message: string; reused: boolean } | { outcome: 'failed' | 'conflict' | 'cancelled' })
 
 function matchesImport(document: KnowledgeDocumentRecord, identity: KnowledgeDocumentImportIdentity) {
   return document.id === identity.id && document.contentHash === identity.contentHash
@@ -396,6 +396,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
   const importOperationRef = useRef<KnowledgeIndexOperation | null>(null)
   const pendingImportReview = useRef<KnowledgeImportReview | null>(null)
   const savedPaste = useRef<KnowledgeDocumentImportIdentity | null>(null)
+  const [existingImport, setExistingImport] = useState<KnowledgeDocumentImportIdentity>()
   const [incompleteImport, setIncompleteImport] = useState<KnowledgeDocumentImportIdentity>()
   const [cancellingImport, setCancellingImport] = useState(false)
   const [importCancelled, setImportCancelled] = useState(false)
@@ -430,6 +431,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
     if (plainDraft.current.title !== next.title || plainDraft.current.text !== next.text) {
       plainDraft.current = next
       savedPaste.current = null
+      setExistingImport(undefined)
     }
     setPlainTitle(next.title)
     setPlainText(next.text)
@@ -591,6 +593,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
     const review = pendingImportReview.current
     if (!review) return
     pendingImportReview.current = null
+    setExistingImport(undefined)
     assetFeedbackReadback.current = false
     const saved = items.find(item => matchesImport(item, review.identity))
     // Acknowledged imports already verified their chunks. Interrupted writes need a source snapshot too.
@@ -600,9 +603,16 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       return
     }
     if (review.outcome === 'committed' && saved.status === 'ready') {
-      if (review.draft === plainDraft.current) clearPlainDraft()
       assetFeedbackPending.current = false
-      dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: review.message, tone: 'mint', replaceKey: assetFeedbackKey })
+      if (review.reused) {
+        if (review.draft && review.draft !== plainDraft.current) return
+        if (review.draft) savedPaste.current = review.identity
+        setExistingImport(review.identity)
+        dialog.toast({ title: review.message, tone: 'mint', replaceKey: assetFeedbackKey })
+      } else {
+        if (review.draft === plainDraft.current) clearPlainDraft()
+        dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: review.message, tone: 'mint', replaceKey: assetFeedbackKey })
+      }
       return
     }
     if (review.draft === plainDraft.current) savedPaste.current = review.identity
@@ -1101,11 +1111,14 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       operation.phase = 'readback'
       setImportCanCancel(false)
       if (result.ok) {
-        if (!prepared) throw new KnowledgeRepositoryConflictError()
-        pendingImportReview.current = { identity: prepared, draft: kind === 'text' ? reviewedPlainDraft : undefined,
-          outcome: 'committed', message: result.message }
+        // A duplicate has no write of its own. Check the retained source, not the unused, prepared ID.
+        const identity = result.existing ?? prepared
+        if (!identity) throw new KnowledgeRepositoryConflictError()
+        pendingImportReview.current = { identity, draft: kind === 'text' ? reviewedPlainDraft : undefined,
+          outcome: 'committed', message: result.message, reused: !!result.existing }
         prepared = undefined
-        await refreshAfterAssetWrite(controller.signal)
+        if (result.existing) await refresh()
+        else await refreshAfterAssetWrite(controller.signal)
       } else {
         const feedback = { title: t('settings.importSkipped'), message: result.message, tone: 'amber' as const }
         if (result.reason === 'pdf_capacity_unavailable') dialog.notice(feedback)
@@ -1723,6 +1736,8 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
 
   const modelStateRecoveryBlocked = assetBusy || assetReadbackRequired || importReadbackRequired || rebuildReadbackRequired || selfTestReadbackRequired || diagnosticReadbackRequired || modelSelectionSaveRequired
   const assetsBlocked = modelStateRecoveryBlocked || modelReadbackRequired
+  const existingDocument = existingImport && catalogState === 'ready'
+    ? documents.find(item => item.status === 'ready' && matchesImport(item, existingImport)) : undefined
   const knowledgeImportControls = showKnowledge ? (
     <KnowledgeImportSection
       collapsible={documents.length > 0 && focus !== 'import'}
@@ -2070,6 +2085,10 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
           icon: 'workflow', content: <SettingsSection id="tool-declarations"><ToolDeclarationSettings session={fieldSession} /></SettingsSection> },
       ]} /> : null}
       {knowledgeImportControls}
+      {showKnowledge && existingDocument && onOpenKnowledge ? (
+        <IsleButton label={t('contextPanel.openExistingKnowledge', { title: existingDocument.title })}
+          disabled={assetsBlocked} onPress={() => onOpenKnowledge(existingDocument.id)} />
+      ) : null}
 
       {showMemory && editingMemory ? <MemoryCorrectionSection key={editingMemory.id} memory={editingMemory}
         currentMemory={memories.find(memory => memory.id === editingMemory.id)}

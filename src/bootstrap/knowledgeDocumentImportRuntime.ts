@@ -51,6 +51,11 @@ export interface KnowledgeDocumentImportResult {
   ok: boolean
   message: string
   reason?: 'pdf_capacity_unavailable' | 'picker_cancelled'
+  existing?: KnowledgeDocumentImportIdentity
+}
+
+function importSuccess(existing: KnowledgeDocumentImportIdentity | undefined, message: string): KnowledgeDocumentImportResult {
+  return existing ? { ok: true, message: st('contextImport.alreadyImported'), existing } : { ok: true, message }
 }
 
 export async function importKnowledgeFile(
@@ -108,7 +113,7 @@ export async function importKnowledgeFile(
         signal,
       })
       throwIfAborted(signal)
-      await importKnowledgeDocumentThroughTarget(
+      const result = await importKnowledgeDocumentThroughTarget(
         { title: asset.name, mimeType: asset.mimeType, size, text, sourceUri: asset.name },
         provider,
         options,
@@ -116,7 +121,7 @@ export async function importKnowledgeFile(
         upgrades,
       )
       throwIfAborted(signal)
-      return { ok: true, message: st('contextImport.importedFile', { name: asset.name }) }
+      return importSuccess(result.existing, st('contextImport.importedFile', { name: asset.name }))
     }
 
     if (!provider?.apiKey || !model) return { ok: false, message: st('contextImport.pdfNeedsKey') }
@@ -161,7 +166,7 @@ export async function importKnowledgeFile(
     extractingPdf = false
     throwIfAborted(signal)
     if (!text.trim()) return { ok: false, message: st('contextImport.pdfExtractFailed') }
-    await importKnowledgeDocumentThroughTarget(
+    const result = await importKnowledgeDocumentThroughTarget(
       { title: asset.name, mimeType: 'application/pdf', size, text, sourceUri: asset.name },
       provider,
       options,
@@ -169,7 +174,7 @@ export async function importKnowledgeFile(
       upgrades,
     )
     throwIfAborted(signal)
-    return { ok: true, message: st('contextImport.pdfImported', { name: asset.name }) }
+    return importSuccess(result.existing, st('contextImport.pdfImported', { name: asset.name }))
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
     if (isFileTooLargeError(error)) return { ok: false, message: st('chat.fileTooLarge20') }
@@ -221,7 +226,7 @@ export async function importKnowledgePlainText(
     throwIfAborted(signal)
     const content = text.trim()
     if (!content) return { ok: false, message: st('contextImport.emptyText') }
-    await importKnowledgeDocumentThroughTarget(
+    const result = await importKnowledgeDocumentThroughTarget(
       { title: resolvedTitle, mimeType: 'text/plain', size: new TextEncoder().encode(content).byteLength, text: content },
       provider,
       options,
@@ -229,7 +234,7 @@ export async function importKnowledgePlainText(
       upgrades,
     )
     throwIfAborted(signal)
-    return { ok: true, message: st('contextImport.pastedTextImported') }
+    return importSuccess(result.existing, st('contextImport.pastedTextImported'))
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
     await reportKnowledgeDiagnosticBestEffort(logContextOperation, {

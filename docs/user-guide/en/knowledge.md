@@ -2,9 +2,9 @@
 id: "knowledge"
 slug: "knowledge"
 title: "Knowledge & memory"
-updatedAt: "2026-09-25"
-reviewedAt: "2026-09-25"
-reviewedSourceHash: "a8511d985a8fdcc56dc4337f19a997f2fc3df3952710ad6df6636336876ee8be"
+updatedAt: "2026-12-30"
+reviewedAt: "2026-12-30"
+reviewedSourceHash: "9e05ad51714c349375ed71d6d398749631a4ef6b8ba760320e0760ea8ef337bd"
 ---
 # Knowledge & memory
 
@@ -41,6 +41,10 @@ For import failures check format, capacity, and model dependencies. Rejecting me
 2. Check the source list. **Indexing** is unfinished; **Failed** needs an error check; **Empty content** is not usable material. A file appearing in the list does not mean processing succeeded.
 3. For a large library, expand filters and search by status or keyword. Clear filters before importing a file again just because no matching item appears.
 4. Return to chat, ask about a specific fact in the source, and open the answer's references to check the original. Successful indexing makes a source searchable; it does not guarantee a match for every question.
+
+**Importing the same material again?** If the title, source and text all match, Knowledge keeps the original without adding a copy. When it's ready, choose **Open existing document** even if your filters hide it. Pasted text stays in the form. Change its title or body to save a separate document. If indexing is incomplete, use **Rebuild index** in Knowledge recovery.
+
+PDFs require model-based text extraction before Knowledge can check for a match. Selecting the same PDF again may still incur model charges.
 
 See [Search & retrieval](search.md#dependencies) for scope and model requirements. Sources may enter model context; check for information that should not be sent to the selected provider before importing.
 

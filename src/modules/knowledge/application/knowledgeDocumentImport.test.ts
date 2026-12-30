@@ -1,9 +1,22 @@
 import {
   createKnowledgeDocumentImportUseCase,
   KnowledgeDocumentImportCancelledError,
+  KnowledgeDocumentImportDataError,
 } from './knowledgeDocumentImport'
 
 const input = { title: 'Handbook', mimeType: 'text/plain', size: 4, text: 'Text' }
+
+it.each([{ id: 'other' }, { contentHash: 'different' }, { createdAt: -1 }, { createdAt: 3.5 }])(
+  'does not bind a duplicate notice to an inconsistent source: %o', async invalid => {
+    const port = { import: async () => ({
+      documentId: 'saved', title: input.title, chunkCount: 1, contentHash: 'source',
+      existing: { id: 'saved', createdAt: 1, contentHash: 'source', ...invalid },
+    }) }
+    await expect(createKnowledgeDocumentImportUseCase({ port }).import(input, {
+      signal: new AbortController().signal,
+    })).rejects.toBeInstanceOf(KnowledgeDocumentImportDataError)
+  },
+)
 
 it('does not start an import whose lifetime is already cancelled', async () => {
   const controller = new AbortController()

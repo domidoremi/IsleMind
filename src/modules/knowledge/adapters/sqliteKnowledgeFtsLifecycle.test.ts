@@ -101,6 +101,96 @@ async function fixture(chunkCount = 1) {
   }
 }
 
+function importSource(id: string, parts: string[], overrides: Partial<KnowledgeDocumentRecord> = {}) {
+  const document: KnowledgeDocumentRecord = {
+    schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id, title: 'Meeting notes', mimeType: 'text/plain',
+    size: 60, chunkCount: parts.length, status: 'ready', contentHash: 'source-marker',
+    sourceUri: 'Meeting notes', createdAt: 100, updatedAt: 100, ...overrides,
+  }
+  const chunks = parts.map((content, ordinal): KnowledgeChunkRecord => ({
+    schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: `${id}:${ordinal}`, documentId: id, title: document.title, ordinal, content, createdAt: 100,
+  }))
+  return { document, chunks }
+}
+
+it('serializes identical imports and leaves the original document, chunks and search entries untouched', async () => {
+  const f = await fixture()
+  try {
+    const parts = Array.from({ length: 151 }, (_, index) => `Field observations ${index}`)
+    const first = importSource('first', parts, { status: 'extracting' })
+    const next = importSource('next', parts, { createdAt: 500 })
+    const options = { reuseIdentical: true }
+    const saved = await Promise.all([
+      f.repository.saveDocument(first.document, first.chunks, options),
+      f.repository.saveDocument(next.document, next.chunks, options),
+    ])
+    expect(saved).toEqual([undefined, { existing: first.document }])
+    await f.repository.updateDocumentStatus(first.document.id, 'ready')
+    const reopened = createSqliteKnowledgeRepository({ get: async () => f.database })
+    const original = await reopened.loadSnapshot()
+    const changes = () => f.native.query('SELECT total_changes() AS count').get().count
+    const before = changes()
+    const ready = original.documents.find(item => item.id === 'first')!
+    expect(await reopened.saveDocument(next.document, next.chunks, options)).toEqual({ existing: ready })
+    expect(changes()).toBe(before)
+    expect(await reopened.loadSnapshot()).toEqual(original)
+    expect(await reopened.listChunks('next')).toEqual([])
+    expect(f.native.query("SELECT COUNT(*) AS count FROM knowledge_fts WHERE documentId = 'first'").get().count).toBe(parts.length)
+    const revised = importSource('last-page-edit', [...parts.slice(0, -1), 'Updated last observation'])
+    expect(await reopened.saveDocument(revised.document, revised.chunks, options)).toBeUndefined()
+    expect(await reopened.listChunks(revised.document.id)).toEqual(revised.chunks)
+  } finally { f.close() }
+})
+
+it('compares ordered text, not just a content marker, and never substitutes diagnostic data or overwrites another source', async () => {
+  const f = await fixture()
+  try {
+    const parts = ['North bay', 'West river']
+    const options = { reuseIdentical: true }
+    const probe = importSource('knowledge-self-test-1', parts)
+    const edited = importSource('edited', [parts[0], 'Revised'])
+    const swapped = importSource('swapped', [...parts].reverse())
+    const named = importSource('named', parts, { title: 'Other title' })
+    const linked = importSource('linked', parts, { sourceUri: 'https://example.org/notes' })
+    const local = importSource('local', parts, { rawPath: 'archive/notes.txt' })
+    const original = importSource('original', parts)
+    for (const { document, chunks } of [probe, edited, swapped, named, linked, local, original]) {
+      expect(await f.repository.saveDocument(document, chunks, options)).toBeUndefined()
+    }
+    const damaged = importSource('damaged', parts, { updatedAt: 1_000 })
+    await f.repository.saveDocument(damaged.document, damaged.chunks)
+    await f.database.run('DELETE FROM knowledge_chunks WHERE id = ?', ['damaged:1'])
+    const failed = importSource('failed', parts, { status: 'error', updatedAt: 2_000 })
+    await f.repository.saveDocument(failed.document, failed.chunks)
+    const next = importSource('another', parts)
+    const before = await f.repository.loadSnapshot()
+    expect(await f.repository.saveDocument(next.document, next.chunks, options)).toEqual({ existing: original.document })
+    const reusedId = importSource('original', ['New content'])
+    await expect(f.repository.saveDocument(reusedId.document, reusedId.chunks, options)).rejects.toMatchObject({ name: 'KnowledgeRepositoryConflictError' })
+    expect(await f.repository.loadSnapshot()).toEqual(before)
+    // Authorized snapshot/recovery writes retain their exact ID semantics.
+    await f.repository.saveDocument(next.document, next.chunks)
+    expect(await f.repository.listChunks('another')).toHaveLength(2)
+  } finally { f.close() }
+})
+
+it('does not acknowledge a duplicate or create a second copy after the comparison is cancelled', async () => {
+  const f = await fixture()
+  try {
+    const original = importSource('kept', ['Source text'])
+    const another = importSource('cancelled', ['Source text'])
+    await f.repository.saveDocument(original.document, original.chunks)
+    const controller = new AbortController()
+    f.afterRead(async () => { controller.abort() })
+    await expect(f.repository.saveDocument(another.document, another.chunks, {
+      signal: controller.signal, reuseIdentical: true,
+    })).rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+    f.afterRead()
+    expect(await f.repository.listChunks('cancelled')).toEqual([])
+    expect(await f.repository.listChunks('kept')).toEqual(original.chunks)
+  } finally { f.close() }
+})
+
 it('reviews all old chunks and document metadata, even for a replacement without chunks', async () => {
   const f = await fixture(2)
   try {
