@@ -17,6 +17,8 @@ import { getProviderHeaderState } from './conversationHeaderState'
 import type { ConversationHealth } from './conversationHealth'
 import { ChatAiConfigurationSheet } from './ChatAiConfigurationSheet'
 import { ChatPersistentHeader } from './ChatPersistentHeader'
+import { ChatMessageSearchBar } from './ChatMessageSearchBar'
+import type { ChatMessageSearch } from './useChatMessageSearch'
 import { ContextCapacitySheet } from './ContextCapacitySheet'
 
 type ChatOptionsPlacement = 'popover' | 'sheet'
@@ -32,6 +34,7 @@ export function FloatingChrome({
   collapsed,
   showOptions,
   conversation,
+  messageSearch,
   provider,
   providerHealth,
   metrics,
@@ -60,6 +63,7 @@ export function FloatingChrome({
   insets: { top: number; right: number; bottom: number; left: number }
   mobileViewport: boolean
   conversation: Conversation
+  messageSearch?: ChatMessageSearch
   provider: AIProvider | undefined
   providerHealth: ConversationHealth | null
   metrics: ConversationMetrics
@@ -134,7 +138,7 @@ export function FloatingChrome({
         }}
       >
         <View style={{ backgroundColor: canonicalThemeId === 'minimal' ? colors.design!.semantic.surface.chrome.background : undefined, marginTop: FLOATING_CHROME_ANDROID_TOP_GAP, paddingTop: chromeTopPadding, paddingHorizontal: 8, paddingBottom: FLOATING_CHROME_BOTTOM_PADDING }}>
-          <ChatPersistentHeader
+          {messageSearch?.bar ? <ChatMessageSearchBar {...messageSearch.bar} onLayout={handleLayout} /> : <ChatPersistentHeader
             themeId={canonicalThemeId}
             colors={colors}
             title={modelTitle}
@@ -150,12 +154,13 @@ export function FloatingChrome({
             modelAccessibilityLabel={`${t('chat.model')}: ${modelIdentity}. ${providerHealth?.code ? providerHealth.description : t('modelStatus.unknown')}`}
             modelAccessibilityHint={t('chat.quickModelAccessibilityHint')}
             onNewConversation={onNewConversation}
+            onSearch={messageSearch?.open}
             onSettings={onSettings}
             onContextCapacity={() => setContextCapacityOpen(true)}
             settingsTransitionActive={settingsTransitionActive}
             alertBorder={providerHealth?.code ? providerHealthTone.border : undefined}
             onLayout={handleLayout}
-          />
+          />}
         </View>
       </MotiView>
       <ChatAiConfigurationSheet

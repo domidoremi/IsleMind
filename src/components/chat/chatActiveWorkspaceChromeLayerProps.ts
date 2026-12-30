@@ -4,6 +4,8 @@ import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPro
 export function buildChatActiveChromeLayerProps({
   colors,
   conversation: activeConversation,
+  messageSearch,
+  messageFocus,
   provider,
   providerHealth,
   showOptions,
@@ -54,6 +56,15 @@ export function buildChatActiveChromeLayerProps({
     viewportHeight,
     keyboardLift,
     conversation: activeConversation,
+    messageSearch: messageSearch && {
+      ...messageSearch,
+      open: () => {
+        messageFocus.dismiss()
+        setComposerPanel(null)
+        markChromeActive()
+        messageSearch.open()
+      },
+    },
     provider,
     providerHealth,
     metrics,

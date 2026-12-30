@@ -36,6 +36,7 @@ export interface ChatPersistentHeaderProps {
   onLeadingPress: () => void
   onModelPress?: () => void
   onNewConversation?: () => void
+  onSearch?: () => void
   onSettings: () => void
   navigationOnLeft?: boolean
   /** Opens the context capacity card. Omitted when there is no context to report. */
@@ -63,6 +64,7 @@ export function ChatPersistentHeader({
   onLeadingPress,
   onModelPress,
   onNewConversation,
+  onSearch,
   onSettings,
   navigationOnLeft = false,
   onContextCapacity,
@@ -236,7 +238,12 @@ export function ChatPersistentHeader({
       <AppIcon name="layers" color={colors.textSecondary} size={19} strokeWidth={appIconStroke.regular} />
     </IsleOverlayPressable>
   ) : null
-  const actions = <><PageFeedbackIndicator />{trailingContent}{contextCapacityAction}{newConversationAction}
+  const searchAction = onSearch ? (
+    <IsleOverlayPressable onPress={onSearch} accessibilityRole="button" accessibilityLabel={t('chat.findInChat.open')} style={actionStyle}>
+      <AppIcon name="search" color={colors.textSecondary} size={19} strokeWidth={appIconStroke.regular} />
+    </IsleOverlayPressable>
+  ) : null
+  const actions = <><PageFeedbackIndicator />{trailingContent}{searchAction}{contextCapacityAction}{newConversationAction}
     {useAppMenu ? null : appNavigation ? <AppNavigationButton /> : settingsAction}</>
 
   // The Composer exposes the same app navigation in the short keyboard viewport.

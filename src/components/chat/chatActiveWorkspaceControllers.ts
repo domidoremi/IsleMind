@@ -16,6 +16,7 @@ export function useChatActiveWorkspaceControllers({
   active = true,
   focusMessageId,
   onDismissMessageFocus,
+  messageSearch,
   providerHealth,
   composerPanel,
   showOptions,
@@ -40,7 +41,7 @@ export function useChatActiveWorkspaceControllers({
   modelAccessSettings,
 }: ChatActiveWorkspaceProps) {
   const { t, i18n } = useTranslation()
-  const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus, display)
+  const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus, display, messageSearch)
   const { width: activeWindowWidth, height: activeWindowHeight, fontScale: activeFontScale } = useWorkspaceViewport()
   const {
     conversationTasks,

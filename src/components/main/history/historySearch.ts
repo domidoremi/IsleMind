@@ -15,14 +15,16 @@ const POSITION_BOOST = 90
 
 type SearchField = keyof typeof FIELD_WEIGHT
 type MessageSearchField = 'message' | 'document' | 'attachment'
-type SearchFieldReader = [Exclude<SearchField, MessageSearchField>, () => string | undefined]
-  | ['model', Generator<void, string>] | ['message', Message]
+type MessageFieldReader = ['message', Message]
   | ['document', Pick<Message, 'id' | 'content'>] | ['attachment', Pick<Message, 'id' | 'content'>]
+type SearchFieldReader = [Exclude<SearchField, MessageSearchField>, () => string | undefined]
+  | ['model', Generator<void, string>] | MessageFieldReader
 type SearchMatch = { preview: string; score: number } & (
   | { field: MessageSearchField; messageId: string }
   | { field: Exclude<SearchField, MessageSearchField>; messageId?: never }
 )
 export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
+export type ConversationMessageMatch = { messageId: string; field: MessageSearchField; preview: string }
 type SearchProvider = Pick<AIProvider, 'name' | 'type' | 'modelAliases' | 'modelConfigs'>
 
 const FIELD_LABEL: Record<SearchField, string> = {
@@ -90,6 +92,27 @@ export function compareHistorySearchResults(a: HistorySearchResult, b: HistorySe
   return b.score - a.score || b.conversation.updatedAt - a.conversation.updatedAt
 }
 
+/** Keep one visible excerpt per message in the order used for chat navigation. */
+export function* scanConversationMessageMatches(messages: readonly Message[], normalizedQuery: string,
+  translate: UserFacingErrorTranslate,
+): Generator<void, ConversationMessageMatch[]> {
+  if (!normalizedQuery) return []
+  const matches: ConversationMessageMatch[] = []
+  for (const message of messages) {
+    for (const [field, source] of messageFields(message)) {
+      const text = field === 'message' ? (yield* scanHistoryMessageText(source, translate)) : source.content
+      const match = yield* scanHistoryTextMatch(text, normalizedQuery)
+      // Short fields may finish without yielding, even across thousands of matches.
+      yield
+      if (match) {
+        matches.push({ messageId: message.id, field, preview: match.preview })
+        break
+      }
+    }
+  }
+  return matches
+}
+
 function* scanConversation(fields: Iterable<SearchFieldReader>, query: string,
   translate: UserFacingErrorTranslate,
 ): Generator<void, SearchMatch | undefined> {
@@ -137,7 +160,7 @@ function* conversationFields(conversation: Conversation, provider: SearchProvide
   for (let index = recentStart - 1; index >= firstEnd; index--) yield* messageFields(messages[index])
 }
 
-function* messageFields(message: Message): Generator<SearchFieldReader> {
+function* messageFields(message: Message): Generator<MessageFieldReader> {
   yield ['message', message]
   for (const attachment of message.attachments ?? []) {
     const snapshot = attachment.textSnapshot

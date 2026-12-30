@@ -26,6 +26,7 @@ import { MessageBubble } from './MessageBubble'
 import { useChatMessageSpeech } from './useChatMessageSpeech'
 import { AnswerVersionNavigator } from './AnswerVersionNavigator'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
+import type { ChatMessageFocusTarget } from './chatMessageFocus'
 import {
   assertReplyAttachmentsAvailable, ConversationAttachmentUnavailableError,
   conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup,
@@ -52,6 +53,7 @@ export interface ChatActiveMessageItemProps {
   onRevealDisplayedAttempt?: (messageId: string) => boolean
   answerBusy?: boolean
   linkedMessage?: Message
+  searchMatch?: ChatMessageFocusTarget['match']
   onDismissLink?: () => void
   index: number
   motion: MotionIntensity
@@ -86,6 +88,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   onRevealDisplayedAttempt,
   answerBusy = false,
   linkedMessage,
+  searchMatch,
   onDismissLink,
   index,
   motion,
@@ -292,7 +295,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       transition={{ type: 'timing', duration: isRewinding && motion === 'full' ? 160 : 1 }}
       style={{ width: '100%' }}
     >
-      {linkedMessage && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id}
+      {linkedMessage && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id} match={searchMatch}
         canSelect={message.id !== selectedMessage.id && message.status === 'done'} disabled={answerBusy || multiSelectActive}
         dismissDisabled={multiSelectActive && message.id !== selectedMessage.id}
         onSelect={() => void selectAnswer(message)} onDismiss={() => { setPreview(undefined); onDismissLink() }} /> : null}

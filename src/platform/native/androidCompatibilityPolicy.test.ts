@@ -30,7 +30,8 @@ describe('Android compatibility policy', () => {
       showOptions: true,
       keyboardVisible: true,
     })).toEqual({ action: 'close-workspace-review', handled: true })
-    expect(resolveAndroidBackAction({ keyboardVisible: true })).toEqual({ action: 'dismiss-keyboard', handled: true })
+    expect(resolveAndroidBackAction({ keyboardVisible: true, messageSearchOpen: true })).toEqual({ action: 'dismiss-keyboard', handled: true })
+    expect(resolveAndroidBackAction({ messageSearchOpen: true, canNavigateUp: true })).toEqual({ action: 'close-message-search', handled: true })
     expect(resolveAndroidBackAction({ canNavigateUp: true })).toEqual({ action: 'navigate-up', handled: true })
     expect(resolveAndroidBackAction({})).toEqual({ action: 'exit', handled: false })
   })

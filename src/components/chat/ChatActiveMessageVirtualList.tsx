@@ -139,10 +139,10 @@ export function ChatActiveMessageVirtualList({
   }), [messageListLayout.horizontalPadding, messageListLayout.readingColumnMaxWidth])
   const messageListRenderExtraData = useMemo(() => ({
     feed: messageListExtraData,
-    focus: messageFocus?.target?.message.id,
+    focus: messageFocus?.target?.key,
     providerId: provider?.id ?? null,
     modelId: conversation.model,
-  }), [conversation.model, messageListExtraData, provider?.id, messageFocus?.target?.message.id])
+  }), [conversation.model, messageListExtraData, provider?.id, messageFocus?.target?.key])
 
   return (
     <FlashList indicatorStyle={scrollIndicatorStyle}
@@ -206,7 +206,8 @@ export function ChatActiveMessageVirtualList({
             ? revealDisplayedAttempt : undefined}
           answerBusy={answerBusy}
           linkedMessage={messageFocus?.target?.rowId === message.id ? messageFocus.target.message : undefined}
-          onDismissLink={messageFocus?.dismiss}
+          searchMatch={messageFocus?.target?.rowId === message.id ? messageFocus.target.match : undefined}
+          onDismissLink={messageFocus?.target?.match && messageFocus.target.rowId !== message.id ? undefined : messageFocus?.dismiss}
           index={index}
           motion={messageListMotion}
           viewportHeight={viewportHeight}

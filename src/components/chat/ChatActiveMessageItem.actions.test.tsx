@@ -53,7 +53,9 @@ jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group,
     <Pressable accessibilityRole="button" accessibilityLabel="Stop answer" onPress={onStop} />
   </>
 } }))
-jest.mock('./ChatMessageFocusNotice', () => ({ ChatMessageFocusNotice: () => null }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
+jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak,
   onContinueWorkArtifact, onContinueAgentWorkflow, onPrepareAndroidUndo }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
@@ -127,6 +129,26 @@ function answerSelectionFixture() {
   input.props.answerGroup = { rootId: 'answer', messages: source.messages.slice(1), selected }
   return input
 }
+
+it('distinguishes a search excerpt from a deep link without changing the selected reply or the composer', async () => {
+  const { props } = answerSelectionFixture()
+  const initial = props.answerGroup!.messages[0]
+  const match = { messageId: initial.id, field: 'message' as const, preview: 'Retained answer' }
+  const view = await render(<ChatActiveMessageItem {...props} linkedMessage={initial} searchMatch={match} />)
+  expect(view.getByTestId('chat-message-answer')).toBeVisible()
+  expect(view.getByText('conversation.searchMatchMessage · Retained answer')).toBeVisible()
+  expect(view.getByText('chat.findInChat.otherVersion')).toBeVisible()
+  expect(view.queryByText('messageFocus.useVersion')).toBeNull()
+  await view.rerender(<ChatActiveMessageItem {...props} linkedMessage={initial} />)
+  expect(view.queryByText('chat.findInChat.otherVersion')).toBeNull()
+  expect(view.getByText('messageFocus.preview')).toBeVisible()
+  expect(view.getByText('messageFocus.useVersion')).toBeVisible()
+  await view.rerender(<ChatActiveMessageItem {...props} />)
+  expect(view.getByTestId('chat-message-version')).toBeVisible()
+  expect(view.queryByTestId('chat-linked-message')).toBeNull()
+  expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
+  expect(props.onApplyStarter).not.toHaveBeenCalled()
+})
 
 it.each([
   ['artifact', continueChatMessageWorkArtifact], ['workflow', continueChatAgentWorkflow], ['undo', prepareAndroidUndoDraft],

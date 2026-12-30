@@ -1,12 +1,12 @@
 import { act, renderHook } from '@testing-library/react-native'
-import { AppState, Platform } from 'react-native'
+import { AppState, BackHandler, Keyboard, Platform } from 'react-native'
 
 import { st } from '@/i18n/service'
 import { recoverStaleConversationMessages } from '@/presentation/features/conversations/conversationControlCommand'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 
-import { useChatWorkspaceConversationRecovery } from './chatWorkspaceLifecycleState'
+import { useChatWorkspaceConversationRecovery, useChatWorkspaceOverlayNavigation } from './chatWorkspaceLifecycleState'
 
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ recoverStaleConversationMessages: jest.fn() }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: require('zustand').create(() => ({ setError: jest.fn() })) }))
@@ -24,6 +24,31 @@ beforeEach(() => {
 })
 
 afterEach(() => jest.restoreAllMocks())
+
+it('locks pager gestures during search and handles Android back before leaving the conversation', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => undefined)
+  const listener = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const close = jest.fn(), navigate = jest.fn(), setPagerGestureLocked = jest.fn()
+  const props = { active: true, keyboardVisible: true, composerPanel: null, intentDraft: null, showOptions: false,
+    workspaceReviewOpen: false, onCloseWorkspaceReview: jest.fn(), setShowOptions: jest.fn(), setComposerPanel: jest.fn(),
+    setIntentDraft: jest.fn(), onCloseMessageSearch: close, onUnhandledAndroidBack: navigate, setPagerGestureLocked }
+  const { result, rerender } = await renderHook(useChatWorkspaceOverlayNavigation, { initialProps: props })
+  const back = () => act(() => { expect(listener.mock.calls.at(-1)![1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true) })
+  await back()
+  expect(dismiss).toHaveBeenCalledTimes(1)
+  expect(close).not.toHaveBeenCalled()
+  await rerender({ ...props, keyboardVisible: false })
+  expect(result.current.overlayLocked).toBe(true)
+  expect(setPagerGestureLocked).toHaveBeenLastCalledWith(true)
+  await back()
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(navigate).not.toHaveBeenCalled()
+  await rerender({ ...props, keyboardVisible: false, onCloseMessageSearch: undefined })
+  expect(setPagerGestureLocked).toHaveBeenLastCalledWith(false)
+  await back()
+  expect(navigate).toHaveBeenCalledTimes(1)
+})
 
 async function resume() {
   const [, notify] = appState.mock.calls[appState.mock.calls.length - 1]

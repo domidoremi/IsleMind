@@ -58,6 +58,7 @@ export interface AndroidBackActionInput {
   composerPanelOpen?: boolean
   intentDraftPresent?: boolean
   keyboardVisible?: boolean
+  messageSearchOpen?: boolean
   canNavigateUp?: boolean
 }
 
@@ -67,6 +68,7 @@ export type AndroidBackAction =
   | 'close-composer-panel'
   | 'restore-intent-draft'
   | 'dismiss-keyboard'
+  | 'close-message-search'
   | 'navigate-up'
   | 'exit'
 
@@ -177,6 +179,7 @@ export function resolveAndroidBackAction(
   if (input.composerPanelOpen) return { action: 'close-composer-panel', handled: true }
   if (input.intentDraftPresent) return { action: 'restore-intent-draft', handled: true }
   if (input.keyboardVisible) return { action: 'dismiss-keyboard', handled: true }
+  if (input.messageSearchOpen) return { action: 'close-message-search', handled: true }
   if (input.canNavigateUp) return { action: 'navigate-up', handled: true }
   return { action: 'exit', handled: false }
 }

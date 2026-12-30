@@ -1348,6 +1348,18 @@
     }
   },
   "chat": {
+    "findInChat": {
+      "open": "在当前对话中查找",
+      "placeholder": "查找消息、文档或附件名",
+      "position": "第 {{current}} 条，共 {{total}} 条匹配消息",
+      "previous": "上一条匹配消息",
+      "next": "下一条匹配消息",
+      "close": "关闭查找",
+      "pending": "正在查找…",
+      "empty": "没有匹配的消息",
+      "failed": "查找失败",
+      "otherVersion": "这是另一个回复版本。后续对话仍使用已选版本。"
+    },
     "savedDocuments": {
       "title": "已保存文档",
       "hint": "选择文档后，发送时使用最新保存的正文和标题。未保存的编辑不会发送。每条消息最多 6 份，正文合计不超过 48,000 字符。",

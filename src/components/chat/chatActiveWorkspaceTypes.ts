@@ -21,11 +21,13 @@ import type { ModelAccessSettings } from './chatModelSelection'
 import type { ConversationHealth } from './conversationHealth'
 import type { CompressionSummary } from './compressionSummary'
 import type { ComposerKeyboardMotion } from './chatWorkspaceKeyboard'
+import type { ChatMessageSearch } from './useChatMessageSearch'
 
 export interface ChatActiveWorkspaceProps {
   active?: boolean
   focusMessageId?: string
   onDismissMessageFocus?: () => void
+  messageSearch?: ChatMessageSearch
   conversation: Conversation
   display: ConversationDisplay<Message>
   provider: AIProvider | undefined

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { projectConversationDisplay, type ConversationDisplay } from '@/modules/conversations'
 import type { Conversation, Message } from '@/types/chatContracts'
+import type { ChatMessageSearch } from './useChatMessageSearch'
 
 export interface ChatMessageScrollTarget {
   key: string
@@ -13,6 +14,7 @@ export interface ChatMessageFocusTarget extends ChatMessageScrollTarget {
   message: Message
   rowId: string
   index: number
+  match?: ChatMessageSearch['match']
 }
 
 /** A running retry is in its owner's history but still has its own visible row. */
@@ -35,22 +37,32 @@ export function resolveChatMessageFocus(
   return { key: JSON.stringify([conversation.id, messageId]), message, rowId: display.messages[index].id, index }
 }
 
-export function useChatMessageFocus(conversation: Conversation, requestedId?: string, onDismiss?: () => void, display?: ConversationDisplay<Message>) {
-  const key = JSON.stringify([conversation.id, requestedId])
+export function useChatMessageFocus(conversation: Conversation, requestedId?: string, onDismiss?: () => void,
+  display?: ConversationDisplay<Message>, search?: ChatMessageSearch,
+) {
+  const link = JSON.stringify([conversation.id, requestedId])
+  const [dismissedKey, setDismissedKey] = useState<string>()
+  useEffect(() => setDismissedKey(undefined), [link])
+  const closeSearch = search?.bar?.onClose
+  const match = search?.match
+  const id = closeSearch ? match?.messageId : link !== dismissedKey ? requestedId : undefined
+  // Cycling a single result is an explicit request to bring it back into view.
+  const key = closeSearch ? JSON.stringify([conversation.id, 'find', id, search.reveal]) : link
   const latestKey = useRef(key)
   latestKey.current = key
-  const [dismissedKey, setDismissedKey] = useState<string>()
-  useEffect(() => setDismissedKey(undefined), [key])
-  const enabled = Boolean(requestedId && key !== dismissedKey)
-  const target = useMemo(() => enabled && requestedId ? resolveChatMessageFocus(conversation, requestedId, display) : undefined,
-    [conversation.id, conversation.messages, conversation.answerVersionSelections, enabled, requestedId, display])
+  const target = useMemo(() => {
+    const row = id ? resolveChatMessageFocus(conversation, id, display) : undefined
+    return row && match ? { ...row, key, match } : row
+  }, [conversation.id, conversation.messages, conversation.answerVersionSelections, id, display, key, match])
   const dismiss = useCallback(() => {
-    if (!requestedId || latestKey.current !== key) return
+    if (!id || latestKey.current !== key) return
+    if (closeSearch) return closeSearch()
     setDismissedKey(key)
     onDismiss?.()
-  }, [key, onDismiss, requestedId])
-  const scrollTarget: ChatMessageScrollTarget | undefined = target ?? (enabled ? { key: JSON.stringify([key, 'missing']), index: null } : undefined)
-  return { target, scrollTarget, missing: enabled && !target, dismiss }
+  }, [key, onDismiss, id, closeSearch])
+  const missing = !!id && !target && !closeSearch
+  const scrollTarget: ChatMessageScrollTarget | undefined = target ?? (missing ? { key: JSON.stringify([key, 'missing']), index: null } : undefined)
+  return { target, scrollTarget, missing, dismiss }
 }
 
 export type ChatMessageFocus = ReturnType<typeof useChatMessageFocus>

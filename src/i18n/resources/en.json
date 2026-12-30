@@ -1338,6 +1338,18 @@
     }
   },
   "chat": {
+    "findInChat": {
+      "open": "Find in this conversation",
+      "placeholder": "Find messages, documents or file names",
+      "position": "Matching message {{current}} of {{total}}",
+      "previous": "Previous matching message",
+      "next": "Next matching message",
+      "close": "Close search",
+      "pending": "Searching…",
+      "empty": "No matches",
+      "failed": "Search failed",
+      "otherVersion": "You’re previewing another reply. The selected version is still used for follow-ups."
+    },
     "savedDocuments": {
       "title": "Saved documents",
       "hint": "Send uses the latest saved title and body. Unsaved edits stay in the editor. Up to 6 documents and 48,000 characters per message.",

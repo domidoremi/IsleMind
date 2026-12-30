@@ -32,11 +32,12 @@ jest.mock('@shopify/flash-list', () => ({
 }))
 jest.mock('./ChatActiveMessageItem', () => {
   const React = require('react'), { Text, View } = require('react-native')
-  return { ChatActiveMessageItem: React.memo(({ message, activeActionMessageId, motion }: {
-    message: Message; activeActionMessageId: string | null; motion: string
+  return { ChatActiveMessageItem: React.memo(({ message, activeActionMessageId, motion, linkedMessage, searchMatch }: {
+    message: Message; activeActionMessageId: string | null; motion: string; linkedMessage?: Message; searchMatch?: { preview: string }
   }) => {
     mockRowRenders.set(message.id, (mockRowRenders.get(message.id) ?? 0) + 1)
     return React.createElement(View, { testID: 'row-' + message.id },
+      searchMatch ? React.createElement(Text, { testID: 'excerpt-' + message.id }, linkedMessage?.id + ': ' + searchMatch.preview) : null,
       React.createElement(Text, { testID: 'motion-' + message.id }, motion),
       React.createElement(Text, { testID: 'menu-' + message.id }, activeActionMessageId ?? 'closed'))
   }) }
@@ -169,6 +170,24 @@ it('does not seed at the tail when a missing link needs the notice at the top', 
     target: undefined, scrollTarget: { key: 'missing', index: null }, missing: true, dismiss: jest.fn(),
   }} />)
   expect(screen.getByTestId('virtual-list').props.initialScrollIndex).toBeUndefined()
+})
+
+it('moves a single excerpt between rows, including a retained reply in the same visible row', async () => {
+  const props = fixture()
+  const focused = (id: string) => {
+    const target = { ...resolveChatMessageFocus(props.conversation, id)!,
+      match: { messageId: id, field: 'message' as const, preview: 'text' } }
+    return <ChatActiveMessageVirtualList {...props} messageFocus={{ target, scrollTarget: target, missing: false, dismiss: jest.fn() }} />
+  }
+  const view = await render(focused('first-answer'))
+  expect(view.getByTestId('excerpt-selected-answer')).toHaveTextContent('first-answer: text')
+  await view.rerender(focused('stopped-answer'))
+  expect(view.getByTestId('excerpt-selected-answer')).toHaveTextContent('stopped-answer: text')
+  await view.rerender(focused('last-answer'))
+  expect(view.queryByTestId('excerpt-selected-answer')).toBeNull()
+  expect(view.getByTestId('excerpt-last-answer')).toHaveTextContent('last-answer: text')
+  expect(mockRowRenders.get('question')).toBe(1)
+  expect(mockRowRenders.get('follow-up')).toBe(1)
 })
 
 it('changes only the owner row when an answer menu opens, changes or closes', async () => {

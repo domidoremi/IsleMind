@@ -6,15 +6,15 @@ export const userGuide = {
         "id": "chat",
         "slug": "chat",
         "title": "聊天与附件",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
         "anchors": [
           "goal",
           "steps",
           "success",
           "troubleshooting"
         ],
-        "body": "# 聊天与附件\n\n<a id=\"goal\"></a>\n## 完成什么\n\n发送消息并安全使用文件。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 选择或新建会话，检查当前模型。\n\n2. 通过附件入口选文件，发送前核对文件内容和模型是否支持该类型。\n\n3. 需要时停止生成；不同话题可使用新会话。\n\n<a id=\"success\"></a>\n## 成功表现\n\n消息和回复保留在当前会话中；文件解析成功不代表模型一定能理解。\n\n回复上方按实际发生的顺序列出活动。正在进行的阶段会实时更新，成功后切换为完成态文案；未发生的阶段不会补列。点击带箭头的活动可单独展开或收起思考摘要、工具输入、执行结果或搜索结果，不会展开其他活动。仅显示服务商明确提供的可展示思考摘要，不显示内部推理原文。等待确认、失败、停止和跳过不会显示为执行成功；模型请求调用工具也不代表工具已经执行。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n检查格式、大小、权限。附件可能发送给服务商；删除本地会话不删除服务商副本。\n"
+        "body": "# 聊天与附件\n\n<a id=\"goal\"></a>\n## 完成什么\n\n发送消息并安全使用文件。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 选择或新建会话，检查当前模型。\n\n2. 通过附件入口选文件，发送前核对文件内容和模型是否支持该类型。\n\n3. 需要时停止生成；不同话题可使用新会话。\n\n4. 要在当前对话中查找，点顶部的放大镜，输入消息内容、附件名或发送时的文档标题和正文。每条消息只计一次，从最新匹配开始。用上下箭头切换；在网页查找框中也可按 Enter 或 Shift+Enter 切换，按 Esc 关闭。\n\n<a id=\"success\"></a>\n## 成功表现\n\n消息和回复保留在当前会话中；文件解析成功不代表模型一定能理解。\n\n查找只在本机进行。正在生成的回复会在生成结束后加入查找。匹配其他回复版本时只显示预览，不会更改已选版本或输入框中的草稿。\n\n回复上方按实际发生的顺序列出活动。正在进行的阶段会实时更新，成功后切换为完成态文案；未发生的阶段不会补列。点击带箭头的活动可单独展开或收起思考摘要、工具输入、执行结果或搜索结果，不会展开其他活动。仅显示服务商明确提供的可展示思考摘要，不显示内部推理原文。等待确认、失败、停止和跳过不会显示为执行成功；模型请求调用工具也不代表工具已经执行。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n检查格式、大小、权限。附件可能发送给服务商；删除本地会话不删除服务商副本。\n"
       },
       {
         "id": "documents",
@@ -201,16 +201,16 @@ export const userGuide = {
         "id": "chat",
         "slug": "chat",
         "title": "Chat & attachments",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "cb468bb15e4f3efbf9f990677c1d96a08335f2fa92df2364c8448e46a9242152",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "2ef9309279086b3e2097353cd17155561507b3225ba1aa86817cd0f96d5c32ee",
         "anchors": [
           "goal",
           "steps",
           "success",
           "troubleshooting"
         ],
-        "body": "# Chat & attachments\n\n<a id=\"goal\"></a>\n## Outcome\n\nSend messages and use files safely.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Choose or create a conversation and check the current model.\n\n2. Attach a file and review its content and model compatibility before sending.\n\n3. Stop generation if needed; use a new conversation for separate context.\n\n<a id=\"success\"></a>\n## Success\n\nMessages remain in the conversation. Successful parsing does not guarantee model understanding.\n\nActivities above the reply follow the order in which they actually occur. Live labels update to completed wording after success; absent stages are not invented. Tap an activity with an arrow to independently expand or collapse its thinking summary, tool input, execution result, or search result. Only explicitly supplied display summaries are shown, never raw internal reasoning. Awaiting confirmation, failure, stopping, and skipping are not shown as successful execution; a model's tool request does not mean the tool has run.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nCheck format, size, and permissions. Attachments may reach your provider; local deletion does not delete provider copies.\n"
+        "body": "# Chat & attachments\n\n<a id=\"goal\"></a>\n## Outcome\n\nSend messages and use files safely.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Choose or create a conversation and check the current model.\n\n2. Attach a file and review its content and model compatibility before sending.\n\n3. Stop generation if needed; use a new conversation for separate context.\n\n4. Tap the magnifying glass at the top to find messages, attachment names, or document titles and text as they were sent. Each matching message counts once. Start at the newest match and use the up and down arrows to move between matches. In the Web search field, Enter and Shift+Enter also move between matches. Press Esc to close.\n\n<a id=\"success\"></a>\n## Success\n\nMessages remain in the conversation. Successful parsing does not guarantee model understanding.\n\nSearch runs on your device. A reply in progress becomes searchable when it finishes. A match in another reply version opens a preview without changing your selected version or your draft.\n\nActivities above the reply follow the order in which they actually occur. Live labels update to completed wording after success; absent stages are not invented. Tap an activity with an arrow to independently expand or collapse its thinking summary, tool input, execution result, or search result. Only explicitly supplied display summaries are shown, never raw internal reasoning. Awaiting confirmation, failure, stopping, and skipping are not shown as successful execution; a model's tool request does not mean the tool has run.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nCheck format, size, and permissions. Attachments may reach your provider; local deletion does not delete provider copies.\n"
       },
       {
         "id": "documents",
@@ -408,16 +408,16 @@ export const userGuide = {
         "id": "chat",
         "slug": "chat",
         "title": "チャットと添付",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "cb468bb15e4f3efbf9f990677c1d96a08335f2fa92df2364c8448e46a9242152",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "2ef9309279086b3e2097353cd17155561507b3225ba1aa86817cd0f96d5c32ee",
         "anchors": [
           "goal",
           "steps",
           "success",
           "troubleshooting"
         ],
-        "body": "# チャットと添付\n\n<a id=\"goal\"></a>\n## 目的\n\nメッセージとファイルを安全に利用します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. 会話を選ぶか作成し、モデルを確認します。\n\n2. 添付ファイルの内容とモデルの対応形式を確認して送信します。\n\n3. 必要なら生成を停止します。別の文脈には新しい会話を使います。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n会話内にメッセージが残ります。解析成功はモデルの理解を保証しません。\n\n返信の上には、実際に発生した順序で各処理が表示されます。進行中の表示は成功後に完了形へ変わり、発生していない段階は追加されません。矢印のある項目をタップすると、その項目の思考の要約、ツール入力、実行結果、検索結果だけを展開・折りたたみできます。表示用として明示された要約のみを表示し、内部推論の原文は表示しません。確認待ち、失敗、停止、スキップは実行成功として表示されず、モデルによるツールのリクエストも実行済みとは区別されます。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n形式、容量、権限を確認します。添付はサービスへ送信される場合があり、端末での削除ではサービス側のコピーは消えません。\n"
+        "body": "# チャットと添付\n\n<a id=\"goal\"></a>\n## 目的\n\nメッセージとファイルを安全に利用します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. 会話を選ぶか作成し、モデルを確認します。\n\n2. 添付ファイルの内容とモデルの対応形式を確認して送信します。\n\n3. 必要なら生成を停止します。別の文脈には新しい会話を使います。\n\n4. 上部の虫眼鏡をタップすると、会話内のメッセージ、添付ファイル名、送信時の文書のタイトルと本文を検索できます。1 メッセージを 1 件と数え、最新の一致から表示します。上下の矢印で移動できます。Web の検索欄では Enter と Shift+Enter でも移動でき、Esc で閉じます。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n会話内にメッセージが残ります。解析成功はモデルの理解を保証しません。\n\n検索は端末内で行われます。生成中の返信は生成が終わると検索対象になります。別のバージョンの返信が一致した場合はプレビューのみが表示され、選択中のバージョンや入力欄の下書きは変わりません。\n\n返信の上には、実際に発生した順序で各処理が表示されます。進行中の表示は成功後に完了形へ変わり、発生していない段階は追加されません。矢印のある項目をタップすると、その項目の思考の要約、ツール入力、実行結果、検索結果だけを展開・折りたたみできます。表示用として明示された要約のみを表示し、内部推論の原文は表示しません。確認待ち、失敗、停止、スキップは実行成功として表示されず、モデルによるツールのリクエストも実行済みとは区別されます。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n形式、容量、権限を確認します。添付はサービスへ送信される場合があり、端末での削除ではサービス側のコピーは消えません。\n"
       },
       {
         "id": "documents",

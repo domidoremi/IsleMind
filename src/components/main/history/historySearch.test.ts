@@ -3,7 +3,8 @@ import type { AIProvider } from '@/types/providerContracts'
 import { st } from '@/i18n/service'
 import { getModelConfig } from '@/types/modelCatalog'
 import { normalizeSearchText } from '@/utils/text'
-import { createHistoryConversationScanner, type HistorySearchResult } from './historySearch'
+import { createHistoryConversationScanner, scanConversationMessageMatches } from './historySearch'
+import { createHistorySearchScheduler } from './historySearchScheduler'
 
 function thread(messages: Message[], title = 'Project notes'): Conversation {
   return {
@@ -20,7 +21,7 @@ function search(conversation: Conversation, query: string) {
   return collect(createHistoryConversationScanner(normalizeSearchText(query), new Map(), st)([conversation]))
 }
 
-function collect(scan: Generator<void, HistorySearchResult[]>) {
+function collect<Result>(scan: Generator<void, Result>) {
   let yields = 0
   let step = scan.next()
   while (!step.done) {
@@ -38,6 +39,73 @@ function documentMessage(title: string, text: string): Message {
         title, text, updatedAt: 1 } }],
   }
 }
+
+describe('in-conversation message search', () => {
+  it('keeps the first visible match per message in input order, including retained reply versions', () => {
+    const source = documentMessage('Harbor lamp', 'Another harbor lamp')
+    const file = { id: 'file', type: 'pdf' as const, name: 'Harbor Lamp.pdf', uri: '', mimeType: 'application/pdf', size: 12 }
+    const messages = [
+      { ...source, id: 'body', content: 'First harbor\n  LAMP note' },
+      { ...source, id: 'title' },
+      { ...documentMessage('Log', 'Check the harbor lamp'), id: 'snapshot' },
+      { ...source, id: 'file', attachments: [file] },
+      { ...assistant('Stored draft', 'Harbor lamp'), id: 'initial' },
+      { ...assistant('Revised harbor lamp answer'), id: 'revision', answerVersionOf: 'initial' },
+      ...Array.from({ length: 8 }, (_, index) => ({ ...assistant('Unrelated'), id: `recent-${index}` })),
+    ]
+    const scan = scanConversationMessageMatches(messages, normalizeSearchText(' Harbor  lamp '), st)
+    expect(collect(scan).results).toEqual([
+      { messageId: 'body', field: 'message', preview: 'First harbor LAMP note' },
+      { messageId: 'title', field: 'document', preview: 'Harbor lamp' },
+      { messageId: 'snapshot', field: 'document', preview: 'Check the harbor lamp' },
+      { messageId: 'file', field: 'attachment', preview: 'Harbor Lamp.pdf' },
+      { messageId: 'initial', field: 'message', preview: 'Harbor lamp' },
+      { messageId: 'revision', field: 'message', preview: 'Revised harbor lamp answer' },
+    ])
+  })
+
+  it('excludes private assistant text, unselected content, diagnostics, unsent selections and file data', () => {
+    const file = { id: 'file', type: 'text' as const, name: 'Notes', mimeType: 'text/plain', size: 12,
+      uri: 'synthetic-location', base64: 'synthetic-bytes' }
+    const messages: Message[] = [
+      assistant('Public <think>synthetic thought</think> answer'),
+      { ...assistant('Synthetic content', 'Selected response'), id: 'selected' },
+      { ...assistant('{"contextPrompt":"synthetic diagnostic only"}'), id: 'diagnostic' },
+      { ...assistant('See notes'), id: 'sent', role: 'user', attachments: [
+        file, { ...file, id: 'live', savedDocumentId: 'selection', name: 'synthetic unsent title' },
+      ] },
+    ]
+    expect(collect(scanConversationMessageMatches(messages, 'synthetic', st)).results).toEqual([])
+    expect(collect(scanConversationMessageMatches(messages, 'public answer', st)).results).toEqual([
+      { messageId: 'answer', field: 'message', preview: 'Public answer' },
+    ])
+  })
+
+  it('immediately finishes an empty query without reading messages', () => {
+    const messages: Message[] = []
+    Object.defineProperty(messages, 0, { get() { throw new Error('Unexpected message read') } })
+    expect(scanConversationMessageMatches(messages, '', st).next()).toEqual({ done: true, value: [] })
+  })
+
+  it('can cancel within a long message, between attachment names and between short matching messages', async () => {
+    const short: Message = { ...assistant('Harbor'), role: 'user' }
+    const batches: Message[][] = [
+      [{ ...short, content: 'x'.repeat(8192 * 8) }],
+      [{ ...short, content: '', attachments: Array.from({ length: 10 }, (_, index) => ({
+        id: `file-${index}`, type: 'text', name: 'Notes', mimeType: 'text/plain', size: 12, uri: '',
+      })) }],
+      Array.from({ length: 10 }, (_, index) => ({ ...short, id: `short-${index}` })),
+    ]
+    for (const batch of batches) {
+      Object.defineProperty(batch, batch.length, { get() { throw new Error('Scanned past cancellation') } })
+      const controller = new AbortController()
+      const scheduler = createHistorySearchScheduler(controller.signal, { sliceSteps: 2 })
+      const pending = scheduler.scan(scanConversationMessageMatches(batch, 'harbor', st))
+      controller.abort()
+      await expect(pending).resolves.toBeUndefined()
+    }
+  })
+})
 
 describe('sent attachment filenames', () => {
   it.each([

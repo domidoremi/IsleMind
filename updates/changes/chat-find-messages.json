@@ -1,0 +1,43 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-find-messages",
+  "createdAtMs": 1798617391489,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "features",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/chat.md",
+    "docs/user-guide/ja/chat.md",
+    "docs/user-guide/zh-CN/chat.md",
+    "src/components/chat/ChatActiveChromeLayer.tsx",
+    "src/components/chat/ChatActiveMessageItem.tsx",
+    "src/components/chat/ChatActiveMessageVirtualList.tsx",
+    "src/components/chat/ChatMessageFocusNotice.tsx",
+    "src/components/chat/ChatMessageSearchBar.tsx",
+    "src/components/chat/ChatPersistentHeader.tsx",
+    "src/components/chat/ChatWorkspace.tsx",
+    "src/components/chat/FloatingChrome.tsx",
+    "src/components/chat/chatActiveWorkspaceChromeLayerProps.ts",
+    "src/components/chat/chatActiveWorkspaceControllers.ts",
+    "src/components/chat/chatActiveWorkspaceTypes.ts",
+    "src/components/chat/chatMessageFocus.ts",
+    "src/components/chat/chatWorkspaceLifecycleState.ts",
+    "src/components/chat/useChatMessageSearch.ts",
+    "src/components/main/history/historySearch.ts",
+    "src/generated/userGuide.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/platform/native/androidCompatibilityPolicy.ts"
+  ],
+  "texts": {
+    "en": "Find messages, attachment names and document snapshots in the current conversation. Move through matches from the latest one and preview other replies without changing the selected version or your draft.",
+    "zh-CN": "可在当前对话中查找消息、附件名和发送时的文档内容，从最新匹配开始逐条跳转。预览其他回复版本不会更改已选版本或草稿。",
+    "ja": "会話内のメッセージ、添付ファイル名、送信時の文書を検索し、最新の一致から順に移動できます。別の返信をプレビューしても、選択中のバージョンや下書きは変わりません。"
+  }
+}

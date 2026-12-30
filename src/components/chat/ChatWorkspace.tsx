@@ -40,6 +40,7 @@ import { findLatestCompressionSummary, type CompressionSummary } from './compres
 import type { RuntimeRepairIntent } from './RuntimeRepairIntentCard'
 import type { ComposerPanel } from './FloatingComposer'
 import { useChatFloatingChromeState } from './chatFloatingChromeState'
+import { useChatMessageSearch } from './useChatMessageSearch'
 import { ChatSetupWorkspace } from './ChatSetupWorkspace'
 import { ChatActiveWorkspace } from './ChatActiveWorkspace'
 import { ChatWorkspaceReviewSheet } from './ChatWorkspaceReviewSheet'
@@ -190,7 +191,8 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
     : ''
   const compactViewport = windowHeight < 620 || windowWidth < 360
   const mobileChatViewport = windowWidth < 600
-  const keepChromeExpanded = !runtimeConversation || showOptions || !!providerHealth?.code
+  const messageSearch = useChatMessageSearch(runtimeConversation, active, t, focusMessageId)
+  const keepChromeExpanded = !runtimeConversation || showOptions || !!messageSearch?.bar || !!providerHealth?.code
   const {
     chromeCollapsed,
     markChromeActive,
@@ -365,6 +367,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
     composerPanel,
     intentDraft,
     keyboardVisible,
+    onCloseMessageSearch: messageSearch?.bar?.onClose,
     onCloseWorkspaceReview: workspaceReview.sheetProps.onClose,
     onUnhandledAndroidBack: showBack ? goBack : undefined,
     setComposerPanel,
@@ -453,6 +456,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
       active={active}
       focusMessageId={focusMessageId}
       onDismissMessageFocus={onDismissMessageFocus}
+      messageSearch={messageSearch}
       conversation={runtimeConversation}
       display={display}
       provider={provider}

@@ -20,6 +20,7 @@ it.each(CANONICAL_THEME_IDS)('names an empty model control in %s without implyin
     leadingGlyph="conversation" leadingLabel="History" onLeadingPress={jest.fn()} onModelPress={open}
     onNewConversation={jest.fn()} onSettings={jest.fn()} />)
   expect(view.getByTestId('chat-model-title')).toHaveTextContent('chat.selectModel')
+  expect(view.queryByLabelText('chat.findInChat.open')).toBeNull()
   const button = view.getByTestId('chat-model-control')
   expect(button.props.accessibilityLabel).toBe('chat.model: chat.selectModel')
   await fireEvent.press(button)
@@ -36,16 +37,16 @@ it('keeps a real model name and its reviewed accessibility description', async (
 })
 
 it.each(CANONICAL_THEME_IDS)('retains model and action nodes when %s reflows for width and system text size', async family => {
-  const model = jest.fn(), history = jest.fn(), create = jest.fn(), settings = jest.fn(), capacity = jest.fn()
+  const model = jest.fn(), history = jest.fn(), create = jest.fn(), settings = jest.fn(), capacity = jest.fn(), search = jest.fn()
   const title = 'Native Route · 长名称的模型连接'
   const header = (width: number, fontScale: number) => <WorkspaceViewport value={{ width, height: 800, scale: 1, fontScale }}>
     <ChatPersistentHeader themeId={family} colors={getColors('dark', family)} title={title} subtitle="Retained conversation"
       modelAccessibilityLabel={`${title}, available`} leadingGlyph="conversation" leadingLabel="History"
-      onLeadingPress={history} onModelPress={model} onNewConversation={create} onSettings={settings} onContextCapacity={capacity} />
+      onLeadingPress={history} onModelPress={model} onNewConversation={create} onSettings={settings} onContextCapacity={capacity} onSearch={search} />
   </WorkspaceViewport>
   const view = await render(header(900, 1))
   const identity = view.getByTestId('chat-model-control')
-  const actions = ['History', 'chat.contextCapacity.openLabel', 'chat.newConversation', 'settings.title']
+  const actions = ['History', 'chat.findInChat.open', 'chat.contextCapacity.openLabel', 'chat.newConversation', 'settings.title']
   const nodes = actions.map(label => view.getByLabelText(label))
   for (const [width, fontScale] of [[320, 1], [393, 1.6], [900, 1]]) {
     await view.rerender(header(width, fontScale))
@@ -59,5 +60,5 @@ it.each(CANONICAL_THEME_IDS)('retains model and action nodes when %s reflows for
       await fireEvent.press(nodes[index])
     }
   }
-  for (const callback of [model, history, create, settings, capacity]) expect(callback).toHaveBeenCalledTimes(3)
+  for (const callback of [model, history, create, settings, capacity, search]) expect(callback).toHaveBeenCalledTimes(3)
 })

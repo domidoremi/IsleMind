@@ -35,6 +35,7 @@ export interface ChatWorkspaceOverlayNavigationOptions {
   composerPanel: ComposerPanel
   intentDraft: IntentDraft | null
   keyboardVisible: boolean
+  onCloseMessageSearch?: () => void
   onUnhandledAndroidBack?: () => void
   setComposerPanel: Dispatch<SetStateAction<ComposerPanel>>
   setIntentDraft: (draft: IntentDraft | null) => void
@@ -49,10 +50,11 @@ export function resolveWorkspaceOverlayLocked({
   composerPanel,
   intentDraft,
   keyboardVisible,
+  onCloseMessageSearch,
   showOptions,
   workspaceReviewOpen,
-}: Pick<ChatWorkspaceOverlayNavigationOptions, 'composerPanel' | 'intentDraft' | 'keyboardVisible' | 'showOptions' | 'workspaceReviewOpen'>): boolean {
-  return showOptions || !!composerPanel || keyboardVisible || !!intentDraft || workspaceReviewOpen
+}: Pick<ChatWorkspaceOverlayNavigationOptions, 'composerPanel' | 'intentDraft' | 'keyboardVisible' | 'onCloseMessageSearch' | 'showOptions' | 'workspaceReviewOpen'>): boolean {
+  return showOptions || !!composerPanel || keyboardVisible || !!intentDraft || workspaceReviewOpen || !!onCloseMessageSearch
 }
 
 export function useChatWorkspaceConversationRecovery({
@@ -106,6 +108,7 @@ export function useChatWorkspaceOverlayNavigation({
   composerPanel,
   intentDraft,
   keyboardVisible,
+  onCloseMessageSearch,
   onCloseWorkspaceReview,
   onUnhandledAndroidBack,
   setComposerPanel,
@@ -119,6 +122,7 @@ export function useChatWorkspaceOverlayNavigation({
     composerPanel,
     intentDraft,
     keyboardVisible,
+    onCloseMessageSearch,
     showOptions,
     workspaceReviewOpen,
   })
@@ -142,6 +146,7 @@ export function useChatWorkspaceOverlayNavigation({
         composerPanelOpen: !!composerPanel,
         intentDraftPresent: !!intentDraft,
         keyboardVisible,
+        messageSearchOpen: !!onCloseMessageSearch,
         canNavigateUp: !!onUnhandledAndroidBack,
       })
       if (plan.action === 'close-workspace-review') onCloseWorkspaceReview()
@@ -151,6 +156,7 @@ export function useChatWorkspaceOverlayNavigation({
         cancelStreamingIntentDraft({ draft: intentDraft, setIntentDraft })
       }
       if (plan.action === 'dismiss-keyboard') Keyboard.dismiss()
+      if (plan.action === 'close-message-search') onCloseMessageSearch?.()
       if (plan.action === 'navigate-up') onUnhandledAndroidBack?.()
       return plan.handled
     })
@@ -160,6 +166,7 @@ export function useChatWorkspaceOverlayNavigation({
     composerPanel,
     intentDraft,
     keyboardVisible,
+    onCloseMessageSearch,
     onCloseWorkspaceReview,
     onUnhandledAndroidBack,
     setComposerPanel,

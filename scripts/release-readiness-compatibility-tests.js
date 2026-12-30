@@ -80,9 +80,10 @@ function assertPagerReleaseSourceContract() {
   assert.match(chatDeepLinkSource, /showBack[\s\S]*onHistory=\{returnToPreviousSurface\}/, 'active Chat deep links share the same explicit return authority with header and hardware Back')
   assert.match(chatDeepLinkSource, /Platform\.OS !== 'android' \|\| conversation[\s\S]*BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*returnToPreviousSurface\(\)[\s\S]*return true/, 'a missing Chat deep link owns the no-history Android fallback without racing active workspace overlays')
   assert.match(chatWorkspaceSource, /const goBack = useCallback\(\(\) => \{[\s\S]*if \(showBack && onHistory\)[\s\S]*onHistory\(\)[\s\S]*router\.canGoBack\(\)[\s\S]*goHistory\(\)[\s\S]*onUnhandledAndroidBack: showBack \? goBack : undefined/, 'active Chat deep links delegate explicit-origin Back through the workspace overlay controller')
-  assert.match(chatWorkspaceLifecycleSource, /const plan = resolveAndroidBackAction\(\{\s*workspaceReviewOpen,\s*showOptions,\s*composerPanelOpen: !!composerPanel,\s*intentDraftPresent: !!intentDraft,\s*keyboardVisible,\s*canNavigateUp: !!onUnhandledAndroidBack,\s*\}\)/, 'Android Chat Back passes current overlay, keyboard, and route state to the shared policy')
+  assert.match(chatWorkspaceSource, /onCloseMessageSearch: messageSearch\?\.bar\?\.onClose,/, 'only an open message search participates in Android Back')
+  assert.match(chatWorkspaceLifecycleSource, /const plan = resolveAndroidBackAction\(\{\s*workspaceReviewOpen,\s*showOptions,\s*composerPanelOpen: !!composerPanel,\s*intentDraftPresent: !!intentDraft,\s*keyboardVisible,\s*messageSearchOpen: !!onCloseMessageSearch,\s*canNavigateUp: !!onUnhandledAndroidBack,\s*\}\)/, 'Android Chat Back passes current overlay, keyboard, search and route state to the shared policy')
   assert.match(chatWorkspaceLifecycleSource, /if \(plan\.action === 'close-workspace-review'\) onCloseWorkspaceReview\(\)\s*if \(plan\.action === 'close-options'\) setShowOptions\(false\)\s*if \(plan\.action === 'close-composer-panel'\) setComposerPanel\(null\)\s*if \(plan\.action === 'restore-intent-draft' && intentDraft\) \{\s*cancelStreamingIntentDraft\(\{ draft: intentDraft, setIntentDraft \}\)\s*\}/, 'Android Chat Back applies the chosen overlay action and restores interrupted drafts')
-  assert.match(chatWorkspaceLifecycleSource, /if \(plan\.action === 'dismiss-keyboard'\) Keyboard\.dismiss\(\)\s*if \(plan\.action === 'navigate-up'\) onUnhandledAndroidBack\?\.\(\)\s*return plan\.handled/, 'Android Chat Back applies the chosen keyboard or navigation action and respects unhandled Back')
+  assert.match(chatWorkspaceLifecycleSource, /if \(plan\.action === 'dismiss-keyboard'\) Keyboard\.dismiss\(\)\s*if \(plan\.action === 'close-message-search'\) onCloseMessageSearch\?\.\(\)\s*if \(plan\.action === 'navigate-up'\) onUnhandledAndroidBack\?\.\(\)\s*return plan\.handled/, 'Android Chat Back applies the chosen keyboard, search or navigation action and respects unhandled Back')
   assertAndroidChatBackPriority()
   assert.match(sourceRouteSource, /const returnToConversation = useCallback\(\(\) => \{\s*if \(router\.canGoBack\(\)\) \{\s*router\.back\(\)\s*return\s*\}\s*if \(conversationId\) \{\s*router\.replace\(\{ pathname: '\/chat\/\[id\]', params: \{\s*id: encodeDynamicRouteParam\(conversationId\),[\s\S]*?return\s*\}\s*router\.replace\('\/'\)/, 'source details pop an existing stack or return to the encoded conversation identity, with Home as the final fallback')
   assert.match(sourceRouteSource, /BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*returnToConversation\(\)[\s\S]*return true/, 'Android hardware Back uses the same safe source return chain')
@@ -112,6 +113,7 @@ function assertAndroidChatBackPriority() {
     ['composerPanelOpen', 'close-composer-panel'],
     ['intentDraftPresent', 'restore-intent-draft'],
     ['keyboardVisible', 'dismiss-keyboard'],
+    ['messageSearchOpen', 'close-message-search'],
     ['canNavigateUp', 'navigate-up'],
   ]
   const input = Object.fromEntries(priorities.map(([flag]) => [flag, true]))

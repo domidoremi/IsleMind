@@ -15,6 +15,7 @@ type ChatActiveChromeLayerBaseProps = Pick<
   | 'viewportHeight'
   | 'keyboardLift'
   | 'conversation'
+  | 'messageSearch'
   | 'provider'
   | 'providerHealth'
   | 'metrics'
@@ -55,6 +56,7 @@ export function ChatActiveChromeLayer({
   viewportHeight,
   keyboardLift,
   conversation,
+  messageSearch,
   provider,
   providerHealth,
   metrics,
@@ -97,6 +99,7 @@ export function ChatActiveChromeLayer({
       showOptions={showOptions}
       mobileViewport={mobileViewport}
       conversation={conversation}
+      messageSearch={messageSearch}
       provider={provider}
       providerHealth={providerHealth}
       metrics={metrics}
