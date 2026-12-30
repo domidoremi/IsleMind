@@ -5,10 +5,12 @@ export function buildChatActiveControlsLayerProps({
   composerBottomInset,
   keyboardLift,
   messageSelectionController,
+  setMultiSelectBarHeight,
 }: ChatActiveWorkspaceViewProps): ChatActiveControlsLayerProps {
   return {
     composerBottomInset,
     keyboardLift,
     messageSelectionController,
+    onMultiSelectBarHeight: setMultiSelectBarHeight,
   }
 }

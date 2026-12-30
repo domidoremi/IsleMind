@@ -1,0 +1,37 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-selection-document",
+  "createdAtMs": 1798626572412,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "features",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/chat.md",
+    "docs/user-guide/en/documents.md",
+    "docs/user-guide/ja/chat.md",
+    "docs/user-guide/ja/documents.md",
+    "docs/user-guide/zh-CN/chat.md",
+    "docs/user-guide/zh-CN/documents.md",
+    "src/components/chat/ChatActiveControlsLayer.tsx",
+    "src/components/chat/MessageMultiSelectBar.tsx",
+    "src/components/chat/chatActiveWorkspaceControllers.ts",
+    "src/components/chat/chatActiveWorkspaceControlsLayerProps.ts",
+    "src/components/chat/chatMessageSelectionActions.ts",
+    "src/components/chat/chatMessageSelectionState.ts",
+    "src/components/chat/messageSelectionFormatting.ts",
+    "src/generated/userGuide.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json"
+  ],
+  "texts": {
+    "en": "Save selected messages in chat order as an editable local document. The selection toolbar makes room for the last message even when its buttons wrap.",
+    "zh-CN": "可将多选消息按对话顺序保存为本机文档，直接打开编辑。多选工具栏换行时，列表也会留出空间，方便勾选最后一条消息。",
+    "ja": "複数選択したメッセージを会話順に端末の文書に保存し、そのまま編集できます。操作ボタンが折り返しても、最後のメッセージを選べるように表示領域を調整します。"
+  }
+}

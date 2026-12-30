@@ -10,6 +10,9 @@ import en from '@/i18n/resources/en.json'
 import ja from '@/i18n/resources/ja.json'
 import zhCN from '@/i18n/resources/zh-CN.json'
 import { createResponseLifecycle, type ConversationStorePersistencePort } from '@/modules/conversations'
+import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
+import { documentLibrary } from '@/bootstrap/documentLibrary'
+import { useDocumentEditorController } from '@/presentation/features/documents/useDocumentEditorController'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Conversation, Message } from '@/types/chatContracts'
 import * as messageActionCommand from '@/presentation/features/conversations/conversationMessageActionCommand'
@@ -41,6 +44,7 @@ let mockEditing: Promise<void> | undefined
 let mockMotion: 'none' | 'full' = 'none'
 let mockSingleMessageActions = false
 let mockActualMessageBubble = false
+let mockSelectionToolbar = false
 const mockMessageContentRenders = new Map<string, number>()
 const mockTranslate = (key: string) => key
 let mockTranslationInstance: ReturnType<typeof createInstance> | undefined
@@ -49,6 +53,7 @@ const mockJumpToReply = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: { create: jest.fn(), get: jest.fn() } }))
 jest.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }))
 jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
@@ -138,6 +143,7 @@ jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollContr
 jest.mock('@/presentation/layout/WorkspaceViewport', () => ({ useWorkspaceViewport: () => ({ width: 400, height: 800, fontScale: 1 }) }))
 jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useChatActiveWorkspaceControllers } = require('./chatActiveWorkspaceControllers')
+  const { ChatActiveControlsLayer } = require('./ChatActiveControlsLayer')
   const { projectConversationDisplay } = jest.requireActual<typeof import('@/modules/conversations')>('@/modules/conversations')
   const { ChatActiveMessageFeed } = require('./ChatActiveMessageFeed')
   const { buildChatActiveMessageListProps } = require('./chatActiveWorkspaceMessageListProps')
@@ -173,6 +179,7 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
     return <>
       <Text testID="selection-route-active">{String(active)}</Text>
       {mockSingleMessageActions ? <ChatActiveMessageFeed {...feed} /> : null}
+      {mockSelectionToolbar ? <ChatActiveControlsLayer messageSelectionController={selection} composerBottomInset={0} keyboardLift={0} /> : null}
       <Text testID="selected-message-count">{selection.selectedMessages.length}</Text>
       <Text testID="multi-select-active">{String(selection.multiSelectActive)}</Text>
       <Text testID="rewinding-message-count">{selection.rewindingMessageIds.size}</Text>
@@ -243,6 +250,7 @@ beforeEach(() => {
   mockMotion = 'none'
   mockSingleMessageActions = false
   mockActualMessageBubble = false
+  mockSelectionToolbar = false
   mockMessageContentRenders.clear()
   jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
@@ -452,6 +460,63 @@ it.each((['copy', 'export'] as const).flatMap(action =>
     releaseConversationStorePersistence(persistence)
     useChatStore.setState(previous, true)
     mockTranslationInstance = undefined
+  }
+}, 15000)
+
+it('opens only the confirmed local copy in the editor, preserving the adopted answer and chat', async () => {
+  mockSingleMessageActions = mockActualMessageBubble = mockSelectionToolbar = true
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages.push(
+    { id: 'old-answer', role: 'assistant', content: 'Earlier attempt', timestamp: 2, status: 'cancelled',
+      citations: [{ id: 'ref', type: 'knowledge', title: 'Private source name' }] },
+    { id: 'selected-answer', role: 'assistant', content: 'Adopted answer', timestamp: 3, status: 'done', answerVersionOf: 'old-answer' },
+  )
+  const original = JSON.stringify(source)
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async () => source, saveRecord: jest.fn(), loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+    deleteRecord: jest.fn(), replaceRecords: jest.fn(), readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  let saved: SavedDocument | undefined
+  jest.mocked(documentLibrary.create).mockImplementationOnce(async draft => {
+    saved = { ...draft, schema: SAVED_DOCUMENT_SCHEMA, id: 'excerpt%2Fone', revision: 'r1', createdAt: 4, updatedAt: 4 }
+    return saved
+  })
+  jest.mocked(documentLibrary.get).mockImplementation(async id => saved?.id === id ? saved : undefined)
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const context = getMockContext({ ...routes, 'documents/edit': () => {
+      const { draft } = useDocumentEditorController(documentLibrary)
+      return draft ? <Text testID="saved-excerpt">{draft.body}</Text> : null
+    } })
+    view = await render(<ExpoRoot context={context} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByText('answerVersions.attempts'))
+    await fireEvent.press(view.getByText(/^answerVersions.attempt ·/))
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    await fireEvent.press(within(view.getByTestId('chat-message-old-answer')).getByRole('checkbox'))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.saveSelectionDocumentLabel' }))
+    expect(view.getByText('messageBubble.saveSelectionConfirmMessage')).toBeVisible()
+    expect(documentLibrary.create).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+    const excerpt = await view.findByTestId('saved-excerpt')
+    expect(excerpt).toHaveTextContent(/Retained source text.*Earlier attempt$/)
+    expect(excerpt).not.toHaveTextContent(/Adopted answer|Private source name/)
+    expect(documentLibrary.create).toHaveBeenCalledTimes(1)
+    expect(Object.keys(jest.mocked(documentLibrary.create).mock.calls[0][0]).sort()).toEqual(['body', 'title'])
+    expect(jest.mocked(documentLibrary.get).mock.calls[0][0]).toBe('excerpt%2Fone')
+    await act(() => router.back())
+    expect(view.getByTestId('multi-select-active')).toHaveTextContent(/^false$/)
+    expect(JSON.stringify(useChatStore.getState().conversations[0])).toBe(original)
+    for (const operation of [persistence.saveRecord, mockApplyStarter, Clipboard.setStringAsync, Sharing.shareAsync, FileSystem.writeAsStringAsync]) {
+      expect(operation).not.toHaveBeenCalled()
+    }
+  } finally {
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
   }
 }, 15000)
 

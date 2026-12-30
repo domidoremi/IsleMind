@@ -1,50 +1,62 @@
 import { useSyncExternalStore } from 'react'
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 
 import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIcon'
-import { IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites } from '@/platform/native/clipboard'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 
-const MESSAGE_MULTI_SELECT_COMPACT_WIDTH = 380
+const MESSAGE_MULTI_SELECT_MAX_WIDTH = 560
+export const MESSAGE_MULTI_SELECT_MIN_HEIGHT = 62
+export const MESSAGE_MULTI_SELECT_GAP = 8
 
 export function MessageMultiSelectBar({
   count,
   bottomOffset,
   exportPending = false,
+  saveDocumentPending = false,
+  onLayoutHeight,
   onCancel,
   onCopy,
   onExport,
+  onSaveDocument,
   onDelete,
 }: {
   count: number
   bottomOffset: number
   exportPending?: boolean
+  saveDocumentPending?: boolean
+  onLayoutHeight?: (height: number) => void
   onCancel: () => void
   onCopy: () => void
   onExport: () => void
+  onSaveDocument?: () => void
   onDelete: () => void
 }) {
   const { colors, isLiquidGlass } = useAppTheme()
   const { t } = useTranslation()
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
-  const { width } = useWindowDimensions()
-  const compact = width < MESSAGE_MULTI_SELECT_COMPACT_WIDTH
+  const { width, fontScale } = useWorkspaceViewport()
+  const compact = onSaveDocument
+    ? Math.min(width, MESSAGE_MULTI_SELECT_MAX_WIDTH) / Math.max(1, fontScale) < 440
+    : width < 380
   const surface = isLiquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.base
   const border = isLiquidGlass ? colors.ui.actionBar.border : colors.ui.semantic.chrome.border
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: bottomOffset, zIndex: 48, paddingHorizontal: 14 }}>
+    <View pointerEvents="box-none" onLayout={event => onLayoutHeight?.(Math.ceil(event.nativeEvent.layout.height))}
+      style={{ position: 'absolute', left: 0, right: 0, bottom: bottomOffset, zIndex: 48, paddingHorizontal: 14 }}>
       <View
         accessibilityRole="toolbar"
         accessibilityLabel={t('messageBubble.multiSelectToolbar', { count })}
         style={{
-          maxWidth: 560,
+          maxWidth: MESSAGE_MULTI_SELECT_MAX_WIDTH,
           alignSelf: 'center',
           width: '100%',
-          minHeight: 62,
+          minHeight: MESSAGE_MULTI_SELECT_MIN_HEIGHT,
           borderRadius: Math.min(colors.ui.radius.panel, 8),
           paddingHorizontal: 8,
           paddingVertical: 8,
@@ -63,10 +75,14 @@ export function MessageMultiSelectBar({
             {t('messageBubble.multiSelectCount', { count })}
           </Text>
         </View>
-        <View testID="message-multi-select-actions" style={{ flexDirection: 'row', flex: compact ? undefined : 1, width: compact ? '100%' : undefined, minWidth: 0, gap: 6 }}>
+        <View testID="message-multi-select-actions" style={{ flexDirection: 'row', flexWrap: 'wrap',
+          flex: compact ? undefined : 1, width: compact ? '100%' : undefined, minWidth: 0, gap: 6 }}>
           <MessageSelectionAction label={t('common.copy')} icon="copy" pending={copyPending} onPress={onCopy} />
           <MessageSelectionAction label={t('messageBubble.export')} icon="download" pending={copyPending || exportPending} onPress={onExport} />
-          <MessageSelectionAction label={t('common.delete')} icon="delete" danger onPress={onDelete} />
+          {onSaveDocument ? <MessageSelectionAction label={t('messageBubble.saveSelectionDocument')} icon="file-json"
+            accessibilityLabel={t('messageBubble.saveSelectionDocumentLabel')} pending={saveDocumentPending} onPress={onSaveDocument} /> : null}
+          <MessageSelectionAction label={t('common.delete')} icon="delete" danger
+            disabled={!!onSaveDocument && saveDocumentPending} onPress={onDelete} />
           <MessageSelectionAction label={t('common.cancel')} icon="close" onPress={onCancel} />
         </View>
       </View>
@@ -74,7 +90,15 @@ export function MessageMultiSelectBar({
   )
 }
 
-function MessageSelectionAction({ label, icon, danger = false, pending = false, onPress }: { label: string; icon: AppIconName; danger?: boolean; pending?: boolean; onPress: () => void }) {
+function MessageSelectionAction({ label, accessibilityLabel = label, icon, danger = false, pending = false, disabled = false, onPress }: {
+  label: string
+  accessibilityLabel?: string
+  icon: AppIconName
+  danger?: boolean
+  pending?: boolean
+  disabled?: boolean
+  onPress: () => void
+}) {
   const { colors, isLiquidGlass } = useAppTheme()
   const foreground = danger ? colors.ui.tone.danger.foreground : colors.textSecondary
   const background = danger ? colors.ui.tone.danger.background : isLiquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
@@ -83,13 +107,15 @@ function MessageSelectionAction({ label, icon, danger = false, pending = false, 
     <IslePressable
       haptic
       accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: pending, busy: pending }}
-      disabled={pending}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled: disabled || pending, busy: pending }}
+      disabled={disabled || pending}
       onPress={onPress}
       style={{
-        minWidth: 54,
-        height: 44,
+        minWidth: ISLE_MIN_TOUCH_TARGET,
+        minHeight: ISLE_MIN_TOUCH_TARGET,
+        paddingVertical: 4,
+        paddingHorizontal: 2,
         borderRadius: colors.ui.radius.controlMiddle,
         alignItems: 'center',
         justifyContent: 'center',
@@ -97,11 +123,12 @@ function MessageSelectionAction({ label, icon, danger = false, pending = false, 
         backgroundColor: background,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: border,
-        flex: 1,
+        flexGrow: 1,
+        flexShrink: 1,
       }}
     >
       <AppIcon name={icon} color={foreground} size={14} strokeWidth={appIconStroke.strong} />
-      <Text numberOfLines={1} style={{ color: foreground, fontSize: 9.5, lineHeight: 11, fontWeight: '800', includeFontPadding: false }}>
+      <Text style={{ color: foreground, fontSize: 9.5, lineHeight: 11, fontWeight: '800', textAlign: 'center', includeFontPadding: false }}>
         {label}
       </Text>
     </IslePressable>

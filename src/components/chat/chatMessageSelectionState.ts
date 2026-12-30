@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
+import { router } from 'expo-router'
 import { Platform } from 'react-native'
 
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
@@ -18,6 +19,7 @@ import {
   copySelectedMessagesToClipboard,
   deleteSelectedMessagesWithConfirmation,
   exportSelectedMessagesMarkdown,
+  saveSelectedMessagesAsDocument,
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
@@ -25,6 +27,7 @@ import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
 import { isMessageSelectable } from './messageSelectionFormatting'
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import {
   getConversationStoreRestoreRevision,
   hasPendingConversationUserTurn,
@@ -227,6 +230,32 @@ export function useChatMessageSelectionController({
     return runExport(() => exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: current.signal }))
   }, [conversation, dialog, language, runExport, selectedMessages, selection, t])
 
+  const { phase: saveDocumentPhase, run: runSaveDocument } = useActionFeedback(selection, 0)
+  const saveSelectedMessagesDocument = useCallback(async () => {
+    const current = committedSelection.current
+    if (current?.snapshot !== selection || current.signal.aborted) return false
+    const ownsChat = captureConversationFeedbackGuard(conversation.id, current.signal)
+    const isCurrent = () => {
+      if (!ownsChat() || committedSelection.current !== current || selectedMessageIds.size !== selectedMessages.length) return false
+      // A store change can precede the React commit that invalidates this selection.
+      const messages = useChatStore.getState().conversations.find(item => item.id === conversation.id)?.messages
+      return !!messages && sameMessages(selectedMessages, messages.filter(message => selectedMessageIds.has(message.id)))
+    }
+    return runSaveDocument(async () => {
+      const id = await saveSelectedMessagesAsDocument({ selectedMessages, dialog, t, language, signal: current.signal, isCurrent })
+      if (!id) return false
+      if (isCurrent()) {
+        clearMessageSelection()
+        try {
+          router.push({ pathname: '/documents/edit', params: { id: encodeURIComponent(id) } })
+        } catch {
+          dialog.toast({ title: t('documents.saved'), message: t('messageBubble.selectionDocumentOpenFailed'), tone: 'amber' })
+        }
+      }
+      return true
+    })
+  }, [clearMessageSelection, conversation.id, dialog, language, runSaveDocument, selectedMessageIds, selectedMessages, selection, t])
+
   const deleteSelectedMessages = useCallback(async () => {
     const current = committedSelection.current
     if (current?.snapshot !== selection) return 0
@@ -280,6 +309,8 @@ export function useChatMessageSelectionController({
     multiSelectActive,
     quoteMessage,
     rewindingMessageIds,
+    saveDocumentPending: saveDocumentPhase === 'pending',
+    saveSelectedMessagesDocument,
     selectedMessageIds,
     selectedMessageSignature,
     selectedMessages,

@@ -7,13 +7,15 @@ import { Platform } from 'react-native'
 
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { downloadBrowserTextFile } from '@/platform/native/browserFileDownload'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
 import { getConversationStoreRestoreRevision, isConversationStoreRestoreBlocked } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { captureDocumentCatalogSave } from '@/presentation/features/documents/useDocumentLibraryViewState'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 import type { ChatContextDraft } from './chatContextDraft'
 import { isUnfinishedReply } from './chatMessageEditState'
-import { buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
+import { buildSelectedMessagesExportFileName, formatSelectedMessagesForDocument, formatSelectedMessagesForExport } from './messageSelectionFormatting'
 
 export type MessageActionDialog = {
   toast: (options: { title: string; message?: string; tone: 'mint' | 'amber' }) => void
@@ -79,6 +81,52 @@ export async function copySelectedMessagesToClipboard({
   }
   dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectCopied', { count: selectedMessages.length }), tone: 'mint' })
   return true
+}
+
+export async function saveSelectedMessagesAsDocument({
+  selectedMessages, dialog, t, language, signal, isCurrent,
+}: {
+  selectedMessages: Message[]
+  dialog: MessageActionDialog
+  t: TFunction
+  language?: string
+  signal: AbortSignal
+  isCurrent: () => boolean
+}): Promise<string | undefined> {
+  if (!isCurrent()) return
+  if (!selectedMessages.length) {
+    dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
+    return
+  }
+  const body = formatSelectedMessagesForDocument(selectedMessages, t, language)
+  if (body === undefined) {
+    dialog.toast({ title: t('messageBubble.selectionDocumentTooLong'), tone: 'amber' })
+    return
+  }
+  const confirmed = await dialog.confirm({
+    title: t('messageBubble.saveSelectionConfirmTitle', { count: selectedMessages.length }),
+    message: t('messageBubble.saveSelectionConfirmMessage'),
+    confirmLabel: t('common.save'),
+    cancelLabel: t('common.cancel'),
+    tone: 'mint',
+    signal,
+  })
+  if (!confirmed || !isCurrent()) return
+  const release = appUpdateActivity.acquireBlocker('chat-selection-document')
+  try {
+    const { documentLibrary } = await import('@/bootstrap/documentLibrary')
+    if (!isCurrent()) return
+    const title = t('messageBubble.selectionDocumentTitle', { time: new Date().toLocaleString(language) })
+    const captureSave = captureDocumentCatalogSave(documentLibrary)
+    // A confirmed write owns its catalog update even if the user has left the chat.
+    const saved = await documentLibrary.create({ title, body })
+    captureSave(saved)
+    return saved.id
+  } catch {
+    if (isCurrent()) dialog.toast({ title: t('messageBubble.selectionDocumentSaveFailed'), tone: 'amber' })
+  } finally {
+    release()
+  }
 }
 
 export async function exportSelectedMessagesMarkdown({

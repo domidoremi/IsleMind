@@ -2,9 +2,9 @@
 id: "documents"
 slug: "documents"
 title: "Documents"
-updatedAt: "2026-09-25"
-reviewedAt: "2026-09-25"
-reviewedSourceHash: "fa8e0cec78f51097eeee6463ce8de767fa63293860030e27d08e09928d38c23f"
+updatedAt: "2026-12-30"
+reviewedAt: "2026-12-30"
+reviewedSourceHash: "aa38741a6696b41d91c2ea2f7e3f6b593f6bb7606eb02787e7be7a9fb86a3732"
 ---
 # Documents
 
@@ -39,7 +39,11 @@ Retain input on save failure and inspect the error. Check privacy and credential
 
 Create a blank document from the library, or turn a finished assistant response into a document draft. Review its title and body, then save. Opening a draft or switching to preview does not acknowledge a successful save.
 
-A document is independent: editing it does not rewrite chat, and deleting the chat does not delete a saved document. Documents created from responses can show their origin and original status. Origin information does not certify accuracy or task success.
+In chat, use Multi-select to check the messages you want, then choose Save and confirm. IsleMind saves the excerpt locally and opens the editor. The excerpt keeps roles, times, visible text and sent attachment names in conversation order. It does not add attachment contents or a source list. If it is too long, save smaller selections. Text is never cut to fit.
+
+Editing a document does not change the chat, and deleting the chat does not delete the saved document. Document backups can include these excerpts. If you are unsure whether a save succeeded, check Documents before trying again.
+
+Documents created from a single assistant response can show its origin and original status. Origin information does not certify accuracy or task success.
 
 Preview does not automatically load remote images. Copying the body copies text without the attached origin records. Check for private information before copying, sharing, or opening external links.
 

@@ -4,6 +4,11 @@ import { Dimensions, Platform } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
+import { router } from 'expo-router'
+import { documentLibrary } from '@/bootstrap/documentLibrary'
+import { DOCUMENT_BODY_LIMIT, SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
+import { useDocumentLibraryViewState } from '@/presentation/features/documents/useDocumentLibraryViewState'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import {
@@ -34,6 +39,8 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) =>
 jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
+jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: { create: jest.fn() } }))
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'synthetic-export' }))
 jest.mock('expo-linking', () => ({ createURL: () => 'islemind://chat' }))
 jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
@@ -72,6 +79,125 @@ describe('selection reconciliation with current messages', () => {
       t: (key: string) => key,
     } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
   }
+
+  describe('saving a selection to Documents', () => {
+    const reply: Message = { ...retained, role: 'assistant', content: 'Selected answer' }
+    const other: Message = { ...reply, id: 'stream', status: 'streaming', content: 'Unselected' }
+    const saved: SavedDocument = { id: 'excerpt%2Fone', title: 'Excerpt', body: 'Text', schema: SAVED_DOCUMENT_SCHEMA,
+      createdAt: 1, updatedAt: 1, revision: 'saved' }
+    beforeEach(() => {
+      jest.mocked(documentLibrary.create).mockReset()
+      jest.mocked(router.push).mockReset()
+    })
+    const setup = async (first: Message = mockUser) => {
+      const conversation = { ...mockConversation, messages: [first, reply, other] }
+      const options = optionsFor(conversation)
+      const confirm = jest.mocked(options.dialog.confirm)
+      useChatStore.setState({ conversations: [conversation] })
+      const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+      await act(() => view.result.current.startMessageMultiSelect(reply))
+      await act(() => view.result.current.toggleSelectedMessage(first))
+      return { ...view, options, conversation, confirm }
+    }
+
+    it('accepts only one save in chat order through unrelated streaming updates', async () => {
+      const { options, conversation, confirm, result, rerender } = await setup()
+      let accept!: (value: boolean) => void
+      confirm.mockReturnValue(new Promise(resolve => { accept = resolve }))
+      jest.mocked(documentLibrary.create).mockResolvedValueOnce(saved)
+      const save = result.current.saveSelectedMessagesDocument
+      let first!: Promise<boolean>, duplicate!: Promise<boolean>
+      await act(() => { first = save(); duplicate = save() })
+      expect(await duplicate).toBe(false)
+      expect(result.current.saveDocumentPending).toBe(true)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(documentLibrary.create).not.toHaveBeenCalled()
+      const current = { ...conversation, messages: [mockUser, reply, { ...other, content: 'Updated stream' }] }
+      useChatStore.setState({ conversations: [current] })
+      await rerender({ ...options, conversation: current })
+      await act(async () => { accept(true); expect(await first).toBe(true) })
+      expect(documentLibrary.create).toHaveBeenCalledTimes(1)
+      expect(documentLibrary.create).toHaveBeenCalledWith({
+        title: 'messageBubble.selectionDocumentTitle', body: expect.stringMatching(/Draft[\s\S]*Selected answer$/),
+      })
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/documents/edit', params: { id: 'excerpt%252Fone' } })
+      expect(result.current.multiSelectActive).toBe(false)
+      expect(await save()).toBe(false)
+      expect(useChatStore.getState().conversations[0]).toBe(current)
+    })
+
+    it.each(['cancel', 'removed', 'replaced', 'reordered', 'switched', 'reselected', 'language', 'restore'] as const)(
+      'does not save when confirmation loses its original selection (%s)', async change => {
+        const { options, conversation, confirm, result, rerender } = await setup()
+        let accept!: (value: boolean) => void
+        confirm.mockReturnValue(new Promise(resolve => { accept = resolve }))
+        let saving!: Promise<boolean>
+        await act(() => { saving = result.current.saveSelectedMessagesDocument() })
+        expect(confirm).toHaveBeenCalledTimes(1)
+        if (change === 'removed' || change === 'replaced' || change === 'reordered') {
+          const messages = change === 'removed' ? [mockUser] : change === 'replaced' ? [mockUser, { ...reply }] : [reply, mockUser]
+          // The store has changed but React has not received the new rows yet.
+          useChatStore.setState({ conversations: [{ ...conversation, messages }] })
+        }
+        if (change === 'switched') useChatStore.setState({ currentId: 'elsewhere' })
+        if (change === 'reselected') await act(() => result.current.startMessageMultiSelect(mockUser))
+        if (change === 'language') await rerender({ ...options, language: 'ja' })
+        if (change === 'restore') await duringPausedRestore(() => expect(confirm.mock.calls[0][0].signal?.aborted).toBe(true))
+        await act(async () => { accept(change !== 'cancel'); expect(await saving).toBe(false) })
+        expect(documentLibrary.create).not.toHaveBeenCalled()
+        expect(router.push).not.toHaveBeenCalled()
+        expect(options.dialog.toast).not.toHaveBeenCalled()
+        if (change === 'cancel') expect(result.current.selectedMessages).toEqual([mockUser, reply])
+      },
+    )
+
+    it('refuses an oversized excerpt rather than saving a truncated document', async () => {
+      const { options, confirm, result } = await setup({ ...mockUser, content: 'a'.repeat(DOCUMENT_BODY_LIMIT) })
+      await act(async () => { expect(await result.current.saveSelectedMessagesDocument()).toBe(false) })
+      expect(confirm).not.toHaveBeenCalled()
+      expect(options.dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.selectionDocumentTooLong', tone: 'amber' })
+      expect(documentLibrary.create).not.toHaveBeenCalled()
+      expect(result.current.selectedMessageIds.size).toBe(2)
+    })
+
+    it('retains the selection on a failed write and never repeats a save if navigation fails', async () => {
+      const { options, confirm, result } = await setup()
+      confirm.mockResolvedValue(true)
+      jest.mocked(documentLibrary.create).mockRejectedValueOnce(new Error('write')).mockResolvedValueOnce(saved)
+      await act(async () => { expect(await result.current.saveSelectedMessagesDocument()).toBe(false) })
+      expect(options.dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.selectionDocumentSaveFailed', tone: 'amber' })
+      expect(router.push).not.toHaveBeenCalled()
+      expect(result.current.selectedMessages).toEqual([mockUser, reply])
+      expect(result.current.saveDocumentPending).toBe(false)
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      jest.mocked(router.push).mockImplementationOnce(() => { throw new Error('navigation') })
+      await act(async () => { expect(await result.current.saveSelectedMessagesDocument()).toBe(true) })
+      expect(result.current.multiSelectActive).toBe(false)
+      expect(options.dialog.toast).toHaveBeenLastCalledWith({
+        title: 'documents.saved', message: 'messageBubble.selectionDocumentOpenFailed', tone: 'amber',
+      })
+      expect(documentLibrary.create).toHaveBeenCalledTimes(2)
+    })
+
+    it('finishes an accepted write in the catalog without taking over the next screen', async () => {
+      const { options, confirm, result, unmount } = await setup()
+      confirm.mockResolvedValue(true)
+      let finish!: (value: SavedDocument) => void
+      jest.mocked(documentLibrary.create).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      let saving!: Promise<boolean>
+      await act(() => { saving = result.current.saveSelectedMessagesDocument() })
+      expect(documentLibrary.create).toHaveBeenCalledTimes(1)
+      await unmount()
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+      finish({ ...saved, id: 'late' })
+      expect(await saving).toBe(true)
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      expect(router.push).not.toHaveBeenCalled()
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      const catalog = await renderHook(() => useDocumentLibraryViewState(documentLibrary))
+      expect(catalog.result.current.documents[0]).toEqual({ id: 'late', title: 'Excerpt', createdAt: 1, updatedAt: 1 })
+    })
+  })
 
   it.each([false, true])('removes deleted selections and closes an empty toolbar (retain another: %s)', async retainAnother => {
     const conversation = { ...mockConversation, messages: [mockUser, retained] }

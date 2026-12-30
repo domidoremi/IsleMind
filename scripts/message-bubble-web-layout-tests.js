@@ -72,6 +72,44 @@ const originalJs = require.extensions['.js']
 require.extensions['.js'] = (module, filename) => /react-native-markdown-display[\\/]src/.test(filename)
   ? compile(module, filename) : originalJs(module, filename)
 
+async function checkSelectionToolbars(page) {
+  const i18n = require('i18next').createInstance()
+  const languages = ['zh-CN', 'en', 'ja']
+  const resources = Object.fromEntries(languages.map(lang => [lang, { translation: require('../src/i18n/resources/' + lang + '.json') }]))
+  await i18n.init({ lng: languages[0], resources })
+  stubs['react-i18next'] = { useTranslation: () => ({ t: i18n.t, i18n }) }
+  const { MessageMultiSelectBar } = require('../src/components/chat/MessageMultiSelectBar.tsx')
+  const { WorkspaceViewport } = require('../src/presentation/layout/WorkspaceViewport.tsx')
+  const noop = () => {}
+  web.AppRegistry.registerComponent('SelectionLayoutTest', () => () => React.createElement(WorkspaceViewport,
+    { value: { width, height: 568, scale: 1, fontScale: 1 } },
+    React.createElement(web.View, { style: { width, height: 568 } }, React.createElement(MessageMultiSelectBar, {
+      count: 1234, bottomOffset: 120, onCopy: noop, onExport: noop, onSaveDocument: noop, onDelete: noop, onCancel: noop,
+    }))))
+  for (width of [320, 440, 768]) {
+    await page.setViewportSize({ width, height: 568 })
+    for (const language of languages) {
+      await i18n.changeLanguage(language)
+      const { element, getStyleElement } = web.AppRegistry.getApplication('SelectionLayoutTest')
+      const markup = renderToStaticMarkup(element)
+      await page.setContent(`<!doctype html><meta charset="utf-8">${renderToStaticMarkup(getStyleElement())}<body style="margin:0">${markup}</body>`)
+      const toolbar = page.getByRole('toolbar')
+      const actions = toolbar.getByRole('button')
+      const label = `${language}/${width}`
+      assert.equal(await actions.count(), 5, label)
+      assert.equal(await toolbar.getByRole('button', { name: i18n.t('messageBubble.saveSelectionDocumentLabel') }).count(), 1, label)
+      assert.ok(await actions.evaluateAll(buttons => buttons.every(button => {
+        const box = button.getBoundingClientRect()
+        const caption = document.createRange()
+        caption.selectNodeContents(button)
+        return box.width >= 44 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth &&
+          box.top >= 0 && box.bottom <= innerHeight - 120 && [...caption.getClientRects()].every(rect =>
+            rect.left >= box.left - 1 && rect.right <= box.right + 1 && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1)
+      })), `${label}: all five actions fit with their labels above the composer`)
+    }
+  }
+}
+
 async function main() {
   const svgRoot = path.dirname(require.resolve('react-native-svg/package.json'))
   // Metro resolves .web variants automatically; this standalone Node harness does not.
@@ -141,7 +179,8 @@ async function main() {
           `${family}/${width}: activity rows stay within the viewport`)
       }
     }
-    console.log(`PASS ${count} rendered message layouts and 12 completed-reply search-failure disclosures (Chromium; native layout not verified)`)
+    await checkSelectionToolbars(page)
+    console.log(`PASS ${count} rendered message layouts, 12 completed-reply search-failure disclosures and 9 selection toolbars (Chromium; native layout not verified)`)
   } finally { await browser.close() }
 }
 

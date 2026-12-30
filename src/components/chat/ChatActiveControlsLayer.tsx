@@ -1,4 +1,4 @@
-import { MessageMultiSelectBar } from './MessageMultiSelectBar'
+import { MESSAGE_MULTI_SELECT_GAP, MessageMultiSelectBar } from './MessageMultiSelectBar'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 import type { useChatMessageSelectionController } from './chatMessageSelectionState'
 
@@ -10,12 +10,14 @@ export interface ChatActiveControlsLayerProps extends Pick<
   | 'keyboardLift'
 > {
   messageSelectionController: MessageSelectionController
+  onMultiSelectBarHeight?: (height: number) => void
 }
 
 export function ChatActiveControlsLayer({
   composerBottomInset,
   keyboardLift,
   messageSelectionController,
+  onMultiSelectBarHeight,
 }: ChatActiveControlsLayerProps) {
   return (
     <>
@@ -23,10 +25,13 @@ export function ChatActiveControlsLayer({
         <MessageMultiSelectBar
           count={messageSelectionController.selectedMessages.length}
           exportPending={messageSelectionController.exportPending}
-          bottomOffset={composerBottomInset + keyboardLift + 8}
+          saveDocumentPending={messageSelectionController.saveDocumentPending}
+          bottomOffset={composerBottomInset + keyboardLift + MESSAGE_MULTI_SELECT_GAP}
+          onLayoutHeight={onMultiSelectBarHeight}
           onCancel={messageSelectionController.clearMessageSelection}
           onCopy={() => void messageSelectionController.copySelectedMessages()}
           onExport={() => void messageSelectionController.exportSelectedMessages()}
+          onSaveDocument={() => void messageSelectionController.saveSelectedMessagesDocument()}
           onDelete={() => void messageSelectionController.deleteSelectedMessages()}
         />
       ) : null}

@@ -4,7 +4,7 @@ slug: "chat"
 title: "Chat & attachments"
 updatedAt: "2026-12-30"
 reviewedAt: "2026-12-30"
-reviewedSourceHash: "2ef9309279086b3e2097353cd17155561507b3225ba1aa86817cd0f96d5c32ee"
+reviewedSourceHash: "02054fd28eeafe2f7b7320947aa804a89be7be76fa800b133b582c7add6b8d09"
 ---
 # Chat & attachments
 
@@ -25,6 +25,8 @@ Send messages and use files safely.
 3. Stop generation if needed; use a new conversation for separate context.
 
 4. Tap the magnifying glass at the top to find messages, attachment names, or document titles and text as they were sent. Each matching message counts once. Start at the newest match and use the up and down arrows to move between matches. In the Web search field, Enter and Shift+Enter also move between matches. Press Esc to close.
+
+5. To keep several messages together, open a message menu, choose Multi-select, check the messages and tap Save. Confirm to open the [saved document](documents.md#save-and-reuse). Search keeps a checked reply version visible. Uncheck it to preview another matching version of that reply.
 
 <a id="success"></a>
 ## Success

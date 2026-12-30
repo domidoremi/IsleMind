@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { MarkdownIt } from 'react-native-markdown-display'
 
 import { containsSensitiveText, redactSensitiveText } from '@/core'
+import { DOCUMENT_BODY_LIMIT } from '@/modules/documents'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
@@ -105,20 +106,43 @@ function closeMessageCodeFence(body: string): string {
   return `${body}\n${last.markup}`
 }
 
-export function formatSelectedMessagesForExport(
+interface SelectionFormatOptions {
+  includeSources?: boolean
+  language?: string
+}
+
+function* selectedMessageMarkdown(
   messages: Message[],
   t: TFunction,
-  { includeSources = false, language }: { includeSources?: boolean; language?: string } = {},
-): string {
-  return messages.map((message, index) => {
+  { includeSources = false, language }: SelectionFormatOptions,
+): Generator<string> {
+  for (let index = 0; index < messages.length; index++) {
+    if (index) yield '\n\n---\n\n'
+    const message = messages[index]
     const role = messageRoleLabel(message, t)
     const date = new Date(message.timestamp)
     const timestamp = Number.isFinite(date.getTime()) ? date.toLocaleString(language) : '—'
+    yield `## ${index + 1}. ${role} · ${timestamp}\n\n`
     const attachments = formatMessageAttachmentNames(message, t)
     const body = readVisibleChatMessageText(message, t).trim() || (attachments ? '' : t('messageBubble.emptyResponse'))
     const sources = includeSources ? formatMessageSources(message, t) : ''
     const boundedBody = attachments || sources || index < messages.length - 1 ? closeMessageCodeFence(body) : body
     const sections = [boundedBody, attachments, sources.trimStart()].filter(Boolean)
-    return `## ${index + 1}. ${role} · ${timestamp}\n\n${sections.join('\n\n')}`
-  }).join('\n\n---\n\n')
+    yield sections.join('\n\n')
+  }
+}
+
+export function formatSelectedMessagesForExport(messages: Message[], t: TFunction, options: SelectionFormatOptions = {}): string {
+  return [...selectedMessageMarkdown(messages, t, options)].join('')
+}
+
+export function formatSelectedMessagesForDocument(messages: Message[], t: TFunction, language?: string): string | undefined {
+  const parts: string[] = []
+  let remaining = DOCUMENT_BODY_LIMIT
+  for (const part of selectedMessageMarkdown(messages, t, { language })) {
+    if (part.length > remaining) return undefined
+    parts.push(part)
+    remaining -= part.length
+  }
+  return parts.join('')
 }

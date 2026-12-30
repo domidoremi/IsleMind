@@ -3,9 +3,12 @@ import { createInstance, type TFunction } from 'i18next'
 import en from '@/i18n/resources/en.json'
 import ja from '@/i18n/resources/ja.json'
 import zhCN from '@/i18n/resources/zh-CN.json'
+import { DOCUMENT_BODY_LIMIT } from '@/modules/documents'
 import type { Message } from '@/types/chatContracts'
 
-import { buildQuotedMessageDraft, buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
+import {
+  buildQuotedMessageDraft, buildSelectedMessagesExportFileName, formatSelectedMessagesForDocument, formatSelectedMessagesForExport,
+} from './messageSelectionFormatting'
 
 const MarkdownIt = require('markdown-it')
 const i18n = createInstance()
@@ -87,6 +90,7 @@ it('keeps ordinary Copy formatting, response precedence and empty-response behav
   expect(formatSelectedMessagesForExport([{ ...message, citations: [] }], t, { includeSources: true })).toBe(expected)
   expect(formatSelectedMessagesForExport([{ ...message, responseText: '' }], t)).toContain(t('messageBubble.emptyResponse'))
   expect(formatSelectedMessagesForExport([], t, { includeSources: true })).toBe('')
+  expect(formatSelectedMessagesForDocument([], t)).toBe('')
 })
 
 describe('attachment names in selected-message transcripts', () => {
@@ -101,6 +105,39 @@ describe('attachment names in selected-message transcripts', () => {
       { id: 'second-pdf', type: 'pdf', name: '年度资料.pdf', mimeType: 'application/pdf', size: 25, uri: 'https://example.com/private-file' },
     ],
   }
+
+  it('saves the same visible Markdown as Copy without captured sources or attachment contents', () => {
+    const translate = i18n.getFixedT('ja')
+    const messages = [question, { ...message, responseText: '<think>Private thought</think>Public answer [1].' }]
+    const before = JSON.stringify(messages)
+    const text = formatSelectedMessagesForDocument(messages, translate, 'ja')
+    expect(text).toBe(formatSelectedMessagesForExport(messages, translate, { language: 'ja' }))
+    expect(text).toContain('年度资料.pdf')
+    expect(text).toContain('Meeting `notes`')
+    expect(text).toContain('Public answer [1].')
+    expect(text).not.toMatch(/private|local-only|Atlas pilot policy|Legacy content/i)
+    expect(JSON.stringify(messages)).toBe(before)
+  })
+
+  it('counts headings, separators and attachment labels in the document limit without truncating Copy', () => {
+    const last: Message = { ...message, role: 'user', content: 'x', responseText: undefined }
+    const extra = DOCUMENT_BODY_LIMIT - formatSelectedMessagesForExport([question, last], t).length
+    last.content += '文'.repeat(extra - 2) + '🌊'
+    const messages = [question, last]
+    const exact = formatSelectedMessagesForDocument(messages, t)
+    expect(exact).toHaveLength(DOCUMENT_BODY_LIMIT)
+    expect(exact).toBe(formatSelectedMessagesForExport(messages, t))
+
+    last.content += '!'
+    expect(formatSelectedMessagesForDocument(messages, t)).toBeUndefined()
+    expect(formatSelectedMessagesForExport(messages, t)).toHaveLength(DOCUMENT_BODY_LIMIT + 1)
+  })
+
+  it('stops reading subsequent messages as soon as the document is too long', () => {
+    const messages: Message[] = [{ ...question, content: 'x'.repeat(DOCUMENT_BODY_LIMIT) }]
+    Object.defineProperty(messages, 1, { get() { throw new Error('Unexpected later message read') } })
+    expect(formatSelectedMessagesForDocument(messages, t)).toBeUndefined()
+  })
 
   it.each([false, true])('retains names in order without file contents or handles (sources=%s)', includeSources => {
     const before = JSON.stringify(question)

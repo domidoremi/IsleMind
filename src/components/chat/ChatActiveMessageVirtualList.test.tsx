@@ -235,6 +235,7 @@ it.each([false, true])('uses displayed rows for announcements and motion across 
         multiSelectActive: false, editUserMessage: noop, quoteMessage: noop, startMessageMultiSelect: noop, toggleSelectedMessage: noop,
         clearMessageSelection: noop, copyConversationLink: noop, copySelectedMessages: noop,
         deleteSelectedMessages: noop, exportSelectedMessages: noop, exportPending: false, selectedMessages: [],
+        saveSelectedMessagesDocument: noop, saveDocumentPending: false,
       } as Parameters<typeof useChatActiveMessageFeedState>[0]['messageSelectionController'],
     })
     return <ChatActiveMessageVirtualList {...props} conversation={conversation} display={display} feedState={feedState} />

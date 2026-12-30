@@ -8,6 +8,7 @@ import { useChatActiveWorkspaceLayoutState } from './chatActiveWorkspaceLayoutSt
 import { useChatMessageListScrollController } from './chatMessageListScrollState'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
 import { useConversationTaskStatus } from './conversationTaskState'
+import { MESSAGE_MULTI_SELECT_GAP, MESSAGE_MULTI_SELECT_MIN_HEIGHT } from './MessageMultiSelectBar'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 
 export function useChatActiveWorkspaceControllers({
@@ -36,7 +37,9 @@ export function useChatActiveWorkspaceControllers({
   setComposerPanel,
   restoreChrome,
   lastScrollOffset,
-  messageListBottomPadding,
+  composerBottomInset,
+  keyboardLift,
+  messageListBottomPadding: baseMessageListBottomPadding,
   setPagerGestureLocked,
   modelAccessSettings,
 }: ChatActiveWorkspaceProps) {
@@ -50,6 +53,7 @@ export function useChatActiveWorkspaceControllers({
     primaryConversationTaskMessage,
   } = useConversationTaskStatus({ conversation: activeConversation })
   const [chromeHeight, setChromeHeight] = useState(0)
+  const [multiSelectBarHeight, setMultiSelectBarHeight] = useState(0)
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
 
   const activeActions = useChatActiveWorkspaceActions({
@@ -94,6 +98,11 @@ export function useChatActiveWorkspaceControllers({
     visualTopInset,
   })
 
+  // Leave the same gap above and below the floating toolbar, including when its actions wrap.
+  const messageListBottomPadding = messageSelectionController.multiSelectActive
+    ? Math.max(baseMessageListBottomPadding, composerBottomInset + keyboardLift
+        + Math.max(MESSAGE_MULTI_SELECT_MIN_HEIGHT, multiSelectBarHeight) + 2 * MESSAGE_MULTI_SELECT_GAP)
+    : baseMessageListBottomPadding
   const messageListController = useChatMessageListScrollController({
     active,
     focusTarget: messageFocus.scrollTarget,
@@ -123,6 +132,7 @@ export function useChatActiveWorkspaceControllers({
     activeConversationTasks,
     chromeHeight,
     layoutState,
+    messageListBottomPadding,
     messageListController,
     messageSelectionController,
     conversationTasks,
@@ -131,5 +141,6 @@ export function useChatActiveWorkspaceControllers({
     scrollToLatestMessage: messageListController.scrollToLatestMessage,
     setActiveActionMessageId,
     setChromeHeight,
+    setMultiSelectBarHeight,
   }
 }
