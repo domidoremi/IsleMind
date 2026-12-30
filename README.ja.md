@@ -45,12 +45,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.457.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.458.md)
 
 | 識別対象 | バージョン | Android バージョンコード |
 | --- | --- | --- |
 | 更新メタデータの APK 検証候補 | `1.1.2` | `127` |
-| 現在のソース | `1.1.457` | `582` |
+| 現在のソース | `1.1.458` | `583` |
 
 更新メタデータには、この APK 候補の公開日と添付ファイルがまだ記録されていません。実際の公開状況は [v1.1.2 のリリースページ](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2)で確認してください。ソースのバージョン番号は、対応する APK がダウンロード可能であることを示しません。
 

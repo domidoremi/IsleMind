@@ -45,12 +45,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.457.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.458.md)
 
 | Identity | Version | Android version code |
 | --- | --- | --- |
 | APK qualification candidate in update metadata | `1.1.2` | `127` |
-| Current source | `1.1.457` | `582` |
+| Current source | `1.1.458` | `583` |
 
 The update metadata records no publication date or assets for this APK candidate. Check the [v1.1.2 release page](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2) for release details; the source version does not identify an available APK.
 

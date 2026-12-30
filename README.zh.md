@@ -45,12 +45,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.457.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.458.md)
 
 | 标识 | 版本 | Android 版本代码 |
 | --- | --- | --- |
 | 更新元数据中的 APK 验证候选 | `1.1.2` | `127` |
-| 当前源码 | `1.1.457` | `582` |
+| 当前源码 | `1.1.458` | `583` |
 
 更新元数据尚未记录此 APK 候选的发布日期和附件。实际发布情况请查看 [v1.1.2 Release 页面](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2)；源码版本号不代表已有对应 APK 可供下载。
 

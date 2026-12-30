@@ -17,21 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.457",
-  "sourceAndroidVersionCode": 582,
-  "includedThroughCommit": "fdf065ac3c7a646e0be2a64eb82788f171150abe",
+  "sourceVersion": "1.1.458",
+  "sourceAndroidVersionCode": 583,
+  "includedThroughCommit": "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.456",
-    "previousVersionCommit": "5fc085f83f8d27c864a667ae40bfdbb1e2c5af32",
-    "previousIncludedThroughCommit": "b69b988ef0cf1703cefe40c10d2784e38763dd8a",
+    "previousVersion": "1.1.457",
+    "previousVersionCommit": "c9d15a68fd442040fa9e4a6b47ea7bf7305406ba",
+    "previousIncludedThroughCommit": "fdf065ac3c7a646e0be2a64eb82788f171150abe",
     "verifiedLatestPushes": [
-      "5fc085f83f8d27c864a667ae40bfdbb1e2c5af32",
-      "edd2c89d76594cb91f0ab21eae3763e587344a0d",
-      "2b13a2a86650fea3a2d1211aa4fefcde8f48e97e",
-      "fdf065ac3c7a646e0be2a64eb82788f171150abe"
+      "c9d15a68fd442040fa9e4a6b47ea7bf7305406ba",
+      "309117cf117496aba9d8808a56b546f8e0e96a13",
+      "c045d909a7559561dfa434dd011dbe2663a4eb60",
+      "ea3d245ae2005e87ecdf14b0beaf6c88bfa8782f"
     ],
-    "checkpointReason": "用量统计增加按 UTC 日和自然月核对的入口，保持请求详情、分页和导出时段一致，提示无法拆分的整日归档，并修正空区间误计费用。按账期查询的用户价值和数据正确性影响推进源码补丁版本。SQLite 离线测试验证了闰年跨月重试、归档前后汇总及 CSV/JSON，路由、页面、详情、统计服务、三语手册、类型、架构和产品布局检查通过，另在纽约时区复核日历区间。真机、真实浏览器、读屏和服务商账单还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
+    "checkpointReason": "多选消息可直接保存为独立本地文档，减少复制和粘贴，也避免查找切换回复版本或工具栏遮挡造成误选。按聊天与文档的可用性和内容正确性推进补丁版。多选、查找、回复版本、列表、编辑器和路由离线回归、宿主 SQLite 文档持久化、类型、架构、三语手册及移动布局检查通过。用无头 Chrome 检查三种宽度下的三语工具栏与消息气泡。完整浏览器端到端、Android 真机、读屏和真实模型服务还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
