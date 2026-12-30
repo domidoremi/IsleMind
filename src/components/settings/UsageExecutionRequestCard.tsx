@@ -16,9 +16,10 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { UsageRequestDetail } from './UsageRequestDetail'
 
 /** The ledger owns identities and outcomes; the card only presents its recorded sequence. */
-export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
+export function UsageExecutionRequestCard({ request, attempts, dateTimeOptions, onNavigate }: {
   request: UsageRequestSummary
   attempts: readonly UsageRecord[]
+  dateTimeOptions?: Intl.DateTimeFormatOptions
   onNavigate: (href: Href, event: GestureResponderEvent) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -35,7 +36,7 @@ export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
   return <WorkspaceSurface role="task" testID={`usage-request-${identity}`} style={styles.card}>
     <View style={styles.line}>
       <Text accessibilityRole="header" style={[typography.label, { color: statusColor }]}>{usageResultLabel(request.status, t)}</Text>
-      <Text style={[typography.caption, { color: colors.textSecondary }]}>{usageDateTime(request.occurredAt, i18n.language)}</Text>
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>{usageDateTime(request.occurredAt, i18n.language, dateTimeOptions)}</Text>
     </View>
     <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('usage.originalModel')}</Text>
     <Text selectable style={[typography.title, { color: colors.text }]}>{redactSensitiveText(request.originalModel)}</Text>
@@ -55,7 +56,8 @@ export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
         id: encodeConversationRouteParam(conversationId), ...(messageId ? { messageId: encodeURIComponent(messageId) } : {}), returnTo: 'settings',
       } }, event)} /> : null}
     <Text accessibilityRole="header" style={[typography.label, { color: colors.text }]}>{t('usage.attemptTimeline')}</Text>
-    {attempts.map((record, index) => <UsageAttempt key={record.id} record={record} position={index + 1} last={index === attempts.length - 1} />)}
+    {attempts.map((record, index) => <UsageAttempt key={record.id} record={record} position={index + 1}
+      last={index === attempts.length - 1} dateTimeOptions={dateTimeOptions} />)}
     <Text style={secondary}>{t('usage.recordedAttemptsHint')}</Text>
     <IslePressable testID={`usage-request-details-${identity}`} accessibilityRole="button" accessibilityState={{ expanded: detailsOpen }}
       accessibilityLabel={t('usage.executionDetails')} onPress={() => setDetailsOpen(value => !value)} style={styles.disclosure}>
@@ -63,7 +65,8 @@ export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
       <AppIcon name={detailsOpen ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
     </IslePressable>
     {detailsOpen ? <View style={styles.details}>
-      <UsageRequestDetail detail={mapUsageExecutionRequest(request, t, i18n.language, name)} redactedLabel={t('usage.redacted')} statusColor={statusColor} />
+      <UsageRequestDetail detail={mapUsageExecutionRequest(request, t, i18n.language, name, dateTimeOptions)}
+        redactedLabel={t('usage.redacted')} statusColor={statusColor} />
       <View style={styles.actions}>
         <IsleButton label={t('usage.openConnection')} onPress={event => onNavigate({ pathname: '/settings/providers', params: { providerId: encodeURIComponent(request.providerId), tab: 'connection', returnTo: 'settings' } }, event)} />
         <IsleButton label={t('usage.connectionUsage')} onPress={event => onNavigate({ pathname: '/settings/usage', params: { providerId: encodeURIComponent(request.providerId), view: 'requests', returnTo: 'settings' } }, event)} />
@@ -76,7 +79,9 @@ export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
   </WorkspaceSurface>
 }
 
-function UsageAttempt({ record, position, last }: { record: UsageRecord; position: number; last: boolean }) {
+function UsageAttempt({ record, position, last, dateTimeOptions }: {
+  record: UsageRecord; position: number; last: boolean; dateTimeOptions?: Intl.DateTimeFormatOptions
+}) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const [open, setOpen] = useState(false)
@@ -102,7 +107,7 @@ function UsageAttempt({ record, position, last }: { record: UsageRecord; positio
         <AppIcon name={open ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
       </IslePressable>
       {open ? <UsageRequestDetail detail={{ requestId: record.id, title: t('usage.attempts'), status: usagePresentationStatus(record.status),
-        statusLabel: usageResultLabel(record.status, t), fields: usageAttemptFields(record, t, i18n.language, credentialGroupName) }}
+        statusLabel: usageResultLabel(record.status, t), fields: usageAttemptFields(record, t, i18n.language, credentialGroupName, dateTimeOptions) }}
         redactedLabel={t('usage.redacted')} statusColor={statusColor} /> : null}
     </View>
   </View>

@@ -1,0 +1,33 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "usage-calendar-periods",
+  "createdAtMs": 1798622413729,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "features",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/usage.md",
+    "docs/user-guide/ja/usage.md",
+    "docs/user-guide/zh-CN/usage.md",
+    "src/components/settings/UsageExecutionDetailScreen.tsx",
+    "src/components/settings/UsageExecutionRequestCard.tsx",
+    "src/components/settings/UsageStatisticsContent.tsx",
+    "src/components/settings/UsageStatisticsScreen.tsx",
+    "src/generated/userGuide.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/presentation/features/settings/usageExecutionPresentation.ts",
+    "src/presentation/features/settings/usageNavigation.ts"
+  ],
+  "texts": {
+    "en": "Filter usage by today, yesterday, this month or last month in UTC. Paging, request details and exports keep the selected period. A notice explains when archived daily totals extend beyond the cutoff.",
+    "zh-CN": "可按 UTC 的今天、昨天、本月或上月查看用量。翻页、查看请求详情后返回和导出沿用同一时段，归档整日汇总超出所选时段时会提示。",
+    "ja": "UTC の今日、昨日、今月、先月で使用量を絞り込めます。ページ移動、詳細からの戻り、エクスポートでも期間が維持されます。アーカイブの日別集計が選択期間を超える場合はお知らせします。"
+  }
+}

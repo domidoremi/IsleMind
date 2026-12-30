@@ -11,6 +11,28 @@ export const DEFAULT_USAGE_FILTERS: UsageStatisticsFilters = {
   dateRange: '30d', provider: undefined, model: undefined, status: 'all', requestSource: 'all', includeEstimates: false,
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+const USAGE_CALENDAR_RANGES = ['today-utc', 'yesterday-utc', 'this-month-utc', 'last-month-utc'] as const
+type UsageCalendarRange = typeof USAGE_CALENDAR_RANGES[number]
+
+export function isUsageCalendarRange(value: string | undefined): value is UsageCalendarRange {
+  return USAGE_CALENDAR_RANGES.some(range => range === value)
+}
+
+// Older records are stored as whole UTC days. Keep calendar boundaries aligned
+// with those days so adjacent completed periods cannot count the same rollup.
+function calendarWindow(range: UsageCalendarRange, now: number) {
+  const today = Math.floor(now / DAY_MS) * DAY_MS
+  if (range === 'today-utc') return { startAt: today, endAt: now }
+  if (range === 'yesterday-utc') return { startAt: Math.max(0, today - DAY_MS), endAt: today }
+  const date = new Date(now)
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth()
+  const first = Date.UTC(year, month, 1)
+  return range === 'this-month-utc' ? { startAt: first, endAt: now }
+    : { startAt: Math.max(0, Date.UTC(year, month - 1, 1)), endAt: first }
+}
+
 export function routeValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value.length === 1 ? value[0] : undefined : value
 }
@@ -39,13 +61,20 @@ export function parseUsageRoute(params: UsageRouteParams): { filters: UsageStati
   const legacyModel = usageRouteIdentity(params.model)
   const startAt = timestamp(params.startAt)
   const endAt = timestamp(params.endAt)
-  const validWindow = startAt !== undefined && endAt !== undefined && startAt < endAt
+  const calendar = isUsageCalendarRange(dateRange)
+  const expected = calendar && endAt !== undefined && Number.isFinite(new Date(endAt).getTime())
+    ? calendarWindow(dateRange, endAt) : undefined
+  // An in-progress day or month can be empty at exactly midnight. A completed
+  // period must be nonempty, including when a link has been clamped to epoch 0.
+  const validWindow = startAt !== undefined && endAt !== undefined &&
+    (startAt < endAt || dateRange === 'today-utc' || dateRange === 'this-month-utc') &&
+    (!calendar || (expected?.startAt === startAt && expected.endAt === endAt))
   const validAllTimeCutoff = dateRange === 'all' && params.startAt === undefined && endAt !== undefined
   const offset = Number(routeValue(params.offset) ?? 0)
   return {
     filters: {
       ...DEFAULT_USAGE_FILTERS,
-      dateRange: dateRange && ['24h', '7d', '30d', '90d', 'all'].includes(dateRange) ? dateRange : '30d',
+      dateRange: dateRange && (calendar || ['24h', '7d', '30d', '90d', 'all'].includes(dateRange)) ? dateRange : '30d',
       provider: usageRouteIdentity(params.providerId),
       model: usageRouteIdentity(params.modelId) ?? (legacyModel === 'all' ? undefined : legacyModel),
       status: status && USAGE_STATUSES.includes(status as UsageRecordStatus) ? status : 'all',
@@ -60,10 +89,11 @@ export function parseUsageRoute(params: UsageRouteParams): { filters: UsageStati
 }
 
 export function buildUsageRecordFilter(filters: UsageStatisticsFilters, now = Date.now()): UsageRecordFilter {
+  const calendar = isUsageCalendarRange(filters.dateRange) ? calendarWindow(filters.dateRange, filters.endAt ?? now) : undefined
   const days = filters.dateRange === '24h' ? 1 : filters.dateRange === '7d' ? 7
     : filters.dateRange === '30d' ? 30 : filters.dateRange === '90d' ? 90 : undefined
-  const startAt = filters.startAt ?? (days === undefined ? undefined : Math.max(0, now - days * 24 * 60 * 60 * 1000))
-  const endAt = filters.endAt ?? now
+  const startAt = calendar?.startAt ?? filters.startAt ?? (days === undefined ? undefined : Math.max(0, now - days * DAY_MS))
+  const endAt = calendar?.endAt ?? filters.endAt ?? now
   return {
     ...(startAt === undefined ? {} : { startAt }),
     endAt,

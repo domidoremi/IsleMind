@@ -687,6 +687,72 @@ it('localizes a pending usage-read failure with the current application language
   expect(mockContent.errorMessage).not.toContain('en:usage.loadFailed')
 })
 
+it('keeps a completed UTC month across paging, detail, export and a month boundary until refresh', async () => {
+  const feb = Date.UTC(2028, 1, 1)
+  const march = Date.UTC(2028, 2, 1)
+  const april = Date.UTC(2028, 3, 1)
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(april - 1)
+  const navigate = jest.fn()
+  const initial = parseUsageRoute({ range: '7d', providerId: 'p', view: 'requests', offset: '100' })
+  mockSnapshot = usageRequestPage('leap', 'p', march, true)
+  try {
+    await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view}
+      initialOffset={initial.offset} onNavigationStateChange={navigate} />)
+    expect(mockContent.summary.periodLabel).toBeUndefined()
+    expect(mockContent.filterOptions.dateRanges).toEqual(expect.arrayContaining([
+      { value: 'today-utc', label: 'usage.todayUtc' }, { value: 'yesterday-utc', label: 'usage.yesterdayUtc' },
+      { value: 'this-month-utc', label: 'usage.thisMonthUtc' }, { value: 'last-month-utc', label: 'usage.lastMonthUtc' },
+      { value: '24h', label: 'usage.last24Hours' }, { value: '30d', label: 'usage.last30Days' },
+    ]))
+    await act(() => mockContent.onFiltersChange({ ...mockContent.filters, dateRange: 'last-month-utc' }))
+    const filter = { startAt: feb, endAt: march, includeEstimated: false, providerIds: ['p'] }
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 0 })
+    expect(mockContent.summary.periodLabel).toMatch(/Feb.*29.*2028.*UTC/)
+    const expectedTime = new Date(march - 1000).toLocaleString('en', {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+    })
+    expect(mockContent.requests[0]?.timestampLabel).toBe(`${expectedTime} UTC`)
+
+    clock.mockReturnValue(april + 1000)
+    await act(() => mockContent.onLoadMore?.())
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 100 })
+    await act(() => mockContent.onRequestPress('request:leap'))
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/request/[id]', params: expect.objectContaining({
+      id: 'leap', providerId: 'p', range: 'last-month-utc', startAt: String(feb), endAt: String(march), offset: '100',
+    }) })
+    await act(async () => { mockContent.onExport('json') })
+    expect(mockExport).toHaveBeenLastCalledWith(filter, 'json')
+    await act(() => mockContent.onRefresh?.())
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({
+      filter: { ...filter, startAt: march, endAt: april }, limit: 100, offset: 0,
+    })
+    expect(mockContent.summary.periodLabel).toMatch(/Mar.*31.*2028.*UTC/)
+    await act(() => mockContent.onFiltersChange({ ...mockContent.filters, dateRange: '24h' }))
+    expect(mockContent.summary.periodLabel).toBeUndefined()
+    expect(mockContent.requests[0]?.timestampLabel).not.toContain('UTC')
+    expect(mockLoadStatistics.mock.calls.at(-1)?.[0].filter).toEqual({
+      ...filter, startAt: april + 1000 - 86_400_000, endAt: april + 1000,
+    })
+  } finally { clock.mockRestore() }
+})
+
+it('warns when a historical cutoff includes a whole archived day, then clears the hint on refresh', async () => {
+  const startAt = Date.UTC(2028, 1, 29)
+  const endAt = startAt + 3600_000
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2028, 7, 1, 12))
+  const initial = parseUsageRoute({ range: 'today-utc', startAt: String(startAt), endAt: String(endAt) })
+  mockSnapshot = { ...usageSnapshot([]), partialArchiveDay: true }
+  try {
+    await render(<UsageStatisticsScreen initialFilters={initial.filters} />)
+    expect(mockContent.summary.periodLabel).toMatch(/Feb.*29.*2028.*01:00.*UTC/)
+    expect(mockContent.summary.archiveWindowHint).toBe('usage.partialArchiveDay')
+    mockSnapshot = usageSnapshot([])
+    await act(() => mockContent.onRefresh?.())
+    expect(mockContent.summary.periodLabel).toMatch(/Aug.*1.*2028.*12:00.*UTC/)
+    expect(mockContent.summary.archiveWindowHint).toBeUndefined()
+  } finally { clock.mockRestore() }
+})
+
 it('keeps the first time window across tabs and pages until refresh', async () => {
   const initialEnd = 1_700_000_000_000
   const period = 30 * 24 * 60 * 60 * 1000

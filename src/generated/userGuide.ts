@@ -170,8 +170,8 @@ export const userGuide = {
         "id": "usage",
         "slug": "usage",
         "title": "用量与费用",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
         "anchors": [
           "goal",
           "steps",
@@ -179,7 +179,7 @@ export const userGuide = {
           "troubleshooting",
           "pricing-overrides"
         ],
-        "body": "# 用量与费用\n\n<a id=\"goal\"></a>\n## 完成什么\n\n区分使用记录与服务商账单。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 进入模型与回答 → 用量，选择时间与范围。\n\n2. 核对请求数和 Token，注意失败、取消与缺失记录。\n\n3. 估算或未知费用以服务商账单为准；未知不是免费。\n\n<a id=\"success\"></a>\n## 成功表现\n\n指标用于比较趋势，不能替代计费系统。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n核对时区、单价、记录范围；删除本地记录不取消已有费用。\n\n<a id=\"pricing-overrides\"></a>\n## 设置估算单价\n\n1. 在用量页找到「自定义价格」，选择添加或编辑已有项。\n2. 核对服务商和模型，按「每百万 Token」分别填写输入与输出单价。界面使用美元；这只影响应用内估算，不会更改服务商定价。\n3. 点击保存，等待表单关闭。负数、非数字和超过支持范围的数值不能保存。\n\n输入内容仅保留在当前编辑页。失焦或查看使用手册不会保存；关闭和返回时可继续编辑或放弃更改，点击取消会直接丢弃草稿。保存期间不能重复提交或关闭表单。\n\n保存失败会显示错误并保留输入，可修正后重试。如果价格已被其他编辑或备份恢复修改，先重新加载最新值，再决定如何修改。未知费用仍应核对服务商账单，不要填入零来消除未知提示。\n"
+        "body": "# 用量与费用\n\n<a id=\"goal\"></a>\n## 完成什么\n\n区分使用记录与服务商账单。\n\n<a id=\"steps\"></a>\n## 操作步骤\n\n![选择、配置、确认的三步流程](../assets/setup-flow.svg)\n\n1. 进入模型与回答 → 用量，选择时间与范围。\n\n2. 核对请求数和 Token，注意失败、取消与缺失记录。\n\n3. 估算或未知费用以服务商账单为准；未知不是免费。\n\n按账期核对时，先看服务商使用的时区。「今天」「昨天」「本月」「上月」按 UTC 零点划分，和「最近 24 小时」「最近 30 天」不同。请求按开始时间归属，跨日重试仍计入原请求所在时段。今天和本月只统计到选取或刷新时。翻页、查看详情后返回和导出都沿用同一时段，点刷新重新计算。\n\n已归档的用量只保留 UTC 整日汇总。若所选时段只覆盖某个归档日的一部分，概览会提示统计和导出都包含当天的全部用量。\n\n<a id=\"success\"></a>\n## 成功表现\n\n指标用于比较趋势，不能替代计费系统。\n\n<a id=\"troubleshooting\"></a>\n## 常见问题\n\n核对时区、单价、记录范围；删除本地记录不取消已有费用。\n\n<a id=\"pricing-overrides\"></a>\n## 设置估算单价\n\n1. 在用量页找到「自定义价格」，选择添加或编辑已有项。\n2. 核对服务商和模型，按「每百万 Token」分别填写输入与输出单价。界面使用美元；这只影响应用内估算，不会更改服务商定价。\n3. 点击保存，等待表单关闭。负数、非数字和超过支持范围的数值不能保存。\n\n输入内容仅保留在当前编辑页。失焦或查看使用手册不会保存；关闭和返回时可继续编辑或放弃更改，点击取消会直接丢弃草稿。保存期间不能重复提交或关闭表单。\n\n保存失败会显示错误并保留输入，可修正后重试。如果价格已被其他编辑或备份恢复修改，先重新加载最新值，再决定如何修改。未知费用仍应核对服务商账单，不要填入零来消除未知提示。\n"
       },
       {
         "id": "workspaces",
@@ -375,9 +375,9 @@ export const userGuide = {
         "id": "usage",
         "slug": "usage",
         "title": "Usage & costs",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "b43e329a9501465dc19acfc4a96a3213893d9799a85ab0800d904cfdf3b77567",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "8afafebe1c2448ccbe75a2bba6f61b0010bff8b3fb9edf959e13a89ec625d4be",
         "anchors": [
           "goal",
           "steps",
@@ -385,7 +385,7 @@ export const userGuide = {
           "troubleshooting",
           "pricing-overrides"
         ],
-        "body": "# Usage & costs\n\n<a id=\"goal\"></a>\n## Outcome\n\nDistinguish usage records from provider bills.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Open Models & answers → Usage and select the available period and scope.\n\n2. Inspect requests and tokens, including failures, cancellations, and missing records.\n\n3. Use provider bills for estimated or unknown costs; unknown is not free.\n\n<a id=\"success\"></a>\n## Success\n\nMetrics show trends, not authoritative billing.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nCheck time range, pricing, and completeness; deleting local records does not cancel charges.\n\n<a id=\"pricing-overrides\"></a>\n## Set an estimated price\n\n1. Find Price overrides on the usage page and add an entry or edit an existing one.\n2. Check the provider and model, then enter separate input and output prices per million tokens. The UI uses USD; this affects in-app estimates, not the provider's prices.\n3. Choose Save and wait for the form to close. Negative, nonnumeric, and out-of-range values cannot be saved.\n\nInput stays in the current editor. Blur and reading the guide do not save it. Closing or going back lets you keep editing or discard changes; Cancel discards the draft directly. While saving, the form cannot be submitted again or closed.\n\nA failed save shows an error and retains input for correction and retry. If another edit or backup restore changed the price, reload the latest value before deciding what to change. Check unknown costs against the provider's bill; do not enter zero just to remove an unknown-cost indication.\n"
+        "body": "# Usage & costs\n\n<a id=\"goal\"></a>\n## Outcome\n\nDistinguish usage records from provider bills.\n\n<a id=\"steps\"></a>\n## Steps\n\n![Choose, configure, confirm](../assets/setup-flow.svg)\n\n1. Open Models & answers → Usage and select the available period and scope.\n\n2. Inspect requests and tokens, including failures, cancellations, and missing records.\n\n3. Use provider bills for estimated or unknown costs; unknown is not free.\n\nCheck your provider's billing time zone first. Today, Yesterday, This month and Last month use midnight UTC, unlike the rolling 24-hour and 30-day periods. Requests count toward the period when they started, even if a retry crossed midnight. Today and This month stop at the time of selection or refresh. Paging, returning from details and exporting keep the same interval. Refresh to recalculate it.\n\nArchived usage is stored as UTC daily totals. If a period covers only part of an archived day, the overview warns that statistics and exports include the entire day.\n\n<a id=\"success\"></a>\n## Success\n\nMetrics show trends, not authoritative billing.\n\n<a id=\"troubleshooting\"></a>\n## Common problems\n\nCheck time range, pricing, and completeness; deleting local records does not cancel charges.\n\n<a id=\"pricing-overrides\"></a>\n## Set an estimated price\n\n1. Find Price overrides on the usage page and add an entry or edit an existing one.\n2. Check the provider and model, then enter separate input and output prices per million tokens. The UI uses USD; this affects in-app estimates, not the provider's prices.\n3. Choose Save and wait for the form to close. Negative, nonnumeric, and out-of-range values cannot be saved.\n\nInput stays in the current editor. Blur and reading the guide do not save it. Closing or going back lets you keep editing or discard changes; Cancel discards the draft directly. While saving, the form cannot be submitted again or closed.\n\nA failed save shows an error and retains input for correction and retry. If another edit or backup restore changed the price, reload the latest value before deciding what to change. Check unknown costs against the provider's bill; do not enter zero just to remove an unknown-cost indication.\n"
       },
       {
         "id": "workspaces",
@@ -582,9 +582,9 @@ export const userGuide = {
         "id": "usage",
         "slug": "usage",
         "title": "使用量と費用",
-        "updatedAt": "2026-09-25",
-        "reviewedAt": "2026-09-25",
-        "reviewedSourceHash": "b43e329a9501465dc19acfc4a96a3213893d9799a85ab0800d904cfdf3b77567",
+        "updatedAt": "2026-12-30",
+        "reviewedAt": "2026-12-30",
+        "reviewedSourceHash": "8afafebe1c2448ccbe75a2bba6f61b0010bff8b3fb9edf959e13a89ec625d4be",
         "anchors": [
           "goal",
           "steps",
@@ -592,7 +592,7 @@ export const userGuide = {
           "troubleshooting",
           "pricing-overrides"
         ],
-        "body": "# 使用量と費用\n\n<a id=\"goal\"></a>\n## 目的\n\n利用記録とサービスの請求を区別します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. モデルと回答 → 使用量で期間と範囲を選びます。\n\n2. リクエストとトークン数を確認し、失敗、取消、記録漏れに注意します。\n\n3. 推定や不明な費用はサービスの請求を確認します。不明は無料ではありません。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n指標は傾向を示し、正式な請求ではありません。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n期間、単価、記録範囲を確認します。端末の記録削除で料金は取り消されません。\n\n<a id=\"pricing-overrides\"></a>\n## 推定に使う単価を設定する\n\n1. 使用量ページの「カスタム料金」で、新しい項目を追加するか既存の項目を編集します。\n2. プロバイダーとモデルを確認し、100 万トークンあたりの入力単価と出力単価を別々に入力します。表示通貨は米ドルです。アプリ内の推定に使われ、サービス側の料金は変わりません。\n3. 保存を選び、フォームが閉じるまで待ちます。負数、数値でない値、対応範囲を超えた値は保存できません。\n\n入力は現在の編集画面内だけに保持されます。フォーカス移動やガイドの閲覧では保存されません。閉じる操作や戻る操作では、編集を続けるか変更を破棄するか選べます。キャンセルは下書きを直接破棄します。保存中は再送信やフォームを閉じる操作はできません。\n\n保存に失敗した場合はエラーが表示され、入力を修正して再試行できます。別の編集やバックアップの復元で単価が変わった場合は、最新の値を再読み込みしてから変更内容を決めます。料金不明のときはサービスの請求を確認してください。不明表示を消すためにゼロを入力しないでください。\n"
+        "body": "# 使用量と費用\n\n<a id=\"goal\"></a>\n## 目的\n\n利用記録とサービスの請求を区別します。\n\n<a id=\"steps\"></a>\n## 手順\n\n![選択・設定・確認](../assets/setup-flow.svg)\n\n1. モデルと回答 → 使用量で期間と範囲を選びます。\n\n2. リクエストとトークン数を確認し、失敗、取消、記録漏れに注意します。\n\n3. 推定や不明な費用はサービスの請求を確認します。不明は無料ではありません。\n\n請求と照合する際は、まずサービス側のタイムゾーンを確認してください。「今日」「昨日」「今月」「先月」は UTC の午前 0 時で区切られ、「過去24時間」「過去30日間」とは異なります。日付をまたいで再試行しても、リクエストの開始時刻で集計します。今日と今月の集計は選択時または更新時までです。ページを移動しても、詳細から戻っても、エクスポートしても同じ期間が使われます。更新すると期間を再計算します。\n\nアーカイブされた使用量は UTC の日別集計のみが残ります。選択した期間がその日の一部にしか重ならない場合は、統計とエクスポートにその日全体が含まれることが概要に表示されます。\n\n<a id=\"success\"></a>\n## 完了の確認\n\n指標は傾向を示し、正式な請求ではありません。\n\n<a id=\"troubleshooting\"></a>\n## よくある問題\n\n期間、単価、記録範囲を確認します。端末の記録削除で料金は取り消されません。\n\n<a id=\"pricing-overrides\"></a>\n## 推定に使う単価を設定する\n\n1. 使用量ページの「カスタム料金」で、新しい項目を追加するか既存の項目を編集します。\n2. プロバイダーとモデルを確認し、100 万トークンあたりの入力単価と出力単価を別々に入力します。表示通貨は米ドルです。アプリ内の推定に使われ、サービス側の料金は変わりません。\n3. 保存を選び、フォームが閉じるまで待ちます。負数、数値でない値、対応範囲を超えた値は保存できません。\n\n入力は現在の編集画面内だけに保持されます。フォーカス移動やガイドの閲覧では保存されません。閉じる操作や戻る操作では、編集を続けるか変更を破棄するか選べます。キャンセルは下書きを直接破棄します。保存中は再送信やフォームを閉じる操作はできません。\n\n保存に失敗した場合はエラーが表示され、入力を修正して再試行できます。別の編集やバックアップの復元で単価が変わった場合は、最新の値を再読み込みしてから変更内容を決めます。料金不明のときはサービスの請求を確認してください。不明表示を消すためにゼロを入力しないでください。\n"
       },
       {
         "id": "workspaces",

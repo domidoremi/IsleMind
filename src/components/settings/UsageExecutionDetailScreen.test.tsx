@@ -40,11 +40,11 @@ const attempt = (id: string, overrides: Partial<UsageRecord> = {}): UsageRecord 
   execution: { schema: 'islemind.request-execution.v1', logicalRequestId: 'request', requestStartedAt: 50, messageId: 'old-answer' },
   ...overrides,
 })
-function detail(): UsageExecutionDetail {
+function detail(records?: UsageRecord[]): UsageExecutionDetail {
   // Use the diagnostics owner projections instead of a second UI counting implementation.
   const { projectUsageRequests } = require('@/modules/diagnostics/application/usageRequests')
   const { summarizeUsageRecords } = require('@/modules/diagnostics/application/usageSummary')
-  const attempts = [attempt('first', { errorCode: 'rate_limit' }), attempt('backup', {
+  const attempts = records ?? [attempt('first', { errorCode: 'rate_limit' }), attempt('backup', {
     providerId: 'backup', providerName: 'Recorded fallback connection', upstreamModel: 'fallback', requestedModel: 'fallback',
     originalProviderId: 'original', originalModel: 'selected', status: 'success', attemptReason: 'fallback', occurredAt: 300, completedAt: 500,
   })]
@@ -366,6 +366,48 @@ it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001])('shows usable request
     expect(mockReplace).not.toHaveBeenCalled()
     expect(mockToast).not.toHaveBeenCalled()
   } finally { await view.unmount() }
+})
+
+it('keeps the UTC calendar month on the request, every attempt and the cold return to usage', async () => {
+  const endAt = Date.UTC(2024, 2, 1)
+  const execution = { schema: 'islemind.request-execution.v1', logicalRequestId: 'request', requestStartedAt: endAt - 5000 } as const
+  const value = detail([
+    attempt('first', { execution, occurredAt: endAt - 4000, completedAt: endAt - 3000 }),
+    attempt('retry', { execution, occurredAt: endAt - 2000, completedAt: endAt - 1000, status: 'success', attempt: 1 }),
+  ])
+  const snapshot = { range: 'last-month-utc', startAt: String(Date.UTC(2024, 1, 1)), endAt: String(endAt), view: 'requests', offset: '100' }
+  const view = await render(<UsageExecutionDetailScreen reference={value.reference}
+    params={{ ...snapshot, returnTo: 'usage' }} loadDetail={async () => value} />)
+  const utc = (time: number) => `${new Date(time).toLocaleString('en', { timeZone: 'UTC' })} UTC`
+  const card = within(await view.findByTestId('usage-request-request-request'))
+  expect(card.getByText(utc(execution.requestStartedAt))).toBeVisible()
+  await fireEvent.press(card.getByTestId('usage-request-details-request-request'))
+  expect(within(card.getByTestId('usage-request-detail')).getByText(utc(execution.requestStartedAt))).toBeVisible()
+  for (const [index, record] of value.attempts.entries()) {
+    await fireEvent.press(card.getByTestId(`usage-attempt-${index + 1}`))
+    const fields = within(card.getByTestId(`usage-attempt-record-${record.id}`))
+    expect(fields.getByTestId('usage-detail-value-start')).toHaveTextContent(utc(record.occurredAt))
+    expect(fields.getByTestId('usage-detail-value-end')).toHaveTextContent(utc(record.completedAt))
+  }
+  await fireEvent.press(view.getByTestId('page-back'))
+  expect(mockReplace).toHaveBeenCalledWith({ pathname: '/settings/usage', params: expect.objectContaining(snapshot) })
+})
+
+it('only labels valid times on explicit usage calendar routes, even when the loaded detail is retained', async () => {
+  const value = detail([attempt('dated', { completedAt: 8_640_000_000_000_001 })])
+  const loader = jest.fn(async () => value)
+  const page = (range: string, returnTo: string) => <UsageExecutionDetailScreen reference={value.reference}
+    params={{ range, returnTo }} loadDetail={loader} />
+  const view = await render(page('today-utc', 'usage'))
+  await fireEvent.press(await view.findByTestId('usage-attempt-1'))
+  expect(view.getByTestId('usage-detail-value-start')).toHaveTextContent(/ UTC$/)
+  expect(view.getByTestId('usage-detail-value-end')).toHaveTextContent(/^—$/)
+  for (const [range, returnTo] of [['7d', 'usage'], ['today-utc', 'provider'], ['today-utc', 'chat']]) {
+    await view.rerender(page(range, returnTo))
+    expect(view.queryAllByText(/ UTC$/)).toHaveLength(0)
+    expect(view.getByTestId('usage-detail-value-start')).toHaveTextContent(new Date(value.attempts[0].occurredAt).toLocaleString('en'))
+  }
+  expect(loader).toHaveBeenCalledTimes(1)
 })
 
 it('identifies each recorded group on the same connection without guessing from the current preferred key', async () => {

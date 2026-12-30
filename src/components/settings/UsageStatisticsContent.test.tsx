@@ -111,6 +111,36 @@ it('exposes expanded state on filters and secondary statistics without changing 
   expect(value.onRequestPress).not.toHaveBeenCalled()
 })
 
+it('shows the actual UTC period and lets the user switch from a calendar month back to a rolling period', async () => {
+  const value = props()
+  value.filters.dateRange = 'last-month-utc'
+  value.filterOptions.dateRanges = [
+    { value: 'last-month-utc', label: 'Last month (UTC)' },
+    { value: '30d', label: 'Last 30 days' },
+  ]
+  value.summary.periodLabel = 'Feb 1, 2028 – Feb 29, 2028 UTC'
+  const screen = await render(page(value))
+  expect(screen.getByText(value.summary.periodLabel)).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'Date: Last month (UTC)' }))
+  expect(screen.getByRole('radio', { name: 'Last month (UTC)', checked: true })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'Last 30 days', checked: false }))
+  expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, dateRange: '30d' })
+})
+
+it('exposes archived day overlap in the summary and on both export controls', async () => {
+  const value = props()
+  value.summary.archiveWindowHint = 'Includes a whole archived UTC day.'
+  const screen = await render(page(value))
+  expect(screen.getByText(value.summary.archiveWindowHint)).toBeTruthy()
+  for (const name of ['CSV', 'JSON']) {
+    expect(screen.getByRole('button', { name: `${name}. ${value.summary.archiveWindowHint}` })).toBeTruthy()
+  }
+  await screen.rerender(page({ ...value, exportingFormat: 'csv' }))
+  const exporting = screen.getByRole('button', { name: 'Exporting' })
+  expect(exporting).toBeDisabled()
+  expect(exporting).toHaveProp('busy', true)
+})
+
 it('offers distinct controls for the upstream model all and the unfiltered model selection', async () => {
   const value = props()
   value.filterOptions.models = [{ value: undefined, label: 'All models' }, { value: 'all', label: 'all' }]

@@ -56,6 +56,8 @@ export interface UsageStatisticsFilterOptions {
 }
 
 export interface UsageStatisticsSummary {
+  periodLabel?: string
+  archiveWindowHint?: string
   requests: string
   inputTokens: string
   outputTokens: string
@@ -599,6 +601,12 @@ export function UsageStatisticsContent({
     }
   }
 
+  function exportLabel(format: UsageExportFormat) {
+    if (exportingFormat === format) return copy.exporting
+    const label = format === 'csv' ? copy.exportCsv : copy.exportJson
+    return summary.archiveWindowHint ? `${label}. ${summary.archiveWindowHint}` : label
+  }
+
   const sectionHeader = (title: string, action?: ReactNode) => (
     <View style={styles.sectionHeader}>
       <Text style={[styles.sectionTitle, { color: colors.text }]}>{title}</Text>
@@ -631,6 +639,7 @@ export function UsageStatisticsContent({
               accessibilityLabel={`${copy.dateRange}: ${filterOptions.dateRanges.find(option => option.value === filters.dateRange)?.label ?? filters.dateRange}`}
               onPress={() => setFilterSheet('dateRange')} />
           </View>
+          {summary.periodLabel ? <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>{summary.periodLabel}</Text> : null}
           <Text accessibilityLabel={`${copy.requests}: ${summary.requests}`} style={[colors.design?.semantic.typography.display, styles.primaryMetricValue, { color: colors.text }]}>{summary.requests}</Text>
           {summary.attempts ? <Text testID="usage-attempt-count" style={[styles.rowMeta, { color: colors.textSecondary }]}>{t('usage.executionCounts', {
             requests: summary.requests, attempts: summary.attempts, historical: summary.historicalAttempts ?? '0',
@@ -645,6 +654,8 @@ export function UsageStatisticsContent({
             </View>
           ))}
         </View>
+        {summary.archiveWindowHint ? <Text accessibilityLiveRegion="polite"
+          style={[styles.rowMeta, { color: colors.ui.tone.warning.foreground }]}>{summary.archiveWindowHint}</Text> : null}
         {summary.coverageLabel ? <Text testID="usage-measurement-coverage" style={[styles.rowMeta, { color: colors.textSecondary }]}>{summary.coverageLabel}</Text> : null}
         {detailsOpen ? <View style={[styles.summaryGrid, narrow && styles.summaryGridNarrow]}>
           {summaryItems.filter(item => !['requests', 'total', 'cost'].includes(item.id)).map((item) => (
@@ -869,7 +880,7 @@ export function UsageStatisticsContent({
           <IsleButton
             compact
             label={copy.exportCsv}
-            accessibilityLabel={exportingFormat === 'csv' ? copy.exporting : copy.exportCsv}
+            accessibilityLabel={exportLabel('csv')}
             feedbackPhase={exportingFormat === 'csv' ? 'pending' : 'idle'}
             busy={exportingFormat === 'csv'}
             icon={foreground => <AppIcon name="table" color={foreground} size={14} />}
@@ -879,7 +890,7 @@ export function UsageStatisticsContent({
           <IsleButton
             compact
             label={copy.exportJson}
-            accessibilityLabel={exportingFormat === 'json' ? copy.exporting : copy.exportJson}
+            accessibilityLabel={exportLabel('json')}
             feedbackPhase={exportingFormat === 'json' ? 'pending' : 'idle'}
             busy={exportingFormat === 'json'}
             icon={foreground => <AppIcon name="json" color={foreground} size={14} />}

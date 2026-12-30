@@ -4,6 +4,42 @@ import type { UsageRouteParams } from './usageNavigation'
 const cutoff = 1_700_000_000_000
 const later = cutoff + 5 * 60 * 1000
 
+const march = Date.UTC(2028, 2, 1)
+const afternoon = Date.UTC(2028, 2, 1, 16, 30)
+
+it.each([
+  ['today-utc', afternoon, march, afternoon],
+  ['yesterday-utc', afternoon, Date.UTC(2028, 1, 29), march],
+  ['this-month-utc', Date.UTC(2028, 2, 31, 23, 59), march, Date.UTC(2028, 2, 31, 23, 59)],
+  ['last-month-utc', afternoon, Date.UTC(2028, 1, 1), march],
+  ['last-month-utc', Date.UTC(2029, 0, 15), Date.UTC(2028, 11, 1), Date.UTC(2029, 0, 1)],
+  ['today-utc', march, march, march],
+  ['this-month-utc', march, march, march],
+] as const)('keeps the UTC calendar interval for %s at %i even on returning in a later month', (range, now, startAt, endAt) => {
+  const initial = parseUsageRoute({ range, status: 'failed', view: 'requests', offset: '100' })
+  const filter = buildUsageRecordFilter(initial.filters, now)
+  expect(initial.filters.dateRange).toBe(range)
+  expect(filter).toEqual({ startAt, endAt, includeEstimated: false, statuses: ['failed'] })
+  const restored = parseUsageRoute(usageRouteSnapshot(initial.filters, initial.view, initial.offset, filter))
+  expect(restored).toMatchObject({ filters: { dateRange: range }, view: 'requests', offset: 100 })
+  expect(buildUsageRecordFilter(restored.filters, Date.UTC(2030, 0, 1))).toEqual(filter)
+})
+
+it.each([
+  { startAt: String(Date.UTC(2028, 1, 2)), endAt: String(march) },
+  { startAt: String(Date.UTC(2028, 1, 1)), endAt: String(march + 1) },
+  { startAt: String(march), endAt: String(march) },
+  { startAt: '0', endAt: '0' },
+  { startAt: '0', endAt: String(Number.MAX_SAFE_INTEGER) },
+  { startAt: ['0', '1'], endAt: String(march) },
+  { endAt: String(march) },
+])('does not label a malformed or partial window as a full UTC month: %j', params => {
+  const { filters } = parseUsageRoute({ range: 'last-month-utc', ...params })
+  expect(buildUsageRecordFilter(filters, Date.UTC(2028, 3, 8))).toEqual({
+    startAt: march, endAt: Date.UTC(2028, 3, 1), includeEstimated: false,
+  })
+})
+
 it.each([
   ['all', undefined],
   ['7d', cutoff - 7 * 24 * 60 * 60 * 1000],

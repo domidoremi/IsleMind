@@ -16,7 +16,7 @@ import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { prepareUsageTimeline, redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from '@/presentation/features/settings/usageExecutionPresentation'
 import type { UsageRouteParams } from '@/presentation/features/settings/usageNavigation'
-import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapshot, usageRouteSnapshot, buildUsageRecordFilter } from '@/presentation/features/settings/usageNavigation'
+import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapshot, usageRouteSnapshot, buildUsageRecordFilter, isUsageCalendarRange } from '@/presentation/features/settings/usageNavigation'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useSettingsLifetime } from './SettingsEditBoundary'
 import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
@@ -120,6 +120,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   }, [reference?.kind, reference?.id, reload, loadDetail, usageHistoryRevision])
   const state: DetailState = loaded?.revision === usageHistoryRevision ? loaded.state : { kind: 'loading' }
   const title = t(reference?.kind === 'response' ? 'usage.responseDetail' : 'usage.requestDetail')
+  const dateTimeOptions = routeValue(params.returnTo) === 'usage' && isUsageCalendarRange(routeValue(params.range))
+    ? { timeZone: 'UTC' } : undefined
   const typography = colors.design!.semantic.typography
   return <ThemeDetailFrame kind="usage" title={title} titleRef={titleRef} onBack={back} backLabel={t('common.back')}>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
@@ -157,7 +159,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
           </View>
           </WorkspaceSurface>
           {state.timeline.cards.map(({ key, request, attempts }) => <UsageExecutionRequestCard key={key}
-            request={request} attempts={attempts} onNavigate={openDestination} />)}
+            request={request} attempts={attempts} dateTimeOptions={dateTimeOptions} onNavigate={openDestination} />)}
         </View>}
     </ScrollView>
   </ThemeDetailFrame>

@@ -39,7 +39,7 @@ import { resolveProviderDisplayName } from '@/presentation/features/settings/pro
 import { useSettingsStore } from '@/store/settingsStore'
 import { getProviderSelectableModels } from '@/utils/providerModels'
 import { subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { buildUsageRecordFilter, DEFAULT_USAGE_FILTERS, encodeUsageRouteSnapshot, usageRouteSnapshot } from '@/presentation/features/settings/usageNavigation'
+import { buildUsageRecordFilter, DEFAULT_USAGE_FILTERS, encodeUsageRouteSnapshot, isUsageCalendarRange, usageRouteSnapshot } from '@/presentation/features/settings/usageNavigation'
 import { usageCostSources, usageKnownCost, usageCount, usageDateTime, usageDuration } from '@/presentation/features/settings/usageExecutionPresentation'
 
 import { resolveChatModelDisplayName } from '../chat/chatIdentityPresentation'
@@ -260,6 +260,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     }
     return {
       dateRanges: [
+        { value: 'today-utc', label: t('usage.todayUtc') },
+        { value: 'yesterday-utc', label: t('usage.yesterdayUtc') },
+        { value: 'this-month-utc', label: t('usage.thisMonthUtc') },
+        { value: 'last-month-utc', label: t('usage.lastMonthUtc') },
         { value: '24h', label: t('usage.last24Hours') },
         { value: '7d', label: t('usage.last7Days') },
         { value: '30d', label: t('usage.last30Days') },
@@ -287,7 +291,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
 
   const requestRows = useMemo<UsageRequestRow[]>(() => (snapshot?.requests?.requests ?? []).map(request => ({
     id: `${request.reference.kind}:${request.reference.id}`,
-    timestampLabel: formatTimestamp(request.occurredAt, i18n.language),
+    timestampLabel: formatTimestamp(request.occurredAt, i18n.language, isUsageCalendarRange(filters.dateRange)),
     providerLabel: request.providerName,
     modelLabel: resolveChatModelDisplayName(providerById.get(request.providerId), request.requestedModel, modelDisplayAliases),
     status: usagePresentationStatus(request.status),
@@ -301,7 +305,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     measurementLabel: request.reference.kind === 'attempt' ? t('usage.historicalAttempt') : t('usage.matchingAttempts', { count: request.summary.requestCount }),
     latencyLabel: usageDuration(request.durationMs ?? (request.reference.kind === 'attempt' ? request.summary.averageDurationMs : undefined)),
     estimatedCostLabel: usageKnownCost(request.summary, t),
-  })), [i18n.language, modelDisplayAliases, providerById, snapshot?.requests, t])
+  })), [filters.dateRange, i18n.language, modelDisplayAliases, providerById, snapshot?.requests, t])
 
   const conversationRows = useMemo<UsageBreakdownRow[]>(() => activeTab !== 'conversations' ? [] : (snapshot?.conversations ?? []).map(group => ({
     id: group.conversationId,
@@ -323,6 +327,8 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     [snapshot?.models, snapshot?.summary.totalTokens, t]
   )
   const summary = useMemo(() => ({
+    periodLabel: calendarPeriodLabel(filters, i18n.language),
+    archiveWindowHint: snapshot?.partialArchiveDay ? t('usage.partialArchiveDay') : undefined,
     requests: formatInteger(snapshot?.summary.logicalRequestCount),
     attempts: snapshot ? formatInteger(snapshot.summary.requestCount) : undefined,
     historicalAttempts: formatInteger(snapshot?.summary.legacyAttemptCount),
@@ -347,7 +353,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       + (snapshot.summary.totalsOverflowed ? ` · ${t('usage.totalsOverflowed')}` : '') : undefined,
     averageLatency: formatMilliseconds(snapshot?.summary.averageDurationMs),
     errorRate: snapshot?.requestOutcomes ? formatPercent(snapshot.requestOutcomes.failedCount, snapshot.requestOutcomes.requestCount) : '—',
-  }), [snapshot?.summary, snapshot?.requestOutcomes, i18n.language, t])
+  }), [filters, snapshot?.summary, snapshot?.partialArchiveDay, snapshot?.requestOutcomes, i18n.language, t])
   const statusDistribution = useMemo<UsageStatusSlice[]>(() => {
     if (!snapshot) return []
     const requestCount = Math.max(0, snapshot.requestOutcomes?.requestCount ?? 0)
@@ -819,10 +825,21 @@ function formatRatioPercent(value: number | undefined): string {
   return `${Math.round(Math.min(1, value) * 1000) / 10}%`
 }
 
-function formatTimestamp(value: number, language: string): string {
+function calendarPeriodLabel({ dateRange, startAt, endAt }: UsageStatisticsFilters, language: string) {
+  if (!isUsageCalendarRange(dateRange) || startAt === undefined || endAt === undefined) return undefined
+  const date: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }
+  if (dateRange === 'yesterday-utc') return usageDateTime(startAt, language, date)
+  // A completed month's exclusive cutoff belongs to the next month.
+  const end = dateRange === 'last-month-utc' ? usageDateTime(endAt - 1, language, date)
+    : usageDateTime(endAt, language, { ...date, hour: '2-digit', minute: '2-digit' })
+  return dateRange === 'today-utc' ? end : `${new Date(startAt).toLocaleString(language, date)} – ${end}`
+}
+
+function formatTimestamp(value: number, language: string, utc: boolean): string {
+  const timeZone = utc ? 'UTC' : undefined
   try {
-    return usageDateTime(value, language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    return usageDateTime(value, language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone })
   } catch {
-    return usageDateTime(value)
+    return usageDateTime(value, undefined, { timeZone })
   }
 }

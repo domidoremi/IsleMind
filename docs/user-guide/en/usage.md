@@ -2,9 +2,9 @@
 id: "usage"
 slug: "usage"
 title: "Usage & costs"
-updatedAt: "2026-09-25"
-reviewedAt: "2026-09-25"
-reviewedSourceHash: "b43e329a9501465dc19acfc4a96a3213893d9799a85ab0800d904cfdf3b77567"
+updatedAt: "2026-12-30"
+reviewedAt: "2026-12-30"
+reviewedSourceHash: "8afafebe1c2448ccbe75a2bba6f61b0010bff8b3fb9edf959e13a89ec625d4be"
 ---
 # Usage & costs
 
@@ -23,6 +23,10 @@ Distinguish usage records from provider bills.
 2. Inspect requests and tokens, including failures, cancellations, and missing records.
 
 3. Use provider bills for estimated or unknown costs; unknown is not free.
+
+Check your provider's billing time zone first. Today, Yesterday, This month and Last month use midnight UTC, unlike the rolling 24-hour and 30-day periods. Requests count toward the period when they started, even if a retry crossed midnight. Today and This month stop at the time of selection or refresh. Paging, returning from details and exporting keep the same interval. Refresh to recalculate it.
+
+Archived usage is stored as UTC daily totals. If a period covers only part of an archived day, the overview warns that statistics and exports include the entire day.
 
 <a id="success"></a>
 ## Success

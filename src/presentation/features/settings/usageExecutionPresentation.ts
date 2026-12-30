@@ -10,7 +10,9 @@ export function usageCount(value: number | undefined, locale?: string): string {
 
 export function usageDateTime(value: number, locale?: string, options?: Intl.DateTimeFormatOptions): string {
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? date.toLocaleString(locale, options) : '—'
+  if (!Number.isFinite(date.getTime())) return '—'
+  const formatted = date.toLocaleString(locale, options)
+  return options?.timeZone === 'UTC' ? `${formatted} UTC` : formatted
 }
 
 export function usageDuration(value: number | undefined): string {
@@ -66,11 +68,12 @@ export function mapUsageExecutionRequest(
   t: TFunction,
   locale: string,
   providerName: (id: string) => string,
+  dateTimeOptions?: Intl.DateTimeFormatOptions,
 ): RedactedUsageRequestDetail {
   return {
     requestId: request.reference.id,
     title: t(request.reference.kind === 'attempt' ? 'usage.historicalAttempt' : 'usage.requestDetail'),
-    subtitle: usageDateTime(request.occurredAt, locale),
+    subtitle: usageDateTime(request.occurredAt, locale, dateTimeOptions),
     status: usagePresentationStatus(request.status),
     statusLabel: usageResultLabel(request.status, t),
     fields: [
@@ -110,15 +113,16 @@ export function usageCredentialGroupName(record: Pick<UsageRecord, 'providerId' 
   return name
 }
 
-export function usageAttemptFields(record: UsageRecord, t: TFunction, locale: string, credentialGroupName?: string): RedactedUsageRequestDetail['fields'] {
+export function usageAttemptFields(record: UsageRecord, t: TFunction, locale: string, credentialGroupName?: string,
+  dateTimeOptions?: Intl.DateTimeFormatOptions): RedactedUsageRequestDetail['fields'] {
   return [
     ...(record.execution?.routingPlan ? [{ id: 'routing-plan', label: t('routing.title'), value: safe(record.execution.routingPlan.name) }] : []),
     { id: 'model', label: t('usage.requestTarget'), value: safe(record.upstreamModel) },
     { id: 'provider', label: t('usage.executionConnection'), value: safe(record.providerName) },
     ...(record.credentialGroupId ? [{ id: 'credential-group', label: t('usage.executionCredentialGroup'),
       value: credentialGroupName ? safe(credentialGroupName) : t('usage.credentialGroupNameUnavailable') }] : []),
-    { id: 'start', label: t('usage.startedAt'), value: usageDateTime(record.occurredAt, locale) },
-    { id: 'end', label: t('usage.completedAt'), value: usageDateTime(record.completedAt, locale) },
+    { id: 'start', label: t('usage.startedAt'), value: usageDateTime(record.occurredAt, locale, dateTimeOptions) },
+    { id: 'end', label: t('usage.completedAt'), value: usageDateTime(record.completedAt, locale, dateTimeOptions) },
     { id: 'latency', label: t('usage.attemptDuration'), value: usageDuration(record.durationMs) },
     { id: 'first-token', label: t('usage.attemptFirstText'), value: usageDuration(record.firstTokenMs) },
     { id: 'measurement', label: t('usage.measurementSource'), value: t(`usage.measurement.${record.measurementSource}`) },
