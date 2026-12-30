@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.460",
-  "sourceAndroidVersionCode": 585,
-  "includedThroughCommit": "e7f4e6b7afd0bbfbd63e3d9ca29a6fa7785b47aa",
+  "sourceVersion": "1.1.461",
+  "sourceAndroidVersionCode": 586,
+  "includedThroughCommit": "16cc13307e994b5b2fd867f7b98756787080557d",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.459",
-    "previousVersionCommit": "033f537df9b5288b22a20a014b8e394b11a3c65c",
-    "previousIncludedThroughCommit": "4f7f855bef594a1ca8863327e0f2fdbde2903de6",
+    "previousVersion": "1.1.460",
+    "previousVersionCommit": "1bcac4b3af39954977262843a724669c50c8c020",
+    "previousIncludedThroughCommit": "e7f4e6b7afd0bbfbd63e3d9ca29a6fa7785b47aa",
     "verifiedLatestPushes": [
-      "033f537df9b5288b22a20a014b8e394b11a3c65c",
-      "91e1122cb8850bb5a1ec83e8dead019b5d6f0cf1",
-      "e7f4e6b7afd0bbfbd63e3d9ca29a6fa7785b47aa"
+      "1bcac4b3af39954977262843a724669c50c8c020",
+      "896eb18712f82f879e154c2dfef6032107c2e3fc",
+      "16cc13307e994b5b2fd867f7b98756787080557d"
     ],
-    "checkpointReason": "重复导入相同资料曾生成额外文档和索引，还可能让按唯一标题选定的资料失去匹配。现在写入前核对来源及有序正文，命中时沿用原件并保留粘贴草稿，未完成索引引导恢复，适合独立修复版。宿主 SQLite 覆盖并发、分批比对、同名改文、来源隔离及取消；离线导入、筛选后打开、回读重试、改稿、清空与恢复回归，以及类型、架构、移动布局和三语手册检查通过。Android 真机、浏览器端到端和真实 PDF 模型提取还没验证。仅发布源码说明，不发包、不上传附件、不部署。"
+    "checkpointReason": "同一连接内的重名模型过去只在同一页出现时才显示区分信息，翻页或缩小结果后容易误选。现在按整个连接的显示名判断，选择和收藏时都能核对实际请求 ID，且不扩大状态读取范围。影响日常模型切换，适合单独修复版。离线测试覆盖跨页、单项收藏、搜索、读屏标签、路由别名、多连接、场景、400 项目录及当前页读取范围；类型、架构、移动布局、服务商性能和三语手册检查通过。Android 真机、真实读屏、完整浏览器端到端及线上服务调用还没验证。仅发布源码说明，不发包、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
