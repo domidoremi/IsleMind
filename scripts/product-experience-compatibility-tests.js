@@ -582,7 +582,9 @@ function assertSourceIntegration() {
   assert.doesNotMatch(contextPanelSource, /onChangeText: \(localModelDownloadMirrorBaseUrl\) => updateSettings/, 'local-model mirror input does not persist the complete Settings snapshot per keypress')
   const contextAssetSource = fs.readFileSync(path.join(root, 'src/components/settings/ContextAssetCard.tsx'), 'utf8')
   assert.match(contextPanelSource, /ContextAssetList as ContextList/, 'knowledge and memory collections use the shared record-owned asset list')
-  assert.match(contextAssetSource, /function ContextAssetList\([\s\S]*?accessibilityLabel=\{clearLabel\}[\s\S]*?onPress=\{\(\) => void removal\.confirm\(\)\} style=\{\{ minHeight: 44,/, 'knowledge and memory clear controls retain their record identity and 44dp touch height')
+  assert.match(isleKitSource, /export const ISLE_MIN_TOUCH_TARGET = 44\b/, 'shared controls reserve a 44dp touch target')
+  assert.match(contextAssetSource, /const assetActionStyle = \{\s*minWidth: ISLE_MIN_TOUCH_TARGET,\s*minHeight: ISLE_MIN_TOUCH_TARGET,/, 'knowledge and memory actions reserve the shared touch width and height')
+  assert.match(contextAssetSource, /function ContextAssetList\([\s\S]*?<IslePressable accessibilityRole="button" accessibilityLabel=\{clearLabel\}[^>]*onPress=\{\(\) => void removal\.confirm\(\)\}\s*style=\{\[assetActionStyle,/, 'knowledge and memory clear controls retain their record identity, confirmation and touch target')
 
   const resetSource = fs.readFileSync(path.join(root, 'src/bootstrap/portableDataReset.ts'), 'utf8')
   assert.ok(resetSource.includes('portableDataResetRuntime'), 'bootstrap exposes the target-owned full local data cleanup seam')
