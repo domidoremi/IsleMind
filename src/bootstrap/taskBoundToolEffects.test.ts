@@ -503,7 +503,7 @@ test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-du
 // these are not ART/SAF, SQLite or production-app execution claims.
 const nativeFiles = { fileOperationVersion: 1, executeFileOperation: jest.fn(), cancelFileOperation: jest.fn(async () => true) }
 test.each(['apply', 'undo', 'partial first copy'] as const)(
-  'partial Android failure keeps the ledger check in the workflow, chat and continuation: %s', async scenario => {
+  'partial Android failure keeps the ledger warning and blocks continuation from the file receipt: %s', async scenario => {
     const previousOS = Platform.OS
     const previousNativeFiles = NativeModules.AndroidDeviceTools
     Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true })
@@ -555,8 +555,11 @@ test.each(['apply', 'undo', 'partial first copy'] as const)(
         expect(patch.content.length).toBeLessThanOrEqual(outputCharLimit)
         const visible = readVisibleChatMessageText({ role: 'assistant', ...patch }, key => key.endsWith('error.default') ? 'Request failed' : key)
         expect(visible).toContain('Applied before failure: ' + (firstFailed ? 0 : 1))
-        const continuation = getWorkflowContinuationActionFromMessage(patch)
-        if (continuation?.reason !== 'failed') throw new Error('Expected a failed workflow continuation')
+        expect(getWorkflowContinuationActionFromMessage(patch)).toBeUndefined()
+        // A legacy message with only the workflow summary can still offer a prompt.
+        // It must direct the user to review the ledger, never repeat the operation.
+        const continuation = getWorkflowContinuationActionFromMessage({ reasoning: patch.reasoning })
+        if (continuation?.reason !== 'failed') throw new Error('Expected a legacy failure review prompt')
         expect(patch.content.match(/Next step:/g)).toHaveLength(1)
         for (const text of [visible, continuation.suggestedUserPrompt]) {
           expect(text).toContain('Tasks ledger')
