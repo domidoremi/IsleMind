@@ -17,29 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.454",
-  "sourceAndroidVersionCode": 579,
-  "includedThroughCommit": "0fc862d35a9b75705f26bfbcf22eafb7191019a2",
+  "sourceVersion": "1.1.455",
+  "sourceAndroidVersionCode": 580,
+  "includedThroughCommit": "77a1b40f629002defe07a5bbdff536e4ffdd38d8",
   "lastUpdate": {
     "date": "2026-12-30",
-    "previousVersion": "1.1.453",
-    "previousVersionCommit": "7c816ef067537d7a87d9f0599826343a4eb7faf2",
-    "previousIncludedThroughCommit": "534333a725760ef0d94afb1913d105ca4db7b3fc",
+    "previousVersion": "1.1.454",
+    "previousVersionCommit": "82861a284d22a685595016bfee69e20c7a559951",
+    "previousIncludedThroughCommit": "0fc862d35a9b75705f26bfbcf22eafb7191019a2",
     "verifiedLatestPushes": [
-      "e0d9ba92d8202152621f7d4e966f2608aeb765b4",
-      "1bf3dd8bdda6ac76cad409cae9143f35c5dda2eb",
-      "208c01c346eb48be319a1c8f583b1133a378d61a",
-      "62b669f2c512a2ac9e0d086a5aa32f6ed75a203a",
-      "0f729ac3879e558583b0f7481c6f02b04926bdb1",
-      "745cbf2b7f027239967e669657b0b6c3fb5128fe",
-      "7c816ef067537d7a87d9f0599826343a4eb7faf2",
-      "28524230020ab3d3083d3d42be76bec61ed9dc8c",
-      "330a72f4550c48e86cc4211d31c421778cf57409",
-      "9df4df13c8bd80a88c6afe93b582f07b0374ad87",
-      "264214f2c8aec3e4fb36a58c9ea1363203fbc11b",
-      "0fc862d35a9b75705f26bfbcf22eafb7191019a2"
+      "82861a284d22a685595016bfee69e20c7a559951",
+      "002167cb8098a03a39f55d1742bbceb5dd96f57e",
+      "4693c316c4df1020ea84ab8c24ec9611ff19d7bf",
+      "3402d3a28b4a36f87b672b7fe6a601139c370149",
+      "77a1b40f629002defe07a5bbdff536e4ffdd38d8"
     ],
-    "checkpointReason": "自 v1.1.450 起，主线已合入定时任务管理与派发复核、文档导入和修订搜索、任务交接、配置与记忆管理等改动。本次补齐 Android 文字草稿保存失败的重试入口，并阻止文档库将无效 UTF-8 保存成乱码。按主要使用路径和数据正确性影响推进源码补丁版本，累计说明覆盖未单独发布的源码改动。主客户端相关 Jest、SQLite、类型检查、架构和更新交付离线回归通过。真机、真实浏览器与模型服务、独立 Flutter 客户端验收还没验证。仅发布源码更新说明，不构建、不上传附件、不部署。"
+    "checkpointReason": "文件导入统一校验 UTF-8 字节，避免损坏的备份或资料被当作合法文本保存。大文件分段读取，保留源文件；Android 恢复在更新设置中显示下载进度并修正横幅及通知的阶段名称。按数据正确性和常用流程的影响推进源码补丁版本。相关导入、更新、技能兼容回归、完整离线 provider-intelligence、类型、架构和产品体验检查通过。Android 真机、真实浏览器、大文件实际峰值内存、读屏及实际下载和安装还没验证。只发布源码更新说明，不构建、不上传附件、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-30",
