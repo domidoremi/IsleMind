@@ -90,6 +90,15 @@ export interface ConversationHistoryPageReader {
   loadHistoryPage(input?: ConversationHistoryPageInput): Promise<ConversationHistoryPage>
 }
 
+export const CONVERSATION_HISTORY_PIN_LIMIT = 20
+
+/** Device-local favorites, independent of the chronological history cursor. */
+export interface ConversationHistoryPins {
+  loadPinnedHistoryRows(signal?: AbortSignal): Promise<ConversationHistoryRow[]>
+  /** Return the current row, 'limit' for a new pin at capacity, or false for a missing conversation. */
+  setHistoryPin(conversationId: string, pinned: boolean): Promise<ConversationHistoryRow | 'limit' | false>
+}
+
 /** Most recent saved chat per requested provider, without hydrating messages. */
 export interface ProviderConversationRecencyReader {
   loadProviderConversationRecency(providerIds: readonly string[]): Promise<ReadonlyMap<string, number>>

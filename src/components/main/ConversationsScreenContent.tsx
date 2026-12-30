@@ -71,7 +71,10 @@ interface VisibleConversationRange {
 
 const projectedHistoryRows = new WeakMap<Conversation, ConversationRowData>()
 
-function mergeHistoryRows(historyRows: readonly ConversationRowData[], loaded: readonly Conversation[], draftIds: ReadonlySet<string>): ConversationRowData[] {
+function mergeHistoryRows(
+  historyRows: readonly ConversationRowData[], loaded: readonly Conversation[],
+  draftIds: ReadonlySet<string>, pinnedIds: ReadonlySet<string>,
+): ConversationRowData[] {
   const liveRows = new Map<string, ConversationRowData>()
   for (const conversation of loaded) {
     if (draftIds.has(conversation.id)) continue
@@ -86,16 +89,18 @@ function mergeHistoryRows(historyRows: readonly ConversationRowData[], loaded: r
   const pagedIds = new Set(historyRows.map(row => row.id))
   const unpaged = [...liveRows.values()].filter(row => !pagedIds.has(row.id))
     .sort((left, right) => right.updatedAt - left.updatedAt)
-  const combined: ConversationRowData[] = []
+  const pinned: ConversationRowData[] = []
+  const regular: ConversationRowData[] = []
+  const append = (row: ConversationRowData) => (pinnedIds.has(row.id) ? pinned : regular).push(row)
   let next = 0
   // Anchor insertions to saved timestamps so a live update cannot move another row.
   for (const row of historyRows) {
     if (draftIds.has(row.id)) continue
-    while (next < unpaged.length && unpaged[next].updatedAt > row.updatedAt) combined.push(unpaged[next++])
-    combined.push(liveRows.get(row.id) ?? row)
+    while (next < unpaged.length && unpaged[next].updatedAt > row.updatedAt) append(unpaged[next++])
+    append(liveRows.get(row.id) ?? row)
   }
-  combined.push(...unpaged.slice(next))
-  return combined
+  while (next < unpaged.length) append(unpaged[next++])
+  return pinned.length ? pinned.concat(regular) : regular
 }
 
 function HistorySearchWebCell({ children, onFocusCapture, onLayout, style }: ComponentProps<NonNullable<FlatListProps<ConversationRowData>['CellRendererComponent']>>) {
@@ -155,6 +160,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }), [colors])
   const storedConversations = useChatStore((state) => state.conversations)
   const historyRows = useChatStore((state) => state.historyRows)
+  const pinnedConversationIds = useChatStore((state) => state.pinnedConversationIds)
   const loadMoreConversations = useChatStore((state) => state.loadMore)
   const chatLoading = useChatStore((state) => state.isLoading)
   const hasLoadedHistoryPage = useChatStore((state) => state.hasLoadedHistoryPage)
@@ -165,8 +171,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const failedDraft = useChatStore(state => state.failedDraftIds.length
     ? state.conversations.find(item => item.id === state.failedDraftIds[0]) : undefined)
   const conversations = useMemo(
-    () => mergeHistoryRows(historyRows, storedConversations, draftConversationIds),
-    [draftConversationIds, historyRows, storedConversations]
+    () => mergeHistoryRows(historyRows, storedConversations, draftConversationIds, pinnedConversationIds),
+    [draftConversationIds, historyRows, pinnedConversationIds, storedConversations]
   )
   const currentId = useChatStore((state) => state.currentId)
   const select = useChatStore((state) => state.select)

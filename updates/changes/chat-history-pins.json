@@ -1,0 +1,37 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-history-pins",
+  "createdAtMs": 1798629951110,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "features",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/chat.md",
+    "docs/user-guide/ja/chat.md",
+    "docs/user-guide/zh-CN/chat.md",
+    "src/bootstrap/conversationStorePersistence.ts",
+    "src/bootstrap/portableImportRecovery.ts",
+    "src/components/conversations/ConversationRow.tsx",
+    "src/components/main/ConversationsScreenContent.tsx",
+    "src/components/main/history/HistoryPresentation.tsx",
+    "src/generated/userGuide.ts",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/modules/conversations/adapters/sqliteConversationRepository.ts",
+    "src/modules/conversations/application/conversationStorePersistence.ts",
+    "src/modules/conversations/contracts.ts",
+    "src/presentation/features/conversations/conversationStorePersistenceCommand.ts",
+    "src/store/chatStore.ts"
+  ],
+  "texts": {
+    "en": "Pin up to 20 chats on this device from Conversation history or search results. Clear the search field to see them at the top without changing search rankings or the chat that opens at startup.",
+    "zh-CN": "在「对话记录」或搜索结果中点「⋯」即可置顶常用对话，本机最多 20 个。清空搜索框即可在列表顶部找到它们，不改变搜索排名或启动时打开的对话。",
+    "ja": "「会話履歴」や検索結果の「⋯」から、この端末でよく使う会話を 20 件まで固定できます。検索欄を空にすると履歴の上部に表示されます。検索順位や起動時に開く会話は変わりません。"
+  }
+}

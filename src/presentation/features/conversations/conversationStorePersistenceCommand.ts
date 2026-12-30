@@ -184,9 +184,17 @@ export async function withConversationStoreRestore<Value>(work: (controls: {
   }
 }
 
-export function loadConversationHistoryPage(input?: ConversationHistoryPageInput): Promise<ConversationHistoryPage> {
+export function loadConversationHistoryPage(input?: ConversationHistoryPageInput): Promise<ConversationHistoryPage & {
+  pinnedRows?: ConversationHistoryRow[]
+}> {
   const boundPersistence = requirePersistence()
-  return mutationTail.then(() => boundPersistence.loadHistoryPage(input))
+  return mutationTail.then(async () => {
+    const page = await boundPersistence.loadHistoryPage(input)
+    if (input?.cursor || !boundPersistence.loadPinnedHistoryRows) return page
+    // Pins outside the first page must not become its cursor or a startup selection.
+    const pinnedRows = await boundPersistence.loadPinnedHistoryRows(input?.signal)
+    return { ...page, pinnedRows }
+  })
 }
 
 export function loadConversationHistorySearchPage(input: ConversationSearchPageInput): Promise<ConversationSearchPage> {
@@ -293,6 +301,19 @@ export function saveConversationUserTurn(
   }, conversation.id)
 }
 
+export function setConversationHistoryPin(
+  conversationId: string, pinned: boolean, onCommitted: (row: ConversationHistoryRow) => void,
+): Promise<boolean | 'limit'> {
+  const boundPersistence = requirePersistence()
+  return enqueueConversationMutation(async () => {
+    if (!boundPersistence.setHistoryPin) throw new Error('conversation_history_pin_unavailable')
+    const row = await boundPersistence.setHistoryPin(conversationId, pinned)
+    if (!row || row === 'limit') return row
+    onCommitted(row)
+    return true
+  }, null)
+}
+
 export function renameConversationRecord(
   conversationId: string, title: string, updatedAt: number, onCommitted?: (row?: ConversationHistoryRow) => void,
 ): Promise<boolean> {
@@ -372,6 +393,7 @@ export function saveConversationScenePlanRecord(
 export function replaceConversationRecords(
   conversations: readonly Conversation[],
   mode?: 'local-data-reset',
+  onReplacedPins?: (pins: readonly ConversationHistoryRow[]) => void,
 ): Promise<void> {
   const boundPersistence = requirePersistence()
   const earlierDeletions = new Map(pendingRecordDeletions)
@@ -393,6 +415,9 @@ export function replaceConversationRecords(
       if (deletion) deletion.committed = false
     }
     notifyRecordRemoval({ kind: 'replaced', conversationIds })
+    if (onReplacedPins && conversations.length && boundPersistence.loadPinnedHistoryRows) {
+      onReplacedPins(await boundPersistence.loadPinnedHistoryRows())
+    }
   })
 }
 
@@ -418,10 +443,12 @@ function requirePersistence(): ConversationStorePersistencePort {
   return persistence
 }
 
-function enqueueConversationMutation<T>(operation: () => Promise<T>, conversationId?: string): Promise<T> {
+function enqueueConversationMutation<T>(operation: () => Promise<T>, conversationId?: string | null): Promise<T> {
   if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const result = mutationTail.then(operation, operation)
   mutationTail = result.then(() => undefined, () => undefined)
+  // Local history preferences serialize with deletes and restores but never mutate a transcript.
+  if (conversationId === null) return result
   const listenerGroups = conversationId === undefined
     ? recordMutationListeners.values() : [recordMutationListeners.get(conversationId)]
   for (const listeners of listenerGroups) {

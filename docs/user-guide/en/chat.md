@@ -4,7 +4,7 @@ slug: "chat"
 title: "Chat & attachments"
 updatedAt: "2026-12-30"
 reviewedAt: "2026-12-30"
-reviewedSourceHash: "02054fd28eeafe2f7b7320947aa804a89be7be76fa800b133b582c7add6b8d09"
+reviewedSourceHash: "b1f43984e49ad805da8ab85aa682fce3e437571be7aa378e1cab392f0723052d"
 ---
 # Chat & attachments
 
@@ -27,6 +27,8 @@ Send messages and use files safely.
 4. Tap the magnifying glass at the top to find messages, attachment names, or document titles and text as they were sent. Each matching message counts once. Start at the newest match and use the up and down arrows to move between matches. In the Web search field, Enter and Shift+Enter also move between matches. Press Esc to close.
 
 5. To keep several messages together, open a message menu, choose Multi-select, check the messages and tap Save. Confirm to open the [saved document](documents.md#save-and-reuse). Search keeps a checked reply version visible. Uncheck it to preview another matching version of that reply.
+
+6. In Conversation history, tap ⋯ next to a chat and choose Pin to keep it at the top. You can also pin an older chat from search results. Results stay in order of relevance; clear the search field to see your pinned chats. Choose Unpin in the same menu to move a chat back. You can pin up to 20 chats on this device. Backups do not transfer pins.
 
 <a id="success"></a>
 ## Success

@@ -226,6 +226,7 @@ beforeEach(() => {
   }
   bindConversationStorePersistence(persistence)
   useChatStore.setState({ conversations: browsing, draftConversationIds: new Set(), failedDraftIds: [], currentId: recent.id, isLoading: false,
+    pinnedConversationIds: new Set(),
     historyRows: [], hasLoadedHistoryPage: true, historyCursor, historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
 })
 afterEach(() => releaseConversationStorePersistence(persistence))
@@ -296,6 +297,57 @@ it('browses lightweight older pages alongside live rows and opens the exact unlo
   expect(useChatStore.getState().conversations).toBe(storedConversations)
   expect(persistence.loadRecord).not.toHaveBeenCalled()
   expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
+})
+
+it('groups pinned live and saved rows once, preserving each group order and excluding drafts', async () => {
+  const live = { ...recent, updatedAt: 90 }
+  const latest = { ...record('latest', 'New chat'), updatedAt: 100 }
+  const draft = { ...record('draft', 'Unsaved'), updatedAt: 105 }
+  const pinned = { id: 'pinned', title: 'Old favorite', updatedAt: 1, preview: 'Old' }
+  useChatStore.setState({
+    conversations: [draft, latest, live],
+    historyRows: [
+      { id: live.id, title: 'Stale title', updatedAt: 60, preview: '' },
+      { id: 'regular', title: 'Other chat', updatedAt: 50, preview: '' },
+      pinned,
+    ],
+    draftConversationIds: new Set([draft.id]),
+    pinnedConversationIds: new Set([pinned.id, live.id]),
+  })
+  const screen = await render(<ConversationsScreenContent />)
+  const titles = () => screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)
+  expect(titles()).toEqual([live.title, pinned.title, latest.title, 'Other chat'])
+  persistence.setHistoryPin = jest.fn(async () => pinned)
+  await act(async () => { await useChatStore.getState().setPinned(pinned.id, false) })
+  expect(titles()).toEqual([live.title, latest.title, 'Other chat', pinned.title])
+  expect(useChatStore.getState().currentId).toBe(live.id)
+})
+
+it('brings an older search result to the browse list without reranking matches or changing Enter', async () => {
+  const best = { ...target, updatedAt: 8 }
+  const older = { ...record('older', 'Field notes'), messages: [message('match', best.title)] }
+  const saved = { id: older.id, title: older.title, updatedAt: 1, preview: best.title }
+  const loaded = [{ ...recent, updatedAt: 12 }]
+  useChatStore.setState({ conversations: loaded })
+  persistence.setHistoryPin = jest.fn(async () => saved)
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([older, best]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  const titles = () => screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)
+  await fireEvent.changeText(input, best.title)
+  expect(await screen.findByRole('button', { name: older.title })).toBeEnabled()
+  expect(titles()).toEqual([best.title, older.title])
+  await act(async () => { expect(await useChatStore.getState().setPinned(older.id, true)).toBe('saved') })
+  expect(titles()).toEqual([best.title, older.title])
+  expect(searchCursors()).toEqual([undefined])
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: best.id, returnTo: 'history' } })
+  await fireEvent.changeText(input, '')
+  expect(titles()).toEqual([older.title, recent.title])
+  expectBrowsingUnchanged(loaded)
+  expect(persistence.loadRecord).not.toHaveBeenCalled()
+  await act(async () => { await useChatStore.getState().setPinned(older.id, false) })
+  expect(titles()).toEqual([recent.title, older.title])
 })
 
 it('keeps a failed branch recoverable until navigation actually focuses the editor', async () => {

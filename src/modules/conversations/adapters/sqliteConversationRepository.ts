@@ -9,9 +9,9 @@ import {
 import type { Conversation, MessageStatus } from '@/types/chatContracts'
 import { sanitizeProcessTraceForBoundary, snapshotPlainData, type ProcessTrace } from '@/core'
 import { normalizeSearchText } from '@/utils/text'
-import { ConversationSearchChangedError } from '../contracts'
+import { CONVERSATION_HISTORY_PIN_LIMIT, ConversationSearchChangedError } from '../contracts'
 import type {
-  ConversationHistoryPageReader, ConversationHistoryRow, ConversationRecordRemoval, ConversationRecordTitleWriter,
+  ConversationHistoryPageReader, ConversationHistoryPins, ConversationHistoryRow, ConversationRecordRemoval, ConversationRecordTitleWriter,
   ConversationRecoveredWorkspaceWritebackTraceWriter,
   ConversationRepository, ConversationSearchPage, ConversationSearchPageInput,
   ConversationSearchPageReader, ConversationSummary, ConversationSummaryReader, ConversationTitleReader, ProviderConversationRecencyReader,
@@ -108,9 +108,26 @@ const SELECT_ADDRESSED_CONVERSATION_STATE = `SELECT record.id AS recordId, state
   LEFT JOIN conversation_record_state AS state ON state.conversationId = target.id`
 const CONVERSATION_MESSAGE_COLUMNS = 'conversationId, id, ordinal, messageJson'
 const SELECT_CONVERSATION_MESSAGES = `SELECT ${CONVERSATION_MESSAGE_COLUMNS} FROM conversation_message_records`
-const SELECT_HISTORY_CANDIDATES = `SELECT record.id, record.title, record.updatedAt, state.messageCount
+const HISTORY_COLUMNS = 'record.id, record.title, record.updatedAt, state.messageCount'
+const SELECT_HISTORY_CANDIDATES = `SELECT ${HISTORY_COLUMNS}
   FROM conversation_records AS record
   JOIN conversation_record_state AS state ON state.conversationId = record.id`
+const PIN_OWNER_CREATED_AT = `CASE WHEN json_valid(state.stateJson) THEN
+  CASE WHEN json_type(state.stateJson, '$.id') = 'text' AND json_extract(state.stateJson, '$.id') = record.id
+    AND json_type(state.stateJson, '$.createdAt') IN ('integer', 'real')
+    AND json_extract(state.stateJson, '$.createdAt') BETWEEN -${Number.MAX_VALUE} AND ${Number.MAX_VALUE}
+    THEN json_extract(state.stateJson, '$.createdAt') END END`
+const SELECT_PIN_OWNER = `SELECT record.id, ${PIN_OWNER_CREATED_AT} AS createdAt
+  FROM conversation_records AS record
+  LEFT JOIN conversation_record_state AS state ON state.conversationId = record.id
+  WHERE record.id = ?`
+// Drive the lookup from the small preference table, not the entire conversation history.
+const FROM_CURRENT_PINS = `FROM conversation_history_pins AS pin
+  CROSS JOIN conversation_records AS record ON record.id = pin.conversationId
+  CROSS JOIN conversation_record_state AS state ON state.conversationId = record.id
+  WHERE pin.createdAt = ${PIN_OWNER_CREATED_AT}`
+const PRUNE_HISTORY_PINS = `DELETE FROM conversation_history_pins
+  WHERE conversationId NOT IN (SELECT pin.conversationId ${FROM_CURRENT_PINS})`
 const WORKSPACE_WRITEBACK_TRACE_PREFIX = 'workspace-writeback:'
 
 interface ConversationMessageRow {
@@ -248,6 +265,17 @@ const ensureConversationRecords = async (database: Awaited<ReturnType<SqliteData
       // An unversioned primary may have been saved after an earlier deletion and restore.
       await transaction.exec('ALTER TABLE conversation_composer_draft_deletions ADD COLUMN retiresUnversionedPrimary INTEGER NOT NULL DEFAULT 0')
     },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: 9,
+    name: 'local-conversation-history-pins',
+    async up(transaction) {
+      // Portable restore may temporarily replace every record before rolling back.
+      await transaction.exec(`CREATE TABLE conversation_history_pins (
+        conversationId TEXT PRIMARY KEY NOT NULL,
+        createdAt INTEGER NOT NULL
+      )`)
+    },
   }])
   return hasRequiredConversationPayloadColumn(database)
 }
@@ -298,7 +326,9 @@ export function createSqliteConversationRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
   & Required<ConversationRecordTitleWriter> & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
+  & ConversationHistoryPins
   & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
+    pruneHistoryPins(): Promise<void>
     loadContextSummary(id: string, signal?: AbortSignal): Promise<ConversationContextSummary | undefined>
     loadResourceSummary(id: string, signal?: AbortSignal): Promise<ConversationResourceSummary | undefined>
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
@@ -340,6 +370,14 @@ export function createSqliteConversationRepository(
       await upsertConversation(transaction, conversation, requireLegacyPayload)
     }
     await advanceSearchRevision(transaction)
+  }
+
+  async function readStoredHistoryRow(transaction: SqliteExecutor, conversationId: string): Promise<ConversationHistoryRow> {
+    const row = await transaction.getFirst<ConversationHistoryProjection>(
+      historyProjectionSql(`${SELECT_HISTORY_CANDIDATES} WHERE record.id = ?`), [conversationId],
+    )
+    if (!row) throw new ConversationRepositoryDataError()
+    return toConversationHistoryRow(row)
   }
 
   async function renameStoredRecord<Result>(
@@ -384,6 +422,7 @@ export function createSqliteConversationRepository(
           `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision, retiresUnversionedPrimary)
            SELECT ?, revision, 1 FROM conversation_search_revision WHERE id = 1`, [conversationId],
         )
+        await transaction.run('DELETE FROM conversation_history_pins WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_message_records WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_record_state WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_records WHERE id = ?', [conversationId])
@@ -393,13 +432,7 @@ export function createSqliteConversationRepository(
       return renameStoredRecord(conversationId, title, updatedAt, () => true)
     },
     renameRecordWithHistoryRow(conversationId, title, updatedAt) {
-      return renameStoredRecord(conversationId, title, updatedAt, async transaction => {
-        const row = await transaction.getFirst<ConversationHistoryProjection>(
-          historyProjectionSql(`${SELECT_HISTORY_CANDIDATES} WHERE record.id = ?`), [conversationId],
-        )
-        if (!row) throw new ConversationRepositoryDataError()
-        return toConversationHistoryRow(row)
-      })
+      return renameStoredRecord(conversationId, title, updatedAt, transaction => readStoredHistoryRow(transaction, conversationId))
     },
     async persistRecoveredWorkspaceWritebackTrace(conversationId, assistantMessageId, trace, signal) {
       if (signal.aborted) throw new DOMException('Workspace writeback trace recovery was aborted.', 'AbortError')
@@ -586,6 +619,44 @@ export function createSqliteConversationRepository(
       const last = rows.at(-1)
       return { rows, hasMore, ...(hasMore && last ? { nextCursor: encodeConversationPageCursor(last.updatedAt, last.id) } : {}) }
     },
+    async loadPinnedHistoryRows(signal) {
+      throwIfConversationReadAborted(signal)
+      const value = await database()
+      throwIfConversationReadAborted(signal)
+      const projections = await value.getAll<ConversationHistoryProjection>(
+        historyProjectionSql(`SELECT ${HISTORY_COLUMNS} ${FROM_CURRENT_PINS}
+          ORDER BY record.updatedAt DESC, record.id ASC LIMIT ?`), [CONVERSATION_HISTORY_PIN_LIMIT], signal,
+      )
+      throwIfConversationReadAborted(signal)
+      return projections.map(toConversationHistoryRow)
+    },
+    async setHistoryPin(conversationId, pinned) {
+      const value = await database()
+      return value.transaction(async transaction => {
+        const owner = await transaction.getFirst<{ valid: number; pinned: number }>(
+          `SELECT owner.createdAt IS NOT NULL AS valid, pin.conversationId IS NOT NULL AS pinned
+           FROM (${SELECT_PIN_OWNER}) AS owner
+           LEFT JOIN conversation_history_pins AS pin ON pin.conversationId = owner.id AND pin.createdAt = owner.createdAt`,
+          [conversationId],
+        )
+        if (!owner) return false
+        if (!owner.valid) throw new ConversationRepositoryDataError()
+        if (pinned && !owner.pinned) {
+          const total = await transaction.getFirst<{ count: number }>(`SELECT COUNT(*) AS count ${FROM_CURRENT_PINS}`)
+          if (!total) throw new ConversationRepositoryDataError()
+          if (total.count >= CONVERSATION_HISTORY_PIN_LIMIT) return 'limit'
+          await transaction.run(
+            `INSERT OR REPLACE INTO conversation_history_pins (conversationId, createdAt) ${SELECT_PIN_OWNER}`, [conversationId],
+          )
+        } else if (!pinned && owner.pinned) {
+          await transaction.run('DELETE FROM conversation_history_pins WHERE conversationId = ?', [conversationId])
+        }
+        return readStoredHistoryRow(transaction, conversationId)
+      })
+    },
+    async pruneHistoryPins() {
+      await (await database()).run(PRUNE_HISTORY_PINS)
+    },
     async loadProviderConversationRecency(providerIds) {
       const ids = [...new Set(providerIds.filter(id => typeof id === 'string' && id.trim() && id !== 'local-setup'))]
       if (!ids.length) return new Map()
@@ -705,6 +776,7 @@ export function createSqliteConversationRepository(
           [JSON.stringify(conversations.map(item => item.id))],
         )
         await replaceSnapshot(transaction, conversations)
+        await transaction.run(PRUNE_HISTORY_PINS)
       })
     },
     async clear() {
@@ -715,6 +787,7 @@ export function createSqliteConversationRepository(
         await transaction.run('DELETE FROM conversation_records')
         await transaction.run('DELETE FROM conversation_composer_submission_receipts')
         await transaction.run('DELETE FROM conversation_composer_draft_deletions')
+        await transaction.run('DELETE FROM conversation_history_pins')
         await advanceSearchRevision(transaction)
       })
     },

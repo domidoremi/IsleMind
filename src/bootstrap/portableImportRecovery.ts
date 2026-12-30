@@ -906,7 +906,11 @@ function createConversationParticipant(
       const backup = parseConversationBackup(await readVerifiedBlob(store, envelope, id))
       await replaceConversations(backup, envelope.operationId, 'source', conversationChanges)
     },
-    cleanup(envelope) {
+    async cleanup(envelope) {
+      // While a replacement can still roll back, the original local pins must remain recoverable.
+      if (envelope.phase === 'committed' && await journalMayHaveReplacedConversations(envelope)) {
+        await conversationPersistence.pruneHistoryPins()
+      }
       return store.removeBlob(envelope.operationId, id)
     },
   }

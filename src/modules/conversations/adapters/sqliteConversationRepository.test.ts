@@ -21,7 +21,7 @@ import {
   type ConversationComposerDraftEnvelope,
 } from '../application/conversationComposerDraft'
 import { captureConversationTextAttachments } from '../application/conversationTextAttachmentCapture'
-import { ConversationSearchChangedError } from '../contracts'
+import { CONVERSATION_HISTORY_PIN_LIMIT, ConversationSearchChangedError } from '../contracts'
 import { createSqliteConversationRepository } from './sqliteConversationRepository'
 
 it.each([8_640_000_000_000_001, -8_640_000_000_000_001, 0, 8_640_000_000_000_000, -8_640_000_000_000_000])(
@@ -2132,6 +2132,149 @@ it.each(['history', 'search', 'summary', 'lightweight history'] as const)('seeks
     ]))
     expect(await page(first.nextCursor!)).toEqual({ ids: ['older:b', 'oldest'], hasMore: false })
   } finally { native.close() }
+})
+
+describe('device-local history pins through host SQLite', () => {
+  it('projects deep pins in history order across reopen without changing records, pagination or search', async () => {
+    let inspecting = false
+    const transfer: object[] = []
+    const plans: string[] = []
+    const { native, repository, provider } = referenceDatabase((sql, rows, values) => {
+      if (!inspecting) return
+      transfer.push(...rows)
+      if (sql.includes('WITH history_page') && sql.includes('conversation_history_pins')) {
+        const plan = native.query(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[]
+        plans.push(...plan.map(row => row.detail))
+      }
+    })
+    try {
+      const target = { ...referenceRecord('old:chat', 1), createdAt: 0 }
+      target.messages.push({ id: 'last', role: 'assistant', timestamp: 2, status: 'streaming',
+        content: 'PRIVATE RAW', responseText: `Head ${'x'.repeat(2000)} PRIVATE MIDDLE ${'y'.repeat(2000)} Tail` })
+      const tied = ['\uE000', '\u{1F30A}'].map(id => ({ ...referenceRecord(id, 2), messages: [] }))
+      const recent = Array.from({ length: 80 }, (_, i) => referenceRecord(`recent-${i}`, 5 + i))
+      await repository.replaceAll([target, ...tied, ...recent])
+      const first = await repository.loadHistoryPage()
+      const second = await repository.loadHistoryPage({ cursor: first.nextCursor })
+      const last = await repository.loadHistoryPage({ cursor: second.nextCursor })
+      const search = await repository.loadSearchPage({ limit: 1 })
+      const stored = () => ['conversation_records', 'conversation_record_state', 'conversation_message_records', 'conversation_search_revision']
+        .map(table => native.query(`SELECT * FROM ${table} ORDER BY rowid`).all())
+      const before = stored()
+      expect(last.rows.map(row => row.id)).toEqual([tied[0].id, tied[1].id, target.id])
+      expect(last.rows[2]).toMatchObject({ status: 'streaming', preview: expect.stringMatching(/^Head .* Tail$/) })
+
+      inspecting = true
+      expect(await repository.setHistoryPin(target.id, true)).toEqual(last.rows[2])
+      await repository.setHistoryPin(tied[1].id, true)
+      await repository.setHistoryPin(tied[0].id, true)
+      expect(await repository.loadPinnedHistoryRows()).toEqual(last.rows)
+      inspecting = false
+      expect(JSON.stringify(transfer)).not.toMatch(/messageJson|stateJson|PRIVATE/)
+      expect(plans).toContainEqual(expect.stringMatching(/SEARCH .*\(conversationId=\? AND ordinal=\?\)/i))
+      expect(plans.some(detail => /SCAN (record|state|tail)\b/i.test(detail))).toBe(false)
+      const reopened = createSqliteConversationRepository(provider)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual(last.rows)
+      expect(await reopened.loadHistoryPage()).toEqual(first)
+      expect(await reopened.loadHistoryPage({ cursor: second.nextCursor })).toEqual(last)
+      expect(await reopened.setHistoryPin(tied[0].id, false)).toEqual(last.rows[0])
+      expect(stored()).toEqual(before)
+      expect((await reopened.loadSearchPage({ limit: 1, cursor: search.nextCursor })).conversations[0].id).toBe(first.rows[1].id)
+
+      await reopened.save({ ...target, messages: [target.messages[0]] })
+      const renamed = await reopened.renameRecordWithHistoryRow(target.id, 'Renamed', 99)
+      expect(renamed).toMatchObject({ title: 'Renamed', preview: target.messages[0].content, status: 'done' })
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([renamed, last.rows[1]])
+    } finally { native.close() }
+  })
+
+  it('serializes the last slot, accepts idempotent writes and frees slots on removal without resurrecting pins', async () => {
+    const { native, repository } = referenceDatabase()
+    try {
+      const records = Array.from({ length: CONVERSATION_HISTORY_PIN_LIMIT + 1 }, (_, i) => referenceRecord(`pin-${i}`, i))
+      const [first, second, ...others] = records
+      await repository.replaceAll(records)
+      for (const { id } of others) await repository.setHistoryPin(id, true)
+      expect(await Promise.all([repository.setHistoryPin(first.id, true), repository.setHistoryPin(second.id, true)]))
+        .toEqual([expect.objectContaining({ id: first.id }), 'limit'])
+      expect(await repository.loadPinnedHistoryRows()).toHaveLength(20)
+      const changes = () => native.query('SELECT total_changes() AS count').get().count
+      const before = changes()
+      expect(await repository.setHistoryPin(first.id, true)).toMatchObject({ id: first.id })
+      expect(await repository.setHistoryPin(second.id, false)).toMatchObject({ id: second.id })
+      expect(await repository.setHistoryPin('missing', true)).toBe(false)
+      expect(changes()).toBe(before)
+
+      await repository.remove(first.id)
+      expect(await repository.setHistoryPin(first.id, false)).toBe(false)
+      await repository.save(first)
+      expect(await repository.setHistoryPin(second.id, true)).toMatchObject({ id: second.id })
+      const pins = await repository.loadPinnedHistoryRows()
+      expect(pins).toHaveLength(20)
+      expect(pins.map(row => row.id)).not.toContain(first.id)
+    } finally { native.close() }
+  })
+
+  it('hides mismatched identities during reversible restore and prunes only after commit', async () => {
+    const { native, repository, provider } = referenceDatabase()
+    try {
+      const kept = referenceRecord('kept', 3)
+      const changed = { ...referenceRecord('changed', 2), createdAt: 0.5 }
+      const removed = referenceRecord('removed', 1)
+      const source = [kept, changed, removed]
+      const target = [{ ...kept, title: 'Restored' }, { ...changed, createdAt: 1 }]
+      await repository.replaceAll(source)
+      for (const record of source) await repository.setHistoryPin(record.id, true)
+      const original = await repository.loadPinnedHistoryRows()
+      expect(await repository.compareAndReplaceSnapshot(target, [source], async () => {})).toBe(true)
+      const reopened = createSqliteConversationRepository(provider)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([{ ...original[0], title: 'Restored' }])
+      expect(await reopened.compareAndReplaceSnapshot(source, [target], async () => {})).toBe(true)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual(original)
+
+      expect(await reopened.compareAndReplaceSnapshot(target, [source], async () => {})).toBe(true)
+      await reopened.pruneHistoryPins()
+      await reopened.pruneHistoryPins()
+      expect(await reopened.compareAndReplaceSnapshot(source, [target], async () => {})).toBe(true)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([original[0]])
+
+      await reopened.setHistoryPin(changed.id, true)
+      await reopened.setHistoryPin(removed.id, true)
+      await reopened.replaceAll(target)
+      await reopened.replaceAll(source)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([original[0]])
+      await reopened.clear()
+      await reopened.save(kept)
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([])
+    } finally { native.close() }
+  })
+
+  it('rolls back on projection failure, isolates corrupt owners and respects cancellation', async () => {
+    let fail = false
+    let cancel: AbortController | undefined
+    const { native, repository, queries } = referenceDatabase(sql => {
+      if (!sql.includes('WITH history_page')) return
+      if (fail) throw new Error('fixture pin preview failure')
+      cancel?.abort()
+    })
+    try {
+      await repository.replaceAll([referenceRecord('valid'), referenceRecord('broken')])
+      fail = true
+      await expect(repository.setHistoryPin('valid', true)).rejects.toThrow('fixture pin preview failure')
+      fail = false
+      expect(await repository.loadPinnedHistoryRows()).toEqual([])
+      await repository.setHistoryPin('broken', true)
+      const row = await repository.setHistoryPin('valid', true)
+      native.query('UPDATE conversation_record_state SET stateJson = ? WHERE conversationId = ?').run('{bad', 'broken')
+      expect(await repository.loadPinnedHistoryRows()).toEqual([row])
+      await expect(repository.setHistoryPin('broken', true)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+      cancel = new AbortController()
+      await expect(repository.loadPinnedHistoryRows(cancel.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      const before = queries.length
+      await expect(repository.loadPinnedHistoryRows(cancel.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(queries.length).toBe(before)
+    } finally { native.close() }
+  })
 })
 
 describe('lightweight conversation history through host SQLite', () => {

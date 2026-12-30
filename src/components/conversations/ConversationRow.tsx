@@ -9,6 +9,7 @@ import { useNavigationTrigger } from '@/components/navigation/AnimatedNavigation
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
+import { CONVERSATION_HISTORY_PIN_LIMIT } from '@/modules/conversations'
 import { useChatStore } from '@/store/chatStore'
 import { IslePressable } from '@/components/ui/isle'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
@@ -52,6 +53,8 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const compact = width < 390
   const remove = useChatStore((state) => state.delete)
   const rename = useChatStore((state) => state.rename)
+  const pinned = useChatStore((state) => state.pinnedConversationIds.has(conversation.id))
+  const setPinned = useChatStore((state) => state.setPinned)
   const select = useChatStore((state) => state.select)
   const dialog = useIsleDialog()
   const { pointerHandlers, onRowPress } = useConversationRowPress()
@@ -61,11 +64,18 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const renameSaving = !!draft?.saving
   const [actionsOpen, setActionsOpen] = useState(false)
   const [deleteConfirming, setDeleteConfirming] = useState(false)
+  const [pinSaving, setPinSaving] = useState(false)
+  const pinPending = useRef(false)
+  const pinSession = useMemo(() => actionsOpen && !interactionDisabled ? { id: conversation.id } : null,
+    [actionsOpen, conversation.id, interactionDisabled])
+  const activePinSession = useRef<typeof pinSession>(null)
   const rowRef = useRef<View>(null)
   const actionsRef = useRef<View>(null)
+  const pinRef = useRef<View>(null)
   const saveRef = useRef<View>(null)
   const returnFocusToActions = useRef(false)
   const parkedSaveFocus = useRef(false)
+  const parkedPinFocus = useRef(false)
   const deleteOperation = useRef<{ confirmation: AbortController; approved: boolean }>(undefined)
   const openPendingReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rowLifetime = useRef<AbortController>(undefined)
@@ -80,13 +90,14 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const rowStatusToken = rowStatusTone ? colors.ui.tone[rowStatusTone] : undefined
   const rowMeta = formatConversationUpdatedAt(conversation.updatedAt, now, i18n.language, t)
   const rowStatusMeta = rowStatusLabel ? t('conversation.rowStatusMeta', { status: rowStatusLabel, meta: rowMeta }) : rowMeta
-  const rowAccessibilityMeta = active ? t('conversation.rowActiveMeta', { meta: rowStatusMeta }) : rowStatusMeta
+  const rowActiveMeta = active ? t('conversation.rowActiveMeta', { meta: rowStatusMeta }) : rowStatusMeta
+  const rowAccessibilityMeta = pinned ? t('conversation.rowPinnedMeta', { meta: rowActiveMeta }) : rowActiveMeta
   const rowAccessibilityValue = useMemo(() => t('conversation.rowAccessibilityValue', {
     preview: searchMatchAccessibilityPreview,
     meta: rowAccessibilityMeta,
   }), [rowAccessibilityMeta, searchMatchAccessibilityPreview, t])
   const matchDescriptionId = useId()
-  const describeMatchOnWeb = Platform.OS === 'web' && !renaming && !!searchMatchSummary
+  const describeRowOnWeb = Platform.OS === 'web' && !renaming && (pinned || !!searchMatchSummary)
   const renameInputAccessibilityValue = useMemo(
     () => ({ text: title.trim() || t('conversation.untitled') }),
     [t, title]
@@ -115,19 +126,27 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     setActionsOpen(false)
   }, [conversation.id, conversation.title])
 
+  // An accepted write can finish after the row leaves History or reopens its menu.
   useLayoutEffect(() => {
-    if (renameSaving) return
-    const shouldRestoreFocus = renaming ? parkedSaveFocus.current : returnFocusToActions.current
+    activePinSession.current = pinSession
+    return () => { activePinSession.current = null }
+  }, [pinSession])
+
+  useLayoutEffect(() => {
+    if (renameSaving || pinSaving) return
+    const restorePin = parkedPinFocus.current
+    const shouldRestoreFocus = restorePin || (renaming ? parkedSaveFocus.current : returnFocusToActions.current)
+    parkedPinFocus.current = false
     parkedSaveFocus.current = false
     returnFocusToActions.current = false
     if (!shouldRestoreFocus) return
     const row = rowRef.current as unknown as HTMLElement | null
     const doc = row?.ownerDocument
     if (!row || !doc) return
-    const canRestore = renaming ? doc.activeElement === row : doc.activeElement === doc.body || row.contains(doc.activeElement)
-    const target = (renaming ? saveRef.current : actionsRef.current) as unknown as HTMLElement | null
+    const canRestore = renaming || restorePin ? doc.activeElement === row : doc.activeElement === doc.body || row.contains(doc.activeElement)
+    const target = (renaming ? saveRef.current : restorePin && actionsOpen ? pinRef.current : actionsRef.current) as unknown as HTMLElement | null
     if (canRestore) target?.focus({ preventScroll: true })
-  }, [renaming, renameSaving])
+  }, [renaming, renameSaving, actionsOpen, pinSaving])
 
   useLayoutEffect(() => {
     const controller = new AbortController()
@@ -161,7 +180,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     select(conversation.id)
     router.push({ pathname: '/chat/[id]', params: { id: encodeConversationRouteParam(conversation.id), returnTo: 'history' } })
   })
-  const rowBusy = deleteConfirming || renameSaving || opening || openPending
+  const rowBusy = deleteConfirming || renameSaving || pinSaving || opening || openPending
   const rowActionDisabled = rowBusy || interactionDisabled
   const rowOpenAccessibilityState = useMemo(
     () => rowActionDisabled ? { selected: active || undefined, disabled: true, busy: true } : active ? { selected: true } : undefined,
@@ -179,6 +198,30 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
       openPendingRef.current = false
       setOpenPending(false)
     }, ROW_OPEN_PENDING_RELEASE_MS)
+  }
+
+  async function changePin() {
+    if (!pinSession || pinSession !== activePinSession.current || rowActionDisabled || pinPending.current) return
+    pinPending.current = true
+    const row = Platform.OS === 'web' ? rowRef.current as unknown as HTMLElement | null : null
+    if (row && row.ownerDocument.activeElement === (pinRef.current as unknown as HTMLElement)) {
+      row.focus({ preventScroll: true })
+    }
+    setPinSaving(true)
+    const result = await setPinned(pinSession.id, !pinned).catch(() => 'failed')
+    pinPending.current = false
+    if (rowLifetime.current?.signal.aborted) return
+    setPinSaving(false)
+    if (activePinSession.current !== pinSession) return
+    parkedPinFocus.current = !!row && row.ownerDocument.activeElement === row
+    if (result === 'saved') {
+      setActionsOpen(false)
+      dialog.toast({ title: t(pinned ? 'conversation.unpinSaved' : 'conversation.pinSaved'), tone: 'mint' })
+    } else if (result === 'limit') {
+      dialog.toast({ title: t('conversation.pinLimit', { count: CONVERSATION_HISTORY_PIN_LIMIT }), tone: 'amber' })
+    } else {
+      dialog.toast({ title: t('conversation.pinFailed'), tone: 'danger' })
+    }
   }
 
   function confirmDelete() {
@@ -330,8 +373,8 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
             accessibilityLabel={displayTitle}
             accessibilityHint={rowActionDisabled ? undefined : t('conversation.openAccessibilityHint')}
             accessibilityState={rowOpenAccessibilityState}
-            accessibilityValue={describeMatchOnWeb ? undefined : { text: rowAccessibilityValue }}
-            aria-describedby={describeMatchOnWeb ? matchDescriptionId : undefined}
+            accessibilityValue={describeRowOnWeb ? undefined : { text: rowAccessibilityValue }}
+            aria-describedby={describeRowOnWeb ? matchDescriptionId : undefined}
             style={styles.content}
           >
             <HistoryRowContent
@@ -342,13 +385,14 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
               meta={rowMeta}
               active={active}
               activeLabel={t('conversation.current')}
+              pinnedLabel={pinned ? t('conversation.pinned') : undefined}
               searchMatchSummary={searchMatchSummary}
               searchMatchFieldLabel={searchMatchFieldLabel}
               statusLabel={rowStatusLabel || undefined}
               statusColor={rowStatusToken?.foreground}
             />
           </IslePressable>
-          {describeMatchOnWeb ? <Text nativeID={matchDescriptionId} style={{ display: 'none' }}>{rowAccessibilityValue}</Text> : null}
+          {describeRowOnWeb ? <Text nativeID={matchDescriptionId} style={{ display: 'none' }}>{rowAccessibilityValue}</Text> : null}
           </>
         )}
         actions={renaming ? (
@@ -398,8 +442,19 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
             from={motion === 'full' ? { opacity: 0, translateY: -3 } : { opacity: 1 }}
             animate={{ opacity: 1, translateY: 0 }}
             transition={{ type: 'timing', duration: motion === 'full' ? 112 : 1 }}
-            style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6, marginTop: 9 }}
+            style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginTop: 9 }}
           >
+            <IslePressable
+              ref={pinRef}
+              onPress={rowActionDisabled ? undefined : onRowPress(() => void changePin())}
+              disabled={rowActionDisabled}
+              accessibilityRole="button"
+              accessibilityLabel={t(pinned ? 'conversation.unpinAccessibilityLabel' : 'conversation.pinAccessibilityLabel', { title: displayTitle })}
+              accessibilityState={rowActionAccessibilityState}
+              style={{ minWidth: 44, minHeight: 44, maxWidth: '100%', paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: iconActionSurface, borderWidth: subtleBorderWidth, borderColor: iconActionBorder }}
+            >
+              <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>{t(pinned ? 'conversation.unpin' : 'conversation.pin')}</Text>
+            </IslePressable>
             <IslePressable
               onPress={rowActionDisabled ? undefined : onRowPress(startRename)}
               disabled={rowActionDisabled}

@@ -97,10 +97,13 @@ describe('nullable Conversation preference migration (real SQLite)', () => {
       await repo.loadAll()
       expect(native.query("SELECT payloadJson FROM conversation_records WHERE id='broken'").get().payloadJson).toBe('{unresolved')
       expect(native.query("SELECT version FROM platform_schema_migrations WHERE scope='conversations' AND version=2").get()).toBeNull()
+      await repo.save(conversation)
+      const pin = await repo.setHistoryPin(conversation.id, true)
       native.query("UPDATE conversation_records SET payloadJson=? WHERE id='broken'").run(JSON.stringify({ ...conversation, id: 'broken' }))
       const reopened = createSqliteConversationRepository(provider)
       await reopened.loadAll()
       expect(native.query('PRAGMA table_info(conversation_records)').all().find((row: { name: string }) => row.name === 'payloadJson')).toBeUndefined()
+      expect(await reopened.loadPinnedHistoryRows()).toEqual([pin])
       await reopened.save({ ...conversation, id: 'unbound', providerId: null, model: null })
       expect((await reopened.loadRecord('unbound'))?.model).toBeNull()
     } finally { native.close() }

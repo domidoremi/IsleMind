@@ -70,6 +70,7 @@ beforeEach(() => {
   }
   bindConversationStorePersistence(persistence)
   useChatStore.setState({ conversations: [database.get('c-0')!], draftConversationIds: new Set(),
+    pinnedConversationIds: new Set(),
     currentId: 'c-0', isLoading: false, error: null, historyRows: [...database.values()].slice(0, 40).map(row),
     hasLoadedHistoryPage: true, historyCursor: 'older', historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
 })
@@ -85,6 +86,143 @@ function expectNoHydrationOrFullWrite(loaded: Conversation[]) {
   expect(persistence.replaceRecords).not.toHaveBeenCalled()
   expect(persistence.writeActiveSelection).not.toHaveBeenCalled()
 }
+
+describe('local history pins', () => {
+  const chat = useChatStore.getState
+  const ordered = Array.from({ length: 81 }, (_, index) => row(record(80 - index)))
+
+  it('loads deep pins without changing the startup choice or cursor, and deduplicates later pages', async () => {
+    jest.mocked(persistence.readActiveSelection).mockResolvedValue(null)
+    persistence.loadPinnedHistoryRows = jest.fn(async () => [ordered[2], ordered[56], ordered[80]])
+    jest.mocked(persistence.loadHistoryPage)
+      .mockResolvedValueOnce({ rows: ordered.slice(0, 40), hasMore: true, nextCursor: 'first' })
+      .mockResolvedValueOnce({ rows: ordered.slice(40, 80), hasMore: true, nextCursor: 'second' })
+      .mockResolvedValueOnce({ rows: ordered.slice(80), hasMore: false })
+    await chat().load()
+    const pinned = new Set(['c-78', 'c-24', 'c-0'])
+    expect(chat().pinnedConversationIds).toEqual(pinned)
+    expect(chat().historyRows).toEqual([...ordered.slice(0, 40), ordered[56], ordered[80]])
+    expect(chat().currentId).toBe('c-80')
+    expect(persistence.writeActiveSelection).toHaveBeenCalledWith('c-80')
+    expect(await chat().loadMore()).toBe(true)
+    expect(await chat().loadMore()).toBe(true)
+    expect(chat().historyRows).toEqual(ordered)
+    expect(chat().pinnedConversationIds).toEqual(pinned)
+    expect(chat()).toMatchObject({ currentId: 'c-80', historyCursor: null, historyHasMore: false })
+    expect(jest.mocked(persistence.loadHistoryPage).mock.calls.map(([input]) => input?.cursor)).toEqual([undefined, 'first', 'second'])
+    expect(persistence.loadPinnedHistoryRows).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(persistence.loadRecord).mock.calls).toEqual([['c-80']])
+  })
+
+  it('pins and unpins an unopened search result without saving, hydrating or touching the timestamp', async () => {
+    const before = chat()
+    persistence.setHistoryPin = jest.fn(async (id) => row(database.get(id)!))
+    await expect(before.setPinned('c-80', true)).resolves.toBe('saved')
+    const pinned = chat().pinnedConversationIds
+    expect(pinned).toEqual(new Set(['c-80']))
+    expect(before.pinnedConversationIds.size).toBe(0)
+    expect(chat().historyRows[0]).toEqual(row(record(80)))
+    await expect(chat().setPinned('c-80', false)).resolves.toBe('saved')
+    expect(chat().pinnedConversationIds.size).toBe(0)
+    expect(pinned.size).toBe(1)
+    expect(chat().historyRows.filter(item => item.id === 'c-80')).toEqual([row(record(80))])
+    expect(jest.mocked(persistence.setHistoryPin).mock.calls).toEqual([['c-80', true], ['c-80', false]])
+    expect(JSON.stringify([...database])).toBe(original)
+    expectNoHydrationOrFullWrite(before.conversations)
+  })
+
+  it('does not pin drafts, locked records or chats under restore, and distinguishes capacity from failed writes', async () => {
+    persistence.setHistoryPin = jest.fn<ReturnType<NonNullable<ConversationStorePersistencePort['setHistoryPin']>>, []>()
+      .mockResolvedValueOnce('limit').mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('write failed'))
+    const draft = chat().createDraft('fixture', 'model')
+    expect(await chat().setPinned(draft, true)).toBe('failed')
+    const unlock = lockConversation('c-30')
+    try { expect(await chat().setPinned('c-30', true)).toBe('failed') } finally { unlock() }
+    await withConversationStoreRestore(async () => {
+      expect(await chat().setPinned('c-30', true)).toBe('failed')
+    })
+    expect(persistence.setHistoryPin).not.toHaveBeenCalled()
+    const rows = chat().historyRows
+    expect(await chat().setPinned('c-80', true)).toBe('limit')
+    expect(await chat().setPinned('missing', true)).toBe('failed')
+    expect(chat().error).toBeNull()
+    expect(await chat().setPinned('c-80', true)).toBe('failed')
+    expect(chat().error).toBe('storage.sqliteSyncFailed')
+    expect(chat().historyRows).toBe(rows)
+    expect(chat().pinnedConversationIds.size).toBe(0)
+  })
+
+  it('ignores stale startup pin reads and retries the snapshot after a committed change', async () => {
+    const started = deferred<void>()
+    const stale = deferred<typeof ordered>()
+    persistence.loadPinnedHistoryRows = jest.fn(async () => [ordered[0]])
+      .mockImplementationOnce(() => { started.resolve(); return stale.promise })
+    persistence.setHistoryPin = jest.fn(async () => ordered[0])
+    const loading = chat().load()
+    await started.promise
+    expect(await chat().setPinned('c-80', true)).toBe('saved')
+    stale.resolve([])
+    await loading
+    expect(persistence.loadPinnedHistoryRows).toHaveBeenCalledTimes(2)
+    expect(chat().pinnedConversationIds).toEqual(new Set(['c-80']))
+    expect(chat().historyRows).toContainEqual(ordered[0])
+  })
+
+  it('does not restart an in-flight transcript read when a preference changes', async () => {
+    const started = deferred<void>()
+    const opening = deferred<Conversation>()
+    jest.mocked(persistence.loadRecord).mockImplementationOnce(() => { started.resolve(); return opening.promise })
+    persistence.setHistoryPin = jest.fn(async () => ordered[0])
+    const loading = chat().ensureLoaded('c-80')
+    await started.promise
+    expect(await chat().setPinned('c-80', true)).toBe('saved')
+    opening.resolve(record(80))
+    expect(await loading).toBe(true)
+    expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a pending pin on failed clear and removes it only after successful deletion', async () => {
+    const committed = deferred<typeof ordered[number]>()
+    persistence.setHistoryPin = jest.fn(() => committed.promise)
+    jest.mocked(persistence.replaceRecords).mockRejectedValueOnce(new Error('clear failed'))
+    const pinning = chat().setPinned('c-80', true)
+    const clearing = chat().clearAll()
+    expect(await chat().setPinned('c-30', true)).toBe('failed')
+    expect(chat().pinnedConversationIds.size).toBe(0)
+    committed.resolve(ordered[0])
+    expect(await pinning).toBe('saved')
+    await expect(clearing).rejects.toThrow('clear failed')
+    expect(chat().pinnedConversationIds).toEqual(new Set(['c-80']))
+    expect(chat().historyRows).toContainEqual(ordered[0])
+    jest.mocked(persistence.deleteRecord).mockRejectedValueOnce(new Error('delete failed'))
+    expect(await chat().delete('c-80')).toBe(false)
+    expect(chat().pinnedConversationIds.has('c-80')).toBe(true)
+    expect(await chat().delete('c-80')).toBe(true)
+    expect(chat().pinnedConversationIds.size).toBe(0)
+    expect(chat().historyRows).not.toContainEqual(ordered[0])
+  })
+
+  it('clears superseded pins before replacement and restores only verified identities on a first-page retry', async () => {
+    useChatStore.setState({ pinnedConversationIds: new Set(['c-80', 'c-0']) })
+    persistence.loadPinnedHistoryRows = jest.fn(async () => [ordered[80]])
+    jest.mocked(persistence.loadHistoryPage).mockRejectedValueOnce(new Error('busy'))
+    await expect(chat().load({ afterReplacement: true })).rejects.toThrow('busy')
+    expect(chat().pinnedConversationIds.size).toBe(0)
+    expect(await chat().loadMore({ retry: true })).toBe(true)
+    expect(chat().pinnedConversationIds).toEqual(new Set(['c-0']))
+    await chat().clearAll()
+    expect(chat().pinnedConversationIds.size).toBe(0)
+  })
+
+  it('re-reads local pins after full snapshot replacement rather than inheriting every reused ID', async () => {
+    useChatStore.setState({ pinnedConversationIds: new Set(['c-80', 'c-0']) })
+    persistence.loadPinnedHistoryRows = jest.fn(async () => [ordered[80]])
+    chat().importData([record(0), { ...record(80), createdAt: 90 }])
+    expect(chat().pinnedConversationIds.size).toBe(0)
+    await settled()
+    expect(chat().pinnedConversationIds).toEqual(new Set(['c-0']))
+  })
+})
 
 const recoveredTrace: ProcessTrace = {
   id: 'workspace-writeback:run-fixture', type: 'system', title: 'Workspace writeback', status: 'done',

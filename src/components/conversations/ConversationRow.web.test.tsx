@@ -8,26 +8,36 @@ jest.mock('react-native', () => require('react-native-web'))
 jest.mock('react-native-reanimated', () => ({ Easing: require('react-native').Easing }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
 jest.mock('expo-router', () => ({ router: {} }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, values?: { preview?: string; meta?: string }) => key === 'conversation.rowAccessibilityValue'
+    ? `${values?.preview}. ${values?.meta}` : key === 'conversation.rowPinnedMeta' ? `Pinned. ${values?.meta}` : key,
+  i18n: { language: 'en' },
+}) }))
 jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ useNavigationTrigger: () => ({ active: false }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
-jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable, useIsleDialog: () => ({}) }))
+jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable, useIsleDialog: () => ({ toast: jest.fn() }) }))
 jest.mock('@/hooks/useAppTheme', () => ({
   useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }),
 }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'reduced' }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: jest.fn() }))
+const mockPinnedIds = new Set<string>()
+const mockSetPinned = jest.fn()
+jest.mock('@/store/chatStore', () => ({
+  useChatStore: (select: (state: unknown) => unknown) => select({ pinnedConversationIds: mockPinnedIds, setPinned: mockSetPinned }),
+}))
 
-it('focuses a new rename but leaves focus on search when its draft returns after a refresh', async () => {
+function mountRow() {
+  mockPinnedIds.clear()
+  mockSetPinned.mockReset()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const conversation = { id: 'notes', title: 'Notes', updatedAt: 1, preview: '' }
   const actions = 'messageBubble.actions: Notes'
-  const render = (visible: boolean) => act(async () => {
+  const render = (visible: boolean, searchMatchSummary?: string) => act(async () => {
     root.render(<ConversationRenameDrafts>
       <input type="search" />
-      {visible && <ConversationRow conversation={conversation} index={0} themeId="minimal" now={1} />}
+      {visible && <ConversationRow conversation={conversation} index={0} themeId="minimal" now={1} searchMatchSummary={searchMatchSummary} />}
     </ConversationRenameDrafts>)
   })
   const button = (label: string) => {
@@ -40,6 +50,15 @@ it('focuses a new rename but leaves focus on search when its draft returns after
     element.focus()
     element.click()
   })
+  const unmount = async () => {
+    await act(async () => { root.unmount() })
+    container.remove()
+  }
+  return { container, render, button, click, actions, unmount }
+}
+
+it('focuses a new rename but leaves focus on search when its draft returns after a refresh', async () => {
+  const { container, render, button, click, actions, unmount } = mountRow()
   const editor = () => container.querySelector<HTMLInputElement>('input[aria-label="conversation.renameAccessibilityLabel"]')
   try {
     await render(true)
@@ -63,7 +82,30 @@ it('focuses a new rename but leaves focus on search when its draft returns after
     expect(editor()).toBeNull()
     expect(document.activeElement).toBe(button(actions))
   } finally {
-    await act(async () => { root.unmount() })
-    container.remove()
+    await unmount()
+  }
+})
+
+it.each([false, true])('describes a pinned row and restores focus only if the row still owns it (search: %s)', async searching => {
+  const { container, render, button, click, actions, unmount } = mountRow()
+  let finish!: (result: string) => void
+  mockSetPinned.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  try {
+    await render(true, searching ? 'Matching excerpt' : undefined)
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await click(actions)
+    await click('conversation.pinAccessibilityLabel')
+    expect(mockSetPinned.mock.calls).toEqual([['notes', true]])
+    if (searching) search.focus()
+    await act(async () => {
+      mockPinnedIds.add('notes')
+      finish('saved')
+    })
+    expect(document.activeElement).toBe(searching ? search : button(actions))
+    const description = document.getElementById(button('Notes').getAttribute('aria-describedby')!)
+    expect(description?.textContent).toContain('Pinned.')
+    if (searching) expect(description?.textContent).toContain('Matching excerpt')
+  } finally {
+    await unmount()
   }
 })

@@ -230,13 +230,14 @@ interface HistoryRowContentProps {
   meta: string
   active: boolean
   activeLabel: string
+  pinnedLabel?: string
   searchMatchSummary?: string
   searchMatchFieldLabel?: string
   statusLabel?: string
   statusColor?: string
 }
 
-export function HistoryRowContent({ themeId, tokens, title, preview, meta, active, activeLabel, searchMatchSummary, searchMatchFieldLabel, statusLabel, statusColor }: HistoryRowContentProps) {
+export function HistoryRowContent({ themeId, tokens, title, preview, meta, active, activeLabel, pinnedLabel, searchMatchSummary, searchMatchFieldLabel, statusLabel, statusColor }: HistoryRowContentProps) {
   const searchMatchStyle = themeId === 'monet' ? styles.monetSearchMatch : themeId === 'material' ? styles.materialSearchMatch : themeId === 'liquid-glass' ? styles.glassSearchMatch : styles.quietSearchMatch
   return (
     <>
@@ -249,16 +250,17 @@ export function HistoryRowContent({ themeId, tokens, title, preview, meta, activ
       ) : (
         <Text numberOfLines={themeId === 'material' ? 1 : 2} style={[styles.rowPreview, themeId === 'material' ? styles.materialPreview : undefined, { color: tokens.textSecondary }]}>{preview}</Text>
       )}
-      <HistoryRowMetadata tokens={tokens} meta={meta} active={active} activeLabel={activeLabel} statusLabel={statusLabel} statusColor={statusColor} compact={themeId === 'material'} />
+      <HistoryRowMetadata tokens={tokens} meta={meta} active={active} activeLabel={activeLabel} pinnedLabel={pinnedLabel} statusLabel={statusLabel} statusColor={statusColor} compact={themeId === 'material'} />
     </>
   )
 }
 
-function HistoryRowMetadata({ tokens, meta, active, activeLabel, statusLabel, statusColor, compact = false }: {
+function HistoryRowMetadata({ tokens, meta, active, activeLabel, pinnedLabel, statusLabel, statusColor, compact = false }: {
   tokens: HistoryVisualTokens
   meta: string
   active: boolean
   activeLabel: string
+  pinnedLabel?: string
   statusLabel?: string
   statusColor?: string
   compact?: boolean
@@ -266,6 +268,7 @@ function HistoryRowMetadata({ tokens, meta, active, activeLabel, statusLabel, st
   return (
     <View style={[styles.rowMetadata, compact ? styles.documentMetadata : undefined]}>
       <Text numberOfLines={1} style={[styles.rowMetadataText, { color: tokens.textTertiary }]}>{meta}</Text>
+      {pinnedLabel ? <Text numberOfLines={1} style={[styles.rowMetadataEmphasis, { color: tokens.accent }]}>{pinnedLabel}</Text> : null}
       {active ? <Text numberOfLines={1} style={[styles.rowMetadataEmphasis, { color: tokens.accent }]}>{activeLabel}</Text> : null}
       {statusLabel ? <Text numberOfLines={1} style={[styles.rowMetadataEmphasis, { color: statusColor ?? tokens.textSecondary }]}>{statusLabel}</Text> : null}
     </View>

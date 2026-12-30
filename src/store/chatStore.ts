@@ -22,6 +22,7 @@ import {
   replaceConversationRecords,
   saveConversationRecord,
   saveConversationUserTurn,
+  setConversationHistoryPin,
   subscribeConversationRecordMutation,
   subscribeConversationRecordRemoval,
   writeActiveConversationSelection,
@@ -257,6 +258,7 @@ interface ChatState {
   error: string | null
   errorOwner?: ChatErrorOwner
   historyRows: ConversationHistoryRow[]
+  pinnedConversationIds: ReadonlySet<string>
   hasLoadedHistoryPage: boolean
   historyCursor: string | null
   historyHasMore: boolean
@@ -278,6 +280,7 @@ interface ChatState {
   delete: (id: string) => Promise<boolean>
   getPendingHistoryRemoval: (id: string) => Promise<unknown> | undefined
   rename: (id: string, title: string) => Promise<boolean>
+  setPinned: (id: string, pinned: boolean) => Promise<'saved' | 'limit' | 'failed'>
   /** Reports whether the in-memory edit was accepted. Persistence runs separately. */
   updateConversation: (id: string, updates: Partial<Conversation>) => boolean
   switchConversationModel: (id: string, providerId: string, model: string, options?: ConversationModelSwitchOptions) => boolean
@@ -328,7 +331,7 @@ let conversationReadRevision = 0
 let historyReadGeneration = 0
 let historyRowRevision = 0
 let userTurnProjectionRevision = 0
-const pendingConversationProjectionWrites = new Set<Promise<Conversation | boolean | void>>()
+const pendingConversationProjectionWrites = new Set<Promise<unknown>>()
 const pendingAnswerSelections = new WeakMap<Conversation, { committed: Conversation }>()
 const pendingConversationRemovals = new Map<string, Promise<boolean>>()
 let pendingConversationClear: Promise<void> | undefined
@@ -344,6 +347,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   isLoading: false,
   error: null,
   historyRows: [],
+  pinnedConversationIds: new Set<string>(),
   hasLoadedHistoryPage: false,
   historyCursor: null,
   historyHasMore: false,
@@ -374,7 +378,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Durable restore can reuse the same ID with entirely different messages.
         // Never let an old cached record be used to write over the replacement.
         conversations: [], draftConversationIds: new Set<string>(), failedDraftIds: [], currentId: null,
-        historyRows: [], hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false,
+        historyRows: [], pinnedConversationIds: new Set<string>(), hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false,
       } : {}),
     })
     if (afterReplacement) stopConversationWork()
@@ -395,10 +399,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           current.currentId !== initialState.currentId || current.draftConversationIds !== initialState.draftConversationIds
         const selectedId = active?.id ?? null
         set({
-          historyRows: page.rows,
-          hasLoadedHistoryPage: true,
-          historyCursor: page.nextCursor ?? null,
-          historyHasMore: page.hasMore,
+          ...projectHistoryPage(page),
           ...(selectionChanged ? {} : {
             conversations: active ? prepareConversationsForStore([active]) : [],
             currentId: selectedId,
@@ -440,17 +441,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return await readCurrentHistory(isCurrent, () => loadConversationHistoryPage({
         ...(state.historyCursor ? { cursor: state.historyCursor } : {}),
         limit: HISTORY_PAGE_SIZE,
-      }), (page) => set((current) => {
-        const existingIds = new Set(current.historyRows.map(row => row.id))
-        const appended = page.rows.filter(row => !existingIds.has(row.id))
-        return {
-          historyRows: mergeOrderedHistoryRows(current.historyRows, appended),
-          hasLoadedHistoryPage: true,
-          historyCursor: page.nextCursor ?? null,
-          historyHasMore: page.hasMore,
-          historyLoadingMore: false,
-        }
-      }))
+      }), (page) => set(current => ({ ...projectHistoryPage(page, current), historyLoadingMore: false })))
     } catch {
       if (!isCurrent()) return false
       set({ historyLoadingMore: false, historyPageFailed: true })
@@ -612,6 +603,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           draftConversationIds,
           failedDraftIds: state.failedDraftIds.filter(key => key !== id),
           currentId: nextCurrentId,
+          pinnedConversationIds: withHistoryPin(state.pinnedConversationIds, id, false),
           historyRows: state.historyRows.some(row => row.id === id)
             ? state.historyRows.filter(row => row.id !== id) : state.historyRows,
         }
@@ -689,6 +681,32 @@ export const useChatStore = create<ChatState>((set, get) => ({
     pendingConversationProjectionWrites.add(write)
     try { return await write } catch { return false }
     finally { pendingConversationProjectionWrites.delete(write) }
+  },
+
+  setPinned: async (id, pinned) => {
+    if (isConversationStoreRestoreBlocked() || pendingConversationClear || isConversationLocked(id) ||
+        get().draftConversationIds.has(id)) return 'failed'
+    const readRevision = conversationReadRevision
+    const write = trackConversationPersistence(setConversationHistoryPin(id, pinned, row => {
+      historyRowRevision++
+      if (readRevision !== conversationReadRevision) return
+      set(current => ({
+        pinnedConversationIds: withHistoryPin(current.pinnedConversationIds, id, pinned),
+        // A search result may be far beyond the browse cursor. Keep its lightweight row
+        // in chronological order even after unpinning; later pages deduplicate it.
+        historyRows: current.historyRows.some(item => item.id === id)
+          ? current.historyRows : mergeOrderedHistoryRows(current.historyRows, [row]),
+      }))
+    }))
+    pendingConversationProjectionWrites.add(write)
+    try {
+      const result = await write
+      return result === 'limit' ? 'limit' : result ? 'saved' : 'failed'
+    } catch {
+      return 'failed'
+    } finally {
+      pendingConversationProjectionWrites.delete(write)
+    }
   },
 
   updateConversation: (id: string, updates: Partial<Conversation>) => {
@@ -1170,7 +1188,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Snapshot only after pending single-record deletes settle, and prohibit
       // new ones until rollback can no longer restore a committed deletion.
       if (pendingConversationRemovals.size) await Promise.all(pendingConversationRemovals.values())
-      // A failed clear must restore the state after sends, renames and answer choices settle.
+      // A failed clear must restore the state after sends, renames, pins and answer choices settle.
       if (pendingConversationProjectionWrites.size) await Promise.allSettled(pendingConversationProjectionWrites)
       assertConversationRestoreAllowsWrites(restoreRevision)
       const selectionRevision = getActiveConversationSelectionRevision()
@@ -1192,6 +1210,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         error: null,
         errorOwner: undefined,
         historyRows: emptyHistory,
+        pinnedConversationIds: new Set<string>(),
         hasLoadedHistoryPage: true,
         historyCursor: null,
         historyHasMore: false,
@@ -1211,6 +1230,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           } : {}),
           ...(current.historyRows === emptyHistory ? {
             historyRows: previous.historyRows,
+            pinnedConversationIds: previous.pinnedConversationIds,
             hasLoadedHistoryPage: previous.hasLoadedHistoryPage,
             historyCursor: previous.historyCursor,
             historyHasMore: previous.historyHasMore,
@@ -1232,7 +1252,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   importData: (conversations: Conversation[]) => {
     assertConversationRestoreAllowsWrites()
-    conversationReadRevision++
+    const readRevision = ++conversationReadRevision
     pendingChatHydration = undefined
     stopConversationWork()
     const cleaned = prepareConversationsForStore(conversations)
@@ -1246,6 +1266,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       errorOwner: undefined,
       isLoading: false,
       historyRows: [],
+      pinnedConversationIds: new Set<string>(),
       hasLoadedHistoryPage: true,
       historyCursor: null,
       historyHasMore: false,
@@ -1253,7 +1274,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       historyPageFailed: false,
     })
     void writeActiveConversationSelection(currentId)
-    void persistConversations(cleaned, new Set<string>())
+    void persistConversations(cleaned, new Set<string>(), pins => {
+      if (readRevision === conversationReadRevision) set({ pinnedConversationIds: new Set(pins.map(row => row.id)) })
+    })
   },
 
   getCurrent: () => {
@@ -1428,10 +1451,11 @@ function persistEditedConversation(
 function persistConversations(
   conversations: Conversation[],
   draftConversationIds: ReadonlySet<string> = useChatStore.getState().draftConversationIds,
+  onReplacedPins?: (pins: readonly ConversationHistoryRow[]) => void,
 ): Promise<void> {
   const snapshot = sanitizeConversationsForPersistence(conversations)
     .filter((conversation) => !draftConversationIds.has(conversation.id))
-  return trackConversationPersistence(replaceConversationRecords(snapshot))
+  return trackConversationPersistence(replaceConversationRecords(snapshot, undefined, onReplacedPins))
 }
 
 function trackConversationPersistence<T>(operation: Promise<T>): Promise<T> {
@@ -1473,6 +1497,28 @@ function mergeOrderedHistoryRows(rows: ConversationHistoryRow[], incoming: Conve
     merged.push(row)
   }
   return merged.concat(incoming.slice(next))
+}
+
+function withHistoryPin(previous: ReadonlySet<string>, id: string, pinned: boolean): ReadonlySet<string> {
+  if (previous.has(id) === pinned) return previous
+  const next = new Set(previous)
+  if (pinned) next.add(id)
+  else next.delete(id)
+  return next
+}
+
+function projectHistoryPage(page: Awaited<ReturnType<typeof loadConversationHistoryPage>>, previous?: ChatState) {
+  const pinnedConversationIds = previous?.historyCursor
+    ? previous.pinnedConversationIds : new Set(page.pinnedRows?.map(row => row.id))
+  let historyRows = page.rows
+  if (page.pinnedRows?.length) {
+    historyRows = mergeOrderedHistoryRows(historyRows.filter(row => !pinnedConversationIds.has(row.id)), page.pinnedRows)
+  }
+  if (previous?.historyRows.length) {
+    const existingIds = new Set(previous.historyRows.map(row => row.id))
+    historyRows = mergeOrderedHistoryRows(previous.historyRows, historyRows.filter(row => !existingIds.has(row.id)))
+  }
+  return { historyRows, pinnedConversationIds, hasLoadedHistoryPage: true, historyCursor: page.nextCursor ?? null, historyHasMore: page.hasMore }
 }
 
 async function readCurrentHistory<T>(

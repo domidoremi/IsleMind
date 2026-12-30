@@ -21,6 +21,8 @@ import { withSettledPortableImport } from './portableImportRecovery'
 export const conversationStorePersistence: ConversationStorePersistencePort =
   Object.freeze<ConversationStorePersistencePort>({
     loadHistoryPage: (input) => conversationPersistence.loadHistoryPage(input),
+    loadPinnedHistoryRows: (signal) => conversationPersistence.loadPinnedHistoryRows(signal),
+    setHistoryPin: (id, pinned) => conversationPersistence.setHistoryPin(id, pinned),
     loadSearchPage: (input) => conversationPersistence.loadSearchPage(input),
     loadRecord: (conversationId, signal) => conversationPersistence.loadRecord(conversationId, signal),
     saveRecord: (conversation) => conversationPersistence.save(conversation),

@@ -47,6 +47,7 @@ const mockRawWrites = jest.fn()
 const mockBeforeEnvelopeWrite = jest.fn<void | Promise<void>, [PortableImportRecoveryEnvelopeV1]>()
 const mockBeforeRecoveryRemove = jest.fn<void, [string]>()
 const mockConversationWrite = jest.fn()
+const mockPruneHistoryPins = jest.fn<Promise<void>, []>()
 const mockKnowledgeWrite = jest.fn()
 const mockClearAllCompactStates = jest.fn<Promise<void>, []>()
 const mockClearCompactUsageRecords = jest.fn<void, []>()
@@ -98,6 +99,7 @@ jest.mock('@/platform/storage', () => ({
 }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   loadReplacementSnapshot: async () => mockSqliteConversations?.loadReplacementSnapshot() ?? structuredClone(mockConversations),
+  pruneHistoryPins: () => mockPruneHistoryPins(),
   compareAndReplaceSnapshot: async (
     value: readonly Conversation[], expected: readonly (readonly Conversation[])[],
     updateRelatedRecords: (transaction: SqliteExecutor) => Promise<void>,
@@ -186,6 +188,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockBeforeEnvelopeWrite.mockReset()
   mockBeforeRecoveryRemove.mockReset()
+  mockPruneHistoryPins.mockReset().mockImplementation(async () => mockSqliteConversations?.pruneHistoryPins())
   mockBeforeKnowledgeReplacement.mockReset()
   mockBeforeUsageReplacement.mockReset()
   mockClearAllCompactStates.mockReset().mockResolvedValue(undefined)
@@ -210,6 +213,7 @@ it('restores documents without rewriting unselected knowledge, conversations or 
   expect(mockDocuments[0].title).toBe('Restored')
   expect(mockKnowledgeWrite).not.toHaveBeenCalled()
   expect(mockConversationWrite).not.toHaveBeenCalled()
+  expect(mockPruneHistoryPins).not.toHaveBeenCalled()
   expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
   expect(mockKnowledge.documents[0].id).toBe('unselected-knowledge')
 })
@@ -2443,6 +2447,34 @@ it('continues a documents-only restore when an unselected conversation changes a
   } finally { fixture.close() }
 })
 
+it('retries committed pin cleanup after restart without transferring local pins to reused IDs', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, provider, runs } = fixture
+  const reused = { ...conversationBeforeImport, id: 'reused' }
+  const omitted = { ...conversationBeforeImport, id: 'omitted' }
+  try {
+    await conversations.replaceAll([conversationBeforeImport, reused, omitted])
+    await runs.listWorkspaceWritebackRecoveryTargets()
+    for (const id of [conversationBeforeImport.id, reused.id, omitted.id]) await conversations.setHistoryPin(id, true)
+    mockPruneHistoryPins.mockRejectedValueOnce(new Error('Interrupted during pin cleanup'))
+    const target = [conversationFromBackup, { ...reused, createdAt: 2 }]
+    await expect(importPortableApplicationDataWithRecovery(() => ({ ...plan(['conversations']), conversations: target })))
+      .resolves.toMatchObject({ status: 'recovery_required' })
+    expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({ phase: 'committed' })
+    const retained = [expect.objectContaining({ id: conversationBeforeImport.id, preview: 'imported answer' })]
+    expect(await conversations.loadPinnedHistoryRows()).toEqual(retained)
+
+    mockSqliteConversations = createSqliteConversationRepository(provider)
+    await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'committed' })
+    expect(mockPruneHistoryPins).toHaveBeenCalledTimes(2)
+    // Reintroducing the old identities distinguishes actual cleanup from filtering the current view.
+    await mockSqliteConversations.save(reused)
+    await mockSqliteConversations.save(omitted)
+    expect(await mockSqliteConversations.loadPinnedHistoryRows()).toEqual(retained)
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { fixture.close() }
+})
+
 it('invalidates the merge prepared from a stale conversation snapshot before applying any category', async () => {
   const fixture = openSqliteImportFixture()
   const { conversations, runs } = fixture
@@ -3024,6 +3056,7 @@ it.each(['before commit', 'after cleanup'] as const)(
       mockBeforeEnvelopeWrite.mockReset()
       mockRawWrites.mockReset()
       await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: point === 'before commit' ? 'restored' : 'committed' })
+      expect(mockPruneHistoryPins).not.toHaveBeenCalled()
       expect(mockDocuments[0].title).toBe(point === 'before commit' ? document.title : 'Restored')
       expect(await conversations.loadRecord(conversationBeforeImport.id)).toEqual(conversationBeforeImport)
       expect(useChatStore.getState().getCurrent()).toMatchObject({ id: draftId, systemPrompt: 'Keep this document draft' })
@@ -3182,7 +3215,7 @@ it.each(['before_commit', 'after_commit', 'after_commit_then_edit', 'legacy_rece
 )
 
 it.each(['committed', 'rolled_back', 'restored'] as const)(
-  'recovers only receipts still owned by the conversation after an import is %s', async outcome => {
+  'recovers only receipts and pins still owned by the conversation after an import is %s', async outcome => {
     const fixture = openSqliteImportFixture()
     const { native, provider, runs, conversations } = fixture
     const message = (id: string, content: string): Conversation['messages'][number] => ({
@@ -3196,10 +3229,13 @@ it.each(['committed', 'rolled_back', 'restored'] as const)(
     const target = { ...source, messages: [message('changed', 'imported answer'), source.messages[1]] }
     // The backup order differs from SQLite's binary ID order for these tied timestamps.
     const other = { ...source, id: 'chat-Z', messages: [message('changed', 'unrelated answer')] }
+    const omitted = { ...source, id: 'omitted' }
     const ids = [asAssistantRunId('old-run'), asAssistantRunId('unchanged-run'), asAssistantRunId('unrelated-run')]
     const identities = [[source.id, 'changed'], [source.id, 'unchanged'], [other.id, 'changed']] as const
     try {
-      await conversations.replaceAll([source, other])
+      await conversations.replaceAll([source, other, omitted])
+      const retainedPin = await conversations.setHistoryPin(other.id, true)
+      const omittedPin = await conversations.setHistoryPin(omitted.id, true)
       for (const [index, [conversationId, assistantMessageId]] of identities.entries()) {
         await savePendingWorkspaceReceipt(runs, ids[index], conversationId, assistantMessageId)
       }
@@ -3221,12 +3257,16 @@ it.each(['committed', 'rolled_back', 'restored'] as const)(
       // Reopen the repositories in startup order, including recovery of an incomplete import.
       mockSqliteConversations = createSqliteConversationRepository(provider)
       if (outcome === 'restored') {
+        expect(await mockSqliteConversations.loadPinnedHistoryRows()).toEqual([retainedPin])
         const recover = jest.fn(async () => {})
         await expect(withSettledPortableImport(recover)).rejects.toThrow('Portable import recovery requires attention.')
         expect(recover).not.toHaveBeenCalled()
         native.exec('DROP TRIGGER interrupt_conversation_restore')
       }
       expect(await recoverInterruptedPortableImport()).toEqual({ status: outcome === 'restored' ? 'restored' : 'none' })
+      expect(mockPruneHistoryPins).toHaveBeenCalledTimes(outcome === 'committed' ? 1 : 0)
+      expect(await mockSqliteConversations.loadPinnedHistoryRows())
+        .toEqual(outcome === 'committed' ? [retainedPin] : [retainedPin, omittedPin])
       const reopened = createSqliteAssistantRunPersistence(provider)
       const receipts = createAssistantConversationWorkspaceWritebackRecoveryRuntime({
         listTargets: () => reopened.listWorkspaceWritebackRecoveryTargets(),

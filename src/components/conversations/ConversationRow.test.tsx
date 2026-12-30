@@ -3,6 +3,7 @@ import { createContext } from 'react'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
 import { IslePressable } from '@/components/ui/isle'
+import { CONVERSATION_HISTORY_PIN_LIMIT } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import { notifyConversationEditorInvalidation } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { ConversationRenameDrafts } from './ConversationRenameDrafts'
@@ -11,13 +12,19 @@ import { toConversationRowData } from './conversationRowData'
 
 const mockRename = jest.fn<Promise<boolean>, [string, string]>()
 const mockDelete = jest.fn<Promise<boolean>, [string]>()
+const mockPinnedIds = new Set<string>()
+const mockSetPinned = jest.fn<Promise<'saved' | 'limit' | 'failed'>, [string, boolean]>()
 const mockSelect = jest.fn()
 const mockConfirm = jest.fn()
 const mockToast = jest.fn()
 const mockRowLanguageContext = createContext('zh-CN')
 let mockShowDateValues = false
-const mockTranslate = (key: string, values?: { title?: string; date?: string; preview?: string; meta?: string }) => {
+const mockTranslate = (key: string, values?: { title?: string; date?: string; preview?: string; meta?: string; status?: string; count?: number }) => {
   if (values?.title) return `${key}: ${values.title}`
+  if (key === 'conversation.pinLimit') return `${key}: ${values?.count}`
+  if (key === 'conversation.rowPinnedMeta') return `Pinned. ${values?.meta}`
+  if (key === 'conversation.rowActiveMeta') return `Current. ${values?.meta}`
+  if (key === 'conversation.rowStatusMeta') return `${values?.status} · ${values?.meta}`
   if (mockShowDateValues && values?.date) return `${key}: ${values.date}`
   if (mockShowDateValues && key === 'conversation.rowAccessibilityValue') return `${values?.preview}. ${values?.meta}.`
   return key
@@ -45,11 +52,15 @@ jest.mock('@/hooks/useAppTheme', () => ({
 }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'reduced' }))
 jest.mock('@/store/chatStore', () => ({
-  useChatStore: (select: (state: unknown) => unknown) => select({ rename: mockRename, delete: mockDelete, select: mockSelect }),
+  useChatStore: (select: (state: unknown) => unknown) => select({
+    rename: mockRename, delete: mockDelete, select: mockSelect, pinnedConversationIds: mockPinnedIds, setPinned: mockSetPinned,
+  }),
 }))
 
 const conversation = { id: 'notes', title: 'Project notes', updatedAt: 1, preview: 'Draft outline' }
 const actionsLabel = `messageBubble.actions: ${conversation.title}`
+const pinLabel = `conversation.pinAccessibilityLabel: ${conversation.title}`
+const unpinLabel = `conversation.unpinAccessibilityLabel: ${conversation.title}`
 const renameLabel = `conversation.renameAccessibilityLabel: ${conversation.title}`
 const deleteLabel = `conversation.deleteAccessibilityLabel: ${conversation.title}`
 const submitEvent = { nativeEvent: { text: 'Revised notes' } }
@@ -78,6 +89,12 @@ async function editTitle(value = 'Revised notes') {
 beforeEach(() => {
   jest.clearAllMocks()
   mockShowDateValues = false
+  mockPinnedIds.clear()
+  mockSetPinned.mockReset().mockImplementation(async (id, pinned) => {
+    if (pinned) mockPinnedIds.add(id)
+    else mockPinnedIds.delete(id)
+    return 'saved' as const
+  })
   mockRename.mockReset().mockResolvedValue(true)
   mockDelete.mockReset().mockResolvedValue(true)
   mockConfirm.mockReset().mockResolvedValue(false)
@@ -323,19 +340,111 @@ it('keeps the draft when Done fails and accepts a retry', async () => {
   expect(screen.queryByLabelText(renameLabel)).toBeNull()
 })
 
-it('makes open, Actions, Rename and Delete unavailable while search is pending', async () => {
+it('pins and unpins from Actions without changing the title, selection, match or long-press rename', async () => {
+  mockShowDateValues = true
+  await render(<ConversationRow conversation={{ ...conversation, status: 'streaming' }} index={3} themeId="minimal"
+    active now={1} searchMatchSummary="Found" searchMatchFieldLabel="Message" searchMatchAccessibilitySummary="Message: Found" />)
+  const entry = button(conversation.title)
+  expect(screen.queryByRole('button', { name: pinLabel })).toBeNull()
+  await fireEvent.press(button(actionsLabel))
+  const pin = button(pinLabel)
+  expect(pin).toHaveStyle({ minWidth: 44, minHeight: 44 })
+  expect(pin.parent).toHaveStyle({ flexWrap: 'wrap' })
+  await fireEvent.press(pin)
+  expect(mockSetPinned.mock.calls).toEqual([[conversation.id, true]])
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'conversation.pinSaved' }))
+  expect(button(actionsLabel).props.accessibilityState.expanded).toBe(false)
+  expect(button(conversation.title)).toBe(entry)
+  expect(entry.props.accessibilityState.selected).toBe(true)
+  for (const label of ['conversation.pinned', 'conversation.current', 'conversation.rowStatusStreaming', 'Found']) {
+    expect(screen.getByText(label)).toBeVisible()
+  }
+  expect(entry.props.accessibilityValue.text).toBe('Message: Found. Pinned. Current. conversation.rowStatusStreaming · conversation.updatedJustNow.')
+
+  await fireEvent.press(button(actionsLabel))
+  await fireEvent.press(button(unpinLabel))
+  expect(mockSetPinned.mock.calls).toEqual([[conversation.id, true], [conversation.id, false]])
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'conversation.unpinSaved' }))
+  expect(screen.queryByText('conversation.pinned')).toBeNull()
+  expect(entry.props.accessibilityValue.text).not.toContain('Pinned')
+  await fireEvent(entry, 'longPress')
+  expect(screen.getByLabelText(renameLabel)).toBeVisible()
+  expect(mockSelect).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(mockSetPinned).toHaveBeenCalledTimes(2)
+})
+
+it('allows only one pending pin and disables conflicting row actions until the write settles', async () => {
+  let finish!: (result: 'saved') => void
+  mockSetPinned.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await render(row())
+  await fireEvent.press(button(actionsLabel))
+  const press = retainedPress(pinLabel)
+  await act(() => { press({} as never); press({} as never) })
+  expect(mockSetPinned).toHaveBeenCalledTimes(1)
+  for (const label of [conversation.title, actionsLabel, pinLabel, 'conversation.rename', deleteLabel]) {
+    expect(button(label)).toBeDisabled()
+  }
+  expect(button(pinLabel).props.accessibilityState.busy).toBe(true)
+  expect(mockToast).not.toHaveBeenCalled()
+  await act(async () => { finish('saved') })
+  expect(button(actionsLabel)).toBeEnabled()
+  expect(screen.queryByRole('button', { name: pinLabel })).toBeNull()
+})
+
+it.each([
+  ['limit', `conversation.pinLimit: ${CONVERSATION_HISTORY_PIN_LIMIT}`, 'amber'],
+  ['failed', 'conversation.pinFailed', 'danger'],
+  ['rejected', 'conversation.pinFailed', 'danger'],
+] as const)('keeps the original pin state and offers an explicit retry after %s', async (outcome, title, tone) => {
+  if (outcome === 'rejected') mockSetPinned.mockRejectedValueOnce(new Error('Write failed'))
+  else mockSetPinned.mockResolvedValueOnce(outcome)
+  await render(row())
+  await fireEvent.press(button(actionsLabel))
+  await fireEvent.press(button(pinLabel))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title, tone }))
+  expect(screen.queryByText('conversation.pinned')).toBeNull()
+  expect(button(pinLabel)).toBeEnabled()
+  await fireEvent.press(button(pinLabel))
+  expect(screen.getByText('conversation.pinned')).toBeVisible()
+  expect(button(conversation.title).props.accessibilityState?.selected).not.toBe(true)
+})
+
+it.each([['hidden', 'saved'], ['hidden', 'limit'], ['unmounted', 'failed']] as const)(
+  'does not deliver late pin feedback or reuse stale handlers after the row is %s (%s)', async (change, outcome) => {
+    let finish!: (result: typeof outcome) => void
+    mockSetPinned.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = await render(row())
+    await fireEvent.press(button(actionsLabel))
+    const press = retainedPress(pinLabel)
+    await fireEvent.press(button(pinLabel))
+    if (change === 'unmounted') await view.unmount()
+    else {
+      await view.rerender(row({ interactionDisabled: true }))
+      await view.rerender(row())
+    }
+    await act(async () => { finish(outcome) })
+    await act(() => { press({} as never) })
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockSetPinned).toHaveBeenCalledTimes(1)
+    if (change === 'hidden') expect(button(actionsLabel)).toBeEnabled()
+  },
+)
+
+it('makes open, Actions, Pin, Rename and Delete unavailable while search is pending', async () => {
   const onOpen = jest.fn()
   const view = await render(row({ onOpen }))
   await fireEvent.press(button(actionsLabel))
   expect(button(deleteLabel)).toBeEnabled()
 
   await view.rerender(row({ onOpen, interactionDisabled: true }))
-  for (const label of [conversation.title, actionsLabel, 'conversation.rename', deleteLabel]) {
+  for (const label of [conversation.title, actionsLabel, pinLabel, 'conversation.rename', deleteLabel]) {
     expect(button(label)).toBeDisabled()
     await fireEvent.press(button(label))
   }
   await fireEvent(button(conversation.title), 'longPress')
   expect(onOpen).not.toHaveBeenCalled()
+  expect(mockSetPinned).not.toHaveBeenCalled()
   expect(mockConfirm).not.toHaveBeenCalled()
   expect(mockDelete).not.toHaveBeenCalled()
   expect(screen.queryByLabelText(renameLabel)).toBeNull()
@@ -519,7 +628,7 @@ describe('Web row activation', () => {
     expect(onOpen.mock.calls).toEqual([[conversation.id]])
   })
 
-  it('rejects late pointer clicks after cancellation on Actions and Delete', async () => {
+  it('rejects late pointer clicks after cancellation on Actions, Pin and Delete', async () => {
     await render(row())
     const actions = button(actionsLabel)
 
@@ -529,6 +638,11 @@ describe('Web row activation', () => {
     expect(screen.queryByRole('button', { name: deleteLabel })).toBeNull()
 
     await fireEvent.press(actions, keyboardActivation)
+    const pin = button(pinLabel)
+    await fireEvent(pin, 'pointerDown', pointerEvent(10))
+    await fireEvent(pin, 'pointerCancel', pointerEvent(10))
+    await fireEvent.press(pin, pointerClick)
+    expect(mockSetPinned).not.toHaveBeenCalled()
     const remove = button(deleteLabel)
     await fireEvent(remove, 'pointerDown', pointerEvent(10))
     await fireEvent(remove, 'pointerCancel', pointerEvent(10))
