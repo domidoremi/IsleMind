@@ -30,6 +30,14 @@ const contextMemoryRows = []
 const contextKnowledgeDocuments = []
 const knowledgeDocumentInsertGates = new Map()
 const contextKnowledgeChunks = []
+// The array-backed knowledge fixture has no SQLite triggers. Keep a stable
+// source revision between the indexer's preflight and transaction reads.
+const knowledgeIndexStates = new WeakMap()
+function markKnowledgeSourceChanged(document) {
+  if (document) knowledgeIndexStates.set(document, {
+    sourceRevision: randomUUID(), indexRevision: randomUUID(), rebuildRequired: 0,
+  })
+}
 const contextDocumentSources = []
 const conversationRecords = []
 const conversationRecordStates = []
@@ -395,11 +403,31 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           if (/DELETE FROM memories/i.test(sql)) {
             contextMemoryRows.splice(0, contextMemoryRows.length)
           }
+          if (/UPDATE knowledge_documents SET status = \?, error = \?, updatedAt = \? WHERE id = \?/i.test(sql)) {
+            const [status, error, updatedAt, id] = args
+            const document = contextKnowledgeDocuments.find(row => row.id === id)
+            if (document) Object.assign(document, { status, error, updatedAt })
+            return { changes: document ? 1 : 0, lastInsertRowId: 0 }
+          }
           if (/DELETE FROM knowledge_documents/i.test(sql)) {
-            contextKnowledgeDocuments.splice(0, contextKnowledgeDocuments.length)
+            if (/WHERE id = \?/i.test(sql)) {
+              const index = contextKnowledgeDocuments.findIndex(row => row.id === args[0])
+              if (index !== -1) contextKnowledgeDocuments.splice(index, 1)
+            } else contextKnowledgeDocuments.splice(0, contextKnowledgeDocuments.length)
           }
           if (/DELETE FROM knowledge_chunks/i.test(sql)) {
-            contextKnowledgeChunks.splice(0, contextKnowledgeChunks.length)
+            const scoped = /WHERE documentId = \?/i.test(sql)
+            for (let i = contextKnowledgeChunks.length - 1; i >= 0; --i) {
+              if (!scoped || contextKnowledgeChunks[i].documentId === args[0]) contextKnowledgeChunks.splice(i, 1)
+            }
+            for (const document of contextKnowledgeDocuments) {
+              if (!scoped || document.id === args[0]) markKnowledgeSourceChanged(document)
+            }
+          }
+          if (/UPDATE knowledge_agentic_document_state SET indexRevision =/i.test(sql)) {
+            const document = contextKnowledgeDocuments.find(row => row.id === args[0])
+            const state = knowledgeIndexStates.get(document)
+            if (state) state.indexRevision = randomUUID()
           }
           if (/DELETE FROM knowledge_fts/i.test(sql)) {
             return
@@ -486,6 +514,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
             if (insertGate) await insertGate()
             const existingIndex = contextKnowledgeDocuments.findIndex((item) => item.id === id)
             const row = { id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt }
+            markKnowledgeSourceChanged(row)
             if (existingIndex >= 0) contextKnowledgeDocuments[existingIndex] = row
             else contextKnowledgeDocuments.push(row)
           }
@@ -495,6 +524,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
             const row = { id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary, headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore, embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt, retrievalRevision: randomUUID() }
             if (existingIndex >= 0) contextKnowledgeChunks[existingIndex] = row
             else contextKnowledgeChunks.push(row)
+            markKnowledgeSourceChanged(contextKnowledgeDocuments.find(document => document.id === documentId))
           }
           if (/INSERT OR REPLACE INTO conversation_records/i.test(sql)) {
             const [id, title, providerId, model, updatedAt, payloadJson] = args
@@ -613,18 +643,17 @@ Module._load = function loadWithMocks(request, parent, isMain) {
               .slice(0, limit)
               .map((row, index) => ({ ...row, score: row.score ?? -1 / (index + 1) }))
           }
-          if (/FROM knowledge_fts/i.test(sql)) {
-            const limit = args.at(-1) ?? contextKnowledgeChunks.length
+          const recheckFts = /FROM knowledge_chunks AS c\s+JOIN knowledge_documents AS d[\s\S]*WHERE c\.id IN/i.test(sql)
+          if (recheckFts || /FROM knowledge_fts/i.test(sql)) {
+            const ids = recheckFts ? new Set(args) : undefined
+            const documents = new Map(contextKnowledgeDocuments.map(document => [document.id, document]))
+            const limit = recheckFts ? args.length : args.at(-1)
             return contextKnowledgeChunks
+              .filter(row => (!ids || ids.has(row.id)) && documents.get(row.documentId)?.status === 'ready')
               .slice(0, limit)
               .map((row, index) => {
-                const document = contextKnowledgeDocuments.find((item) => item.id === row.documentId)
-                return {
-                  ...row,
-                  sourceUri: document?.sourceUri,
-                  rawPath: document?.rawPath,
-                  score: row.score ?? -1 / (index + 1),
-                }
+                const { sourceUri, rawPath } = documents.get(row.documentId)
+                return { ...row, sourceUri, rawPath, score: recheckFts ? 0 : row.score ?? -1 / (index + 1) }
               })
           }
           if (/FROM (?:memories|knowledge_chunks) WHERE id > \? ORDER BY id LIMIT 128/i.test(sql)) {
@@ -645,6 +674,9 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           if (/FROM knowledge_chunks/i.test(sql) && /WHERE id IN/i.test(sql)) {
             const ids = new Set(args)
             return contextKnowledgeChunks.filter((row) => ids.has(row.id))
+          }
+          if (/FROM knowledge_chunks WHERE documentId = \?/i.test(sql)) {
+            return contextKnowledgeChunks.filter(row => row.documentId === args[0]).sort((a, b) => a.ordinal - b.ordinal)
           }
           if (/FROM knowledge_chunks/i.test(sql)) {
             return [...contextKnowledgeChunks]
@@ -716,6 +748,14 @@ Module._load = function loadWithMocks(request, parent, isMain) {
         },
         getFirstAsync: async (sql, ...args) => {
           if (isFixtureSql(sql, args)) return sqlite.prepare(sql).get(...args) ?? null
+          if (/FROM knowledge_documents WHERE id = \?/i.test(sql)) {
+            const document = contextKnowledgeDocuments.find(row => row.id === args[0])
+            return document ? { ...document } : null
+          }
+          if (/FROM knowledge_(?:colbert|agentic)_document_state WHERE documentId = \?/i.test(sql)) {
+            const state = knowledgeIndexStates.get(contextKnowledgeDocuments.find(row => row.id === args[0]))
+            return state ? { ...state } : null
+          }
           if (/SELECT value FROM portable_import_recovery_blobs WHERE key = \?/i.test(sql)) {
             const value = portableImportRecoveryBlobRows.get(args[0])
             return value === undefined ? null : { value }
@@ -831,7 +871,28 @@ Module._load = function loadWithMocks(request, parent, isMain) {
     }
   }
   if (request === 'expo-file-system/legacy' || request === 'expo-file-system') {
+    async function readFixtureBytes(uri, options = {}) {
+      const readGate = localFileReadGates.get(uri)
+      if (readGate) await readGate()
+      if (nextLocalFileReadError) {
+        const error = nextLocalFileReadError
+        nextLocalFileReadError = null
+        throw error
+      }
+      const fixture = localFileFixtures.get(uri)
+      if (!fixture) return Buffer.alloc(0)
+      const position = options.position ?? 0
+      const length = options.length ?? fixture.length - position
+      const chunk = fixture.subarray(position, Math.min(fixture.length, position + length))
+      localFileReadRequests.push({ uri, position, length, actualLength: chunk.length, encoding: options.encoding })
+      return chunk
+    }
     return {
+      File: class {
+        constructor(uri) { this.uri = uri }
+        get size() { return localFileFixtures.get(this.uri)?.length ?? 0 }
+        bytes() { return readFixtureBytes(this.uri, { encoding: 'bytes' }) }
+      },
       EncodingType: { UTF8: 'utf8', Base64: 'base64' },
       getInfoAsync: async (uri) => {
         const fixture = localFileFixtures.get(uri)
@@ -907,19 +968,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
         }
       },
       readAsStringAsync: async (uri, options = {}) => {
-        const readGate = localFileReadGates.get(uri)
-        if (readGate) await readGate()
-        if (nextLocalFileReadError) {
-          const error = nextLocalFileReadError
-          nextLocalFileReadError = null
-          throw error
-        }
-        const fixture = localFileFixtures.get(uri)
-        if (!fixture) return ''
-        const position = options.position ?? 0
-        const length = options.length ?? fixture.length - position
-        const chunk = fixture.subarray(position, Math.min(fixture.length, position + length))
-        localFileReadRequests.push({ uri, position, length, actualLength: chunk.length, encoding: options.encoding })
+        const chunk = await readFixtureBytes(uri, options)
         return options.encoding === 'base64' ? chunk.toString('base64') : chunk.toString('utf8')
       },
       moveAsync: async ({ from, to }) => {
@@ -2217,6 +2266,22 @@ async function assertPortableImportRecoveryBehavior() {
         updated_at: '2026-07-17T08:01:00.000Z',
       }],
     })
+    const damaged = Buffer.from(validMem0Payload, 'utf8')
+    const textStart = damaged.indexOf('Portable picker')
+    assert.ok(textStart > 0)
+    damaged[textStart] = 0xff
+    assert.doesNotThrow(() => JSON.parse(damaged.toString('utf8')), 'lossy decoding would still parse the damaged memory')
+    localFileFixtures.set(validMem0Uri, damaged)
+    nextDocumentPickerResult = {
+      canceled: false,
+      assets: [{ uri: validMem0Uri, name: 'portable-mem0-import.json', mimeType: 'application/json', size: damaged.length }],
+    }
+    const retainedMemories = structuredClone(contextMemoryRows)
+    assert.deepEqual(await importFromJsonFileDetailed(), { ok: false, kind: 'invalid', reason: 'read_failed' })
+    assert.deepEqual(contextMemoryRows, retainedMemories, 'a decoding failure must not save even a pending memory')
+    assert.equal(localFileFixtures.has(validMem0Uri), false, 'the unreadable temporary copy is removed')
+
+    resetLocalModelFileMocks()
     localFileFixtures.set(validMem0Uri, Buffer.from(validMem0Payload, 'utf8'))
     nextDocumentPickerResult = {
       canceled: false,
@@ -6488,11 +6553,7 @@ async function assertAppUpdateRuntimeLogging() {
   await saveData('SETTINGS', { runtimeLogEnabled: true, runtimeLogMaxBytes: 4096 })
   reactNativePlatform.OS = 'android'
   const originalFetchForUpdateLogging = global.fetch
-  global.fetch = async () => ({
-    ok: false,
-    status: 429,
-    json: async () => ({}),
-  })
+  global.fetch = async () => new Response('{}', { status: 429 })
   try {
     const result = await checkLatestApkRelease()
     assert.equal(result.status, 'error', 'APK update logging test reaches an error result')
@@ -6515,11 +6576,7 @@ async function assertAppUpdateRuntimeLogging() {
   await saveData('SETTINGS', { runtimeLogEnabled: false, runtimeLogMaxBytes: 4096 })
   reactNativePlatform.OS = 'android'
   const originalFetchForDisabledUpdateLogging = global.fetch
-  global.fetch = async () => ({
-    ok: false,
-    status: 429,
-    json: async () => ({}),
-  })
+  global.fetch = async () => new Response('{}', { status: 429 })
   try {
     const disabledResult = await checkLatestApkRelease()
     assert.equal(disabledResult.status, 'error', 'APK update checks keep the same error result when runtime logs are disabled')
@@ -6788,8 +6845,9 @@ async function assertContextRuntimeLogging() {
     }],
   }
   localFileFixtures.set('file:///tmp/broken-knowledge-disabled.txt', Buffer.from('broken import text', 'utf8'))
+  const originalListDocuments = knowledgeRepository.listDocuments
   try {
-    knowledgeRepository.listMemories = async () => {
+    knowledgeRepository.listDocuments = async () => {
       throw new Error('knowledge import token=super-secret-value')
     }
     await assert.rejects(
@@ -6798,11 +6856,11 @@ async function assertContextRuntimeLogging() {
       'knowledge import still surfaces fatal initialization failures when runtime logs are disabled'
     )
   } finally {
-    knowledgeRepository.listMemories = originalListContextMemories
+    knowledgeRepository.listDocuments = originalListDocuments
   }
 
   try {
-    knowledgeRepository.listMemories = async () => {
+    knowledgeRepository.listDocuments = async () => {
       throw new Error('plain text import token=super-secret-value')
     }
     await assert.rejects(
@@ -6811,7 +6869,7 @@ async function assertContextRuntimeLogging() {
       'plain text knowledge import still surfaces fatal initialization failures when runtime logs are disabled'
     )
   } finally {
-    knowledgeRepository.listMemories = originalListContextMemories
+    knowledgeRepository.listDocuments = originalListDocuments
   }
 
   const originalFetchForDisabledContext = global.fetch
@@ -6845,6 +6903,7 @@ async function assertContextRuntimeLogging() {
 async function assertConversationKnowledgeContextRuntimeBehavior() {
   const previousMemories = [...contextMemoryRows]
   const previousChunks = [...contextKnowledgeChunks]
+  const previousKnowledgeDocuments = [...contextKnowledgeDocuments]
   const originalSettings = useSettingsStore.getState().settings
   const originalHydrateProviderKey = useSettingsStore.getState().hydrateProviderKey
   const originalListMemories = knowledgeRepository.listMemories
@@ -6985,6 +7044,8 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
     }))
     let flareScope
     knowledgeRepository.markFtsHits = async () => undefined
+    contextKnowledgeDocuments.splice(0, contextKnowledgeDocuments.length,
+      { id: 'scoped-document', status: 'ready' }, { id: 'other-document', status: 'ready' })
     contextKnowledgeChunks.splice(0, contextKnowledgeChunks.length, {
       id: 'scoped-primary',
       retrievalRevision: 'scoped-primary-revision',
@@ -7085,6 +7146,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
   } finally {
     contextMemoryRows.splice(0, contextMemoryRows.length, ...previousMemories)
     contextKnowledgeChunks.splice(0, contextKnowledgeChunks.length, ...previousChunks)
+    contextKnowledgeDocuments.splice(0, contextKnowledgeDocuments.length, ...previousKnowledgeDocuments)
     knowledgeRepository.listMemories = originalListMemories
     knowledgeRepository.listDocuments = originalListDocuments
     knowledgeRepository.searchMemories = originalSearchMemories
@@ -12253,18 +12315,32 @@ async function assertApkUpdateBehavior() {
   assert.equal(shouldRecordApkUpdateCheck({ status: 'unavailable', message: '' }), true, 'unavailable update checks update the last-check timestamp')
   assert.equal(shouldRecordApkUpdateCheck({ status: 'error', message: '', reason: 'network' }), false, 'failed update checks do not update the last-check timestamp')
   const settingsScreenSource = fs.readFileSync(path.join(root, 'src/components/settings/SystemSettingsPanelContent.tsx'), 'utf8')
-  assert.ok(settingsScreenSource.includes("type ApkUpdateUiStage = 'checking' | ApkInstallProgressStage"), 'Settings screen tracks APK update phases beyond a single checking flag')
+  const deliverySettingsSource = fs.readFileSync(path.join(root, 'src/components/updates/ApkUpdateDeliverySettings.tsx'), 'utf8')
+  const deliveryFeedbackSource = fs.readFileSync(path.join(root, 'src/components/updates/useAutomaticApkUpdateInstall.ts'), 'utf8')
+  const { APK_PROGRESS_LABEL } = require('../src/components/updates/apkUpdateDeliverySession.ts')
+  assert.deepEqual(APK_PROGRESS_LABEL, {
+    downloading: 'settings.downloadingApk', verifying: 'settings.verifyingApk', 'opening-installer': 'settings.openingInstaller',
+  }, 'all three delivery stages have localized titles')
+  assert.ok(settingsScreenSource.includes('settings.apkUpdateProgressChecking')
+    && settingsScreenSource.includes('<ApkUpdateDeliverySettings')
+    && deliverySettingsSource.includes('useSyncExternalStore(apkUpdateDeliverySession.subscribe')
+    && deliverySettingsSource.includes('updates.deliveryStage.')
+    && deliverySettingsSource.includes('APK_PROGRESS_LABEL[progress.stage]')
+    && deliveryFeedbackSource.includes('APK_PROGRESS_LABEL[progress.stage]'),
+  'Settings tracks manual checks and the shared download, verification and installer phases')
   const deliveryCoordinatorSource = fs.readFileSync(path.join(root, 'src/components/updates/apkUpdateDeliveryCoordinator.ts'), 'utf8')
   assert.ok(settingsScreenSource.includes('apkUpdateDeliverySession.install(approved)')
     && deliveryCoordinatorSource.includes('input.onProgress?.(progress, operation.controller.signal)')
     && deliveryCoordinatorSource.includes("publish(progress.stage === 'opening-installer' ? 'opening'"),
   'confirmed APK delivery delegates route-independent download/verify/installer progress to its root coordinator')
-  assert.ok(settingsScreenSource.includes('apkUpdateProgressDetail'), 'Settings screen renders APK download progress details while the installer flow is running')
-  assert.ok(settingsScreenSource.includes('apkUpdateDownloadProgressDetail'), 'Settings screen renders byte-level APK download progress while downloading')
-  assert.ok(settingsScreenSource.includes('<IsleProgress'), 'Settings screen renders a visual APK progress bar')
-  assert.ok(settingsScreenSource.includes('APK_UPDATE_BANNER_ID'), 'Settings screen updates one persistent app-wide APK progress banner')
-  assert.ok(settingsScreenSource.includes('dialog.banner({'), 'Settings screen publishes APK progress through the app-wide banner surface')
-  assert.ok(settingsScreenSource.includes('updateAndroidStatusNotification({'), 'Settings screen mirrors APK progress to Android status notifications')
+  assert.ok(deliverySettingsSource.includes('apkUpdateProgressDetail'), 'Settings screen renders APK progress details while the installer flow is running')
+  assert.ok(deliverySettingsSource.includes('apkUpdateDownloadProgressDetail')
+    && deliverySettingsSource.includes('bytesWritten') && deliverySettingsSource.includes('bytesExpected'),
+  'Settings screen renders byte-level APK download progress while downloading')
+  assert.ok(settingsScreenSource.includes('<IsleProgress') && deliverySettingsSource.includes('<IsleProgress'), 'Settings renders visual progress during checks and delivery')
+  assert.ok(settingsScreenSource.includes('APK_UPDATE_BANNER_ID') && deliveryFeedbackSource.includes('id: BANNER_ID'), 'Checks and delivery update persistent app-wide progress banners')
+  assert.ok(settingsScreenSource.includes('dialog.banner({') && deliveryFeedbackSource.includes('dialog.banner(value)'), 'APK progress uses the app-wide banner surface')
+  assert.ok(settingsScreenSource.includes('updateAndroidStatusNotification({') && deliveryFeedbackSource.includes('updateAndroidStatusNotification(notification,'), 'APK progress is mirrored to Android status notifications')
 
   const githubReleaseChannelSource = fs.readFileSync(path.join(root, 'src/platform/native/githubReleaseChannel.ts'), 'utf8')
   const appUpdatesSource = fs.readFileSync(path.join(root, 'src/platform/native/androidApkUpdates.ts'), 'utf8')
@@ -14970,6 +15046,17 @@ async function assertProviderCapabilityMatrixBehavior() {
   assert.equal(vertexOpenAIModelSync.code, 'models_endpoint_unavailable', 'Vertex OpenAI-compatible model sync uses the hosted boundary error code')
 }
 
+function assertSkillGenerationParameterBindings() {
+  const editor = fs.readFileSync(path.join(root, 'src/components/settings/SkillSettingsContent.tsx'), 'utf8')
+  assert.match(editor, /temperature:\s*parseClampedNumber\(form\.temperature,\s*clampProviderPlatformTemperature\)/)
+  assert.match(editor, /maxTokens:\s*parseClampedNumber\(form\.maxTokens,\s*clampProviderPlatformOutputTokens\)/)
+  assert.doesNotMatch(editor, /parseBoundedNumber\((?:form\.)?maxTokens,\s*128,\s*128000\)/)
+  const composer = fs.readFileSync(path.join(root, 'src/components/chat/chatComposerSourceState.tsx'), 'utf8')
+  assert.ok(composer.includes('const targetConversation = options.runtimeConversation ?? options.setup?.setupConversation'))
+  assert.match(composer, /applySkillStack\(\{\s*conversation:\s*targetConversation,\s*providers,/,
+    'skill application passes the active or setup conversation with its providers for model-specific parameter clamping')
+}
+
 function assertGenerationParameterCompatibilityBehavior() {
   const providerParameterDefaultsSource = fs.readFileSync(path.join(root, 'src/modules/providers/providerParameterDefaults.ts'), 'utf8')
   assert.ok(
@@ -14986,11 +15073,7 @@ function assertGenerationParameterCompatibilityBehavior() {
   const preferenceSettingsSourceForParams = fs.readFileSync(path.join(root, 'src/components/settings/PreferenceSettingsContent.tsx'), 'utf8')
   assert.ok(preferenceSettingsSourceForParams.includes('clampProviderPlatformTemperature') && preferenceSettingsSourceForParams.includes('clampProviderPlatformOutputTokens'), 'preference generation defaults use shared platform clamp helpers instead of local hardcoded bounds')
   assert.ok(!preferenceSettingsSourceForParams.includes('Math.max(0, Math.min(2') && !preferenceSettingsSourceForParams.includes('Math.max(128, Math.min(128000'), 'preference generation defaults do not duplicate provider parameter bounds')
-  const skillSettingsSourceForParams = fs.readFileSync(path.join(root, 'src/components/settings/SkillSettingsContent.tsx'), 'utf8')
-  assert.ok(skillSettingsSourceForParams.includes('parseClampedNumber(temperature, clampProviderPlatformTemperature)') && skillSettingsSourceForParams.includes('parseClampedNumber(maxTokens, clampProviderPlatformOutputTokens)'), 'skill editor generation parameters use shared platform clamp helpers')
-  assert.ok(!skillSettingsSourceForParams.includes('parseBoundedNumber(maxTokens, 128, 128000)'), 'skill editor output-token bounds are not hardcoded locally')
-  const chatComposerSourceStateSourceForParams = fs.readFileSync(path.join(root, 'src/components/chat/chatComposerSourceState.tsx'), 'utf8')
-  assert.ok(chatComposerSourceStateSourceForParams.includes('applySkillStack({') && chatComposerSourceStateSourceForParams.includes('providers,'), 'skill application passes provider context so skill generation parameters can clamp to target model capabilities')
+  assertSkillGenerationParameterBindings()
   const replyStartSourceForParams = fs.readFileSync(path.join(root, 'src/modules/assistant-runtime/application/assistantConversationReplyStartRuntime.ts'), 'utf8')
   const providerDispatchSourceForParams = fs.readFileSync(path.join(root, 'src/modules/assistant-runtime/application/assistantConversationProviderDispatchRuntime.ts'), 'utf8')
   const providerConversationAdmissionSourceForParams = fs.readFileSync(path.join(root, 'src/modules/providers/providerConversationAdmissionRuntime.ts'), 'utf8')
@@ -21042,23 +21125,18 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
   const preAborted = new AbortController()
   preAborted.abort()
   const abortedEvents = []
-  let abortedConversationReads = 0
   const abortedRuntime = createAssistantConversationFinalizationRuntime({
     ...dependencies,
+    async flushStreamingMessage() { abortedEvents.push('unexpected-flush') },
     getActiveStream() { return { messageId: 'replacement-message' } },
     clearActiveStream() { abortedEvents.push('unexpected-clear') },
     getConversation() {
-      abortedConversationReads += 1
-      if (abortedConversationReads > 1) abortedEvents.push('unexpected-conversation-reread')
+      abortedEvents.push('unexpected-conversation-read')
       return latestConversation
     },
     async reviseWithMcpTools() { abortedEvents.push('unexpected-mcp') },
-    async resolveSupplementalEvidence(input) {
-      abortedEvents.push('supplemental')
-      assert.equal(input.signal, preAborted.signal, 'pre-aborted finalization still forwards exact signal to supplemental evidence')
-      return { status: 'skipped', reason: 'request_aborted', sources: [], citations: currentCitations }
-    },
-    buildSuccessPlan() { abortedEvents.push('terminal-plan'); return { kind: 'skip', reason: 'message_cancelled' } },
+    async resolveSupplementalEvidence() { abortedEvents.push('unexpected-supplemental') },
+    buildSuccessPlan() { abortedEvents.push('unexpected-terminal-plan') },
     recordRemoteCompactCompleted() { abortedEvents.push('unexpected-compact-completed') },
     recordRemoteCompactFailed() { abortedEvents.push('unexpected-compact-failed') },
     commitSuccess() { abortedEvents.push('unexpected-commit') },
@@ -21071,9 +21149,11 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     translate(key) { abortedEvents.push('unexpected-translate'); return key },
     extractMemory() { abortedEvents.push('unexpected-memory'); return Promise.resolve() },
   })
-  const abortedOutcome = await abortedRuntime.finalize({ ...input, requestController: preAborted })
-  assert.equal(abortedOutcome.kind, 'skipped', 'pre-aborted finalization still reaches authoritative terminal projection')
-  assert.deepEqual(abortedEvents, ['supplemental', 'terminal-plan'], 'pre-abort suppresses MCP revision and preserves replacement stream')
+  const abortedOutcome = await abortedRuntime.finalize({
+    ...input, requestController: preAborted, chunkFlush() { abortedEvents.push('unexpected-chunk-flush') },
+  })
+  assert.deepEqual(abortedOutcome, { kind: 'skipped', stage: 'request', reason: 'request_cancelled' })
+  assert.deepEqual(abortedEvents, [], 'pre-abort skips finalization and preserves the replacement stream')
 
   const mcpRevisionRejection = new Error('exact MCP revision rejection')
   const rejectionEffects = []
@@ -22585,16 +22665,12 @@ async function assertBuiltInRemoteCrawlRuntimeBehavior() {
     resolveConfiguration: async () => ({ enabled: true, apiKey: 'tavily-crawl-fixture' }),
     fetch: async (url, init) => {
       requests.push({ url, init })
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          results: [{
-            url: 'https://docs.example.test/guide',
-            raw_content: 'Bounded remote crawl content.',
-          }],
-        }),
-      }
+      return Response.json({
+        results: [{
+          url: 'https://docs.example.test/guide',
+          raw_content: 'Bounded remote crawl content.',
+        }],
+      })
     },
   })
   const binding = createBuiltInCapabilityRuntimeBinding({
@@ -23432,12 +23508,11 @@ async function run() {
   assert.ok(portablePayloadSourceForParams.includes('normalizeGenerationParameterOverrides'), 'Data Management normalization keeps explicit generation-parameter override metadata while pruning false flags')
   const chatWorkspaceSourceForParams = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspace.tsx'), 'utf8')
   const chatSetupWorkspaceStateSourceForParams = fs.readFileSync(path.join(root, 'src/components/chat/chatSetupWorkspaceState.ts'), 'utf8')
-  const chatComposerSourceStateSourceForParams = fs.readFileSync(path.join(root, 'src/components/chat/chatComposerSourceState.tsx'), 'utf8')
   const chatModelSelectionSourceForParams = fs.readFileSync(path.join(root, 'src/components/chat/chatModelSelection.ts'), 'utf8')
   assert.ok(chatSetupWorkspaceStateSourceForParams.includes('setupParameterOverrides') && chatSetupWorkspaceStateSourceForParams.includes('topK: nextSetupConversation.topK'), 'setup chat flow preserves draft parameter overrides including Top-K before the first conversation is persisted')
   assert.ok(chatSetupWorkspaceStateSourceForParams.includes('buildExplicitGenerationParameterOverridePatch(nextSetupConversation.generationParameterOverrides)'), 'setup chat flow persists explicit override metadata instead of treating seeded defaults as user edits')
   assert.ok(chatSetupWorkspaceStateSourceForParams.includes('createSetupConversationShell') && chatModelSelectionSourceForParams.includes('resolveConversationGenerationParameterRanges') && chatModelSelectionSourceForParams.includes('clampConversationGenerationParameter'), 'setup chat flow clamps draft generation parameters through shared resolver-backed ranges')
-  assert.ok(chatComposerSourceStateSourceForParams.includes('applySkillStack({ conversation: runtimeConversation, providers,'), 'skill application passes provider context so skill generation parameters can clamp to target model capabilities')
+  assertSkillGenerationParameterBindings()
   const providerConversationAdmissionBootstrapSourceForRuntimeParams = fs.readFileSync(path.join(root, 'src/bootstrap/conversationProviderAdmissionRuntime.ts'), 'utf8')
   assert.ok(replyStartSource.includes('dependencies.providerAdmissionRuntime.admit({') && providerConversationAdmissionBootstrapSourceForRuntimeParams.includes('resolveGenerationRequest: resolveConversationGenerationParameterRequest'), 'Assistant Runtime reply start delegates stale generation-parameter clamping through Providers-owned admission composition')
   assert.ok(!replyStartSource.includes('runtimeConversation.maxTokens > modelConfig.maxOutputTokens'), 'reply-start sequencing does not fail stale max-token settings before provider admission can prune or clamp')
@@ -23463,9 +23538,6 @@ async function run() {
   const preferenceSettingsSourceForParams = fs.readFileSync(path.join(root, 'src/components/settings/PreferenceSettingsContent.tsx'), 'utf8')
   assert.ok(preferenceSettingsSourceForParams.includes('clampProviderPlatformTemperature') && preferenceSettingsSourceForParams.includes('clampProviderPlatformOutputTokens'), 'preference generation defaults use shared platform clamp helpers instead of local hardcoded bounds')
   assert.ok(!preferenceSettingsSourceForParams.includes('Math.max(0, Math.min(2') && !preferenceSettingsSourceForParams.includes('Math.max(128, Math.min(128000'), 'preference generation defaults do not duplicate provider parameter bounds')
-  const skillSettingsSourceForParams = fs.readFileSync(path.join(root, 'src/components/settings/SkillSettingsContent.tsx'), 'utf8')
-  assert.ok(skillSettingsSourceForParams.includes('parseClampedNumber(temperature, clampProviderPlatformTemperature)') && skillSettingsSourceForParams.includes('parseClampedNumber(maxTokens, clampProviderPlatformOutputTokens)'), 'skill editor generation parameters use shared platform clamp helpers')
-  assert.ok(!skillSettingsSourceForParams.includes('parseBoundedNumber(maxTokens, 128, 128000)'), 'skill editor output-token bounds are not hardcoded locally')
   const skillsSourceForParams = fs.readFileSync(path.join(root, 'src/modules/conversations/application/conversationSkillPolicy.ts'), 'utf8')
   const skillsBootstrapSourceForParams = fs.readFileSync(path.join(root, 'src/bootstrap/conversationSkills.ts'), 'utf8')
   assert.ok(skillsSourceForParams.includes('resolveSkillGenerationParameterRanges') && skillsBootstrapSourceForParams.includes('resolveConversationGenerationParameterRanges'), 'skill runtime derives generation clamps from target provider/model ranges when context is available')
@@ -23484,7 +23556,11 @@ async function run() {
   assert.ok(providerModelDiscoveryMappingSource.includes('mapOpenAICompatibleModels') && providerModelDiscoveryMappingSource.includes('mapAnthropicModels') && providerModelDiscoveryMappingSource.includes('mapGoogleModels'), 'target provider module owns remote model response mapping and metadata normalization')
   assert.equal(fs.existsSync(path.join(root, 'src/services/ai/providerModelDiscovery.ts')), false, 'legacy provider model-discovery service is removed after bootstrap and tests use the target public API')
   assert.ok(providerRuntimeSource.includes("providerCompatibilityCapabilityCanBeSentForProvider(") && providerRuntimeSource.includes("'embeddings'") && providerRuntimeSource.includes('provider.capabilities?.embeddings === true'), 'provider embedding bootstrap gates /embeddings on the provider compatibility embeddings contract plus explicit provider declaration')
-  assert.ok(providerEmbeddingAdapterSource.includes("options.signal ? { signal: options.signal }") && providerEmbeddingAdapterSource.includes("/embeddings`"), 'target provider embedding adapter owns the cancellable wire request')
+  assert.ok(
+    providerEmbeddingAdapterSource.includes('withProviderOperationTimeout(dependencies.timeoutMs, options.signal, async (signal, wait)') &&
+      /dependencies\.request\([\s\S]*?\/embeddings`,[\s\S]*?\bsignal,\s*\},/.test(providerEmbeddingAdapterSource),
+    'target provider embedding adapter passes the caller-linked timeout signal to the wire request'
+  )
   const knowledgeRepositorySource = fs.readFileSync(path.join(root, 'src/bootstrap/knowledgeRepository.ts'), 'utf8')
   assert.ok(knowledgeRepositorySource.includes("providerCompatibilityCapabilityCanBeSentForProvider(") && knowledgeRepositorySource.includes("'embeddings'") && knowledgeRepositorySource.includes('provider.capabilities?.embeddings === true'), 'RAG provider embedding preflight uses the provider-aware compatibility embeddings contract plus explicit provider declaration')
   const providerCapabilityMatrixSource = fs.readFileSync(path.join(root, 'src/modules/providers/providerCapabilityMatrixPolicy.ts'), 'utf8')
@@ -25372,11 +25448,7 @@ https://gateway.example/messages`
     {
       fetch: async (url, init) => {
         probeCalls.push({ url, auth: init.headers.Authorization, headers: init.headers })
-        return {
-          ok: probeCalls.length === 1,
-          status: probeCalls.length === 1 ? 200 : 404,
-          json: async () => ({ data: [{ id: 'gpt-4o-mini' }] }),
-        }
+        return Response.json({ data: [{ id: 'gpt-4o-mini' }] }, { status: probeCalls.length === 1 ? 200 : 404 })
       },
     }
   )
@@ -25393,11 +25465,7 @@ https://gateway.example/messages`
     {
       fetch: async (url, init) => {
         rootNewApiProbeCalls.push({ url: String(url), auth: init.headers.Authorization })
-        return {
-          ok: String(url) === 'https://relay.example/v1/models',
-          status: String(url) === 'https://relay.example/v1/models' ? 200 : 404,
-          json: async () => ({ data: [{ id: 'relay-model' }] }),
-        }
+        return Response.json({ data: [{ id: 'relay-model' }] }, { status: String(url) === 'https://relay.example/v1/models' ? 200 : 404 })
       },
     }
   )
@@ -25412,12 +25480,9 @@ https://gateway.example/messages`
     {
       fetch: async (url, init) => {
         googleProbeCalls.push({ url: String(url), headers: init.headers })
-        return {
-          ok: String(url) === 'https://generativelanguage.googleapis.com/v1beta/models'
-            && init.headers['x-goog-api-key'] === 'google-probe-secret',
-          status: 200,
-          json: async () => ({ models: [{ name: 'models/gemini-test' }] }),
-        }
+        const matches = String(url) === 'https://generativelanguage.googleapis.com/v1beta/models'
+          && init.headers['x-goog-api-key'] === 'google-probe-secret'
+        return Response.json({ models: [{ name: 'models/gemini-test' }] }, { status: matches ? 200 : 404 })
       },
     }
   )
@@ -25434,11 +25499,7 @@ https://gateway.example/messages`
     {
       fetch: async (url, init) => {
         githubProbeCalls.push({ url: String(url), headers: init.headers })
-        return {
-          ok: String(url) === 'https://models.github.ai/catalog/models',
-          status: 200,
-          json: async () => ({ data: [{ id: 'openai/gpt-4.1' }] }),
-        }
+        return Response.json({ data: [{ id: 'openai/gpt-4.1' }] }, { status: String(url) === 'https://models.github.ai/catalog/models' ? 200 : 404 })
       },
     }
   )
@@ -25450,7 +25511,7 @@ https://gateway.example/messages`
   const failedProbe = await probeProviderPreset(
     { baseUrl: 'https://unknown.example/v1', [API_KEY_FIELD]: 'token-probe-fake' },
     {
-      fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+      fetch: async () => Response.json({}, { status: 404 }),
     }
   )
   assert.equal(failedProbe.ok, false, 'failed network probe keeps a manual-friendly fallback')
@@ -26760,19 +26821,28 @@ https://gateway.example/messages`
       createdAt: 1,
     }],
   })
-  const replaceRestoreResult = await importAllDataDetailed(JSON.stringify({
+  const beforeLegacyRestore = await exportContextSnapshot()
+  assert.deepEqual(beforeLegacyRestore.memories.map(row => row.id), ['stale-restore-memory'])
+  assert.deepEqual(beforeLegacyRestore.documents.map(row => row.id), ['stale-restore-document'])
+  assert.deepEqual(beforeLegacyRestore.chunks.map(row => row.id), ['stale-restore-chunk'])
+  const legacyBackup = {
     app: 'islemind',
     version: 1,
     conversations: [],
     settings: null,
     providers: [],
     exportedAt: Date.now(),
-  }))
+  }
+  const replaceRestoreResult = await importAllDataDetailed(JSON.stringify(legacyBackup))
   assert.deepEqual(replaceRestoreResult, { ok: true, kind: 'islemind', conversations: 0 }, 'portable restore still accepts backup payloads with omitted optional sections')
   assert.equal(await loadData('SETTINGS'), null, 'portable restore clears stale settings when the backup omits settings')
   assert.deepEqual(await loadData('SKILLS'), [], 'portable restore clears stale skills when the backup omits skills')
   assert.deepEqual(await loadData('MCP_SERVERS'), [], 'portable restore clears stale MCP servers when the backup omits MCP servers')
-  assert.deepEqual(await exportContextSnapshot(), { memories: [], documents: [], chunks: [] }, 'portable restore clears stale context when the backup omits context')
+  assert.deepEqual(await exportContextSnapshot(), beforeLegacyRestore, 'portable restore preserves local knowledge and memories when the backup omits context')
+  const emptyContext = { memories: [], documents: [], chunks: [] }
+  assert.deepEqual(await importAllDataDetailed(JSON.stringify({ ...legacyBackup, context: emptyContext })),
+    { ok: true, kind: 'islemind', conversations: 0 }, 'portable restore accepts an explicit empty context')
+  assert.deepEqual(await exportContextSnapshot(), emptyContext, 'an explicit empty context clears the previous knowledge and memories')
   const attachmentImportResult = await importAllDataDetailed(JSON.stringify({
     app: 'islemind',
     version: 1,
@@ -30847,7 +30917,12 @@ https://gateway.example/messages`
   const chunks = splitTextIntoSentenceChunks('第一句。第二句很短。第三句继续说明。Fourth sentence. Fifth sentence.', 18)
   assert.ok(chunks.length >= 2, 'sentence chunker splits long text')
   assert.ok(chunks.every((chunk) => /[。.!?]$/.test(chunk.content.trim())), 'chunks retain sentence endings')
-  assert.ok(chunks.some((chunk) => chunk.sentenceStart > 0 && chunk.content.includes('第二句很短。')), 'chunks use sentence overlap windows')
+  assert.equal(chunks[1].sentenceStart, 3, 'no overlap fits beside the long fourth sentence')
+  const overlapChunks = splitTextIntoSentenceChunks('第一句。第二句很短。第三句继续说明。第四句。', 18)
+  assert.deepEqual(overlapChunks.map(chunk => [chunk.sentenceStart, chunk.sentenceEnd, chunk.content]), [
+    [0, 2, '第一句。第二句很短。第三句继续说明。'],
+    [1, 3, '第二句很短。第三句继续说明。第四句。'],
+  ], 'chunks retain a two-sentence overlap when it fits alongside the new sentence')
   const reranked = rerankRetrievalSources('alpha beta', [
     { id: 'old', type: 'knowledge', title: 'Old', content: 'gamma delta', score: 0.9, chunkIndex: 10 },
     { id: 'match', type: 'knowledge', title: 'Alpha', content: 'alpha beta beta', score: 0.2, chunkIndex: 0 },
@@ -31341,11 +31416,11 @@ https://gateway.example/messages`
     'browser picker Files are read without the unavailable native filesystem adapter')
   let oversizedRead = false
   await assert.rejects(() => readUtf8ImportFile('blob:oversized', {
-    file: { size: 5, async text() { oversizedRead = true; return '12345' } }, limitBytes: 4,
+    file: { size: 5, async arrayBuffer() { oversizedRead = true; return textEncoder.encode('12345').buffer } }, limitBytes: 4,
   }), /error\.fileTooLarge/)
   assert.equal(oversizedRead, false, 'browser size admission happens before allocation')
   await assert.rejects(() => readUtf8ImportFile('blob:underreported', {
-    file: { size: 1, async text() { return '你好' } }, limitBytes: 4,
+    file: { size: 1, async arrayBuffer() { return textEncoder.encode('你好').buffer } }, limitBytes: 4,
   }), /error\.fileTooLarge/, 'browser file content is checked in UTF-8 bytes after reading')
   assert.ok(providerImportText.includes('https://api.example/v1'), 'bounded import reader preserves ordinary provider import text')
   assert.equal(localFileReadRequests.some((request) => request.uri === 'file:///tmp/provider-import.txt'), true, 'bounded import reader reads accepted text imports')
@@ -31395,7 +31470,7 @@ https://gateway.example/messages`
     /error\.fileTooLarge/,
     'bounded import reader rejects oversized text files before loading them into memory'
   )
-  assert.equal(localFileReadRequests.length, 0, 'oversized provider and skill import files are rejected before readAsStringAsync')
+  assert.equal(localFileReadRequests.length, 0, 'oversized provider and skill import files are rejected before reading content')
   localFileFixtures.set('file:///tmp/unknown-size-provider-import.txt', Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES + 2))
   await assert.rejects(
     () => readUtf8ImportFile('file:///tmp/unknown-size-provider-import.txt', {
@@ -31404,7 +31479,7 @@ https://gateway.example/messages`
     /error\.fileTooLarge/,
     'bounded import reader checks FileSystem metadata when DocumentPicker size is missing'
   )
-  assert.equal(localFileReadRequests.length, 0, 'metadata-sized oversized imports are rejected before readAsStringAsync')
+  assert.equal(localFileReadRequests.length, 0, 'metadata-sized oversized imports are rejected before reading content')
 
   resetLocalModelFileMocks()
   localFileFixtures.set('file:///tmp/underreported-import.txt', Buffer.from('12345', 'utf8'))
@@ -31414,9 +31489,9 @@ https://gateway.example/messages`
       limitBytes: 4,
     }),
     /error\.fileTooLarge/,
-    'bounded import reader verifies decoded UTF-8 bytes when picker metadata under-reports file size'
+    'bounded import reader verifies local byte size when picker metadata under-reports file size'
   )
-  assert.equal(localFileReadRequests.length, 1, 'under-reported imports are rejected after the bounded read verification')
+  assert.equal(localFileReadRequests.length, 0, 'the actual local file size prevents loading the oversized data')
 
   resetLocalModelFileMocks()
   sharingAvailable = true
@@ -31460,7 +31535,7 @@ https://gateway.example/messages`
     { ok: false, kind: 'invalid', reason: 'file_too_large' },
     'portable data import reports oversized backups without parsing them'
   )
-  assert.equal(localFileReadRequests.length, 0, 'portable data import rejects oversized JSON backups before readAsStringAsync')
+  assert.equal(localFileReadRequests.length, 0, 'portable data import rejects oversized JSON backups before reading content')
   assert.ok(
     localFileOperations.some((operation) => operation.type === 'delete' && operation.uri === 'file:///tmp/oversized-islemind-export.json'),
     'portable data import clears the cached picker copy even when import is rejected before parsing'
@@ -31683,6 +31758,7 @@ https://gateway.example/messages`
   assert.equal(successfulKnowledgeImport.ok, true, 'knowledge import still succeeds for ordinary text files')
   const importedKnowledgeDocuments = await listKnowledgeDocuments()
   const importedKnowledgeDocument = importedKnowledgeDocuments.find((document) => document.title === 'knowledge-import.txt')
+  assert.equal(importedKnowledgeDocument?.status, 'ready', 'the indexed document passes its source revision check before becoming searchable')
   assert.equal(importedKnowledgeDocument?.sourceUri, 'knowledge-import.txt', 'knowledge import persists a stable provenance label instead of the temporary picker URI')
   const importedKnowledgeSnapshot = await exportContextSnapshot()
   assert.equal(importedKnowledgeSnapshot.documents.find((document) => document.title === 'knowledge-import.txt')?.rawPath, undefined, 'knowledge import does not persist the temporary picker cache URI as rawPath')
