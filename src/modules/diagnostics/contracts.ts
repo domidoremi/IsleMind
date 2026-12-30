@@ -220,6 +220,8 @@ export interface UsageGroupSummary extends UsageStatisticsSummary {
 
 export interface UsageStatisticsSnapshot {
   summary: UsageStatisticsSummary
+  /** A boundary cuts through an archived day included in full in totals and exports. */
+  partialArchiveDay?: boolean
   requestOutcomes?: UsageRequestOutcomes
   trends: readonly UsageTrendPoint[]
   providers: readonly UsageGroupSummary[]

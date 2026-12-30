@@ -1030,6 +1030,8 @@ function buildUsageRollupQuery(filter: UsageRecordFilter | undefined): {
   if (value.endAt !== undefined) {
     clauses.push('dayStart < ?')
     parameters.push(normalizeTimestamp(value.endAt, 'usage filter end'))
+    // Rounding the start down to UTC midnight must not turn an empty window into a day hit.
+    if (value.startAt !== undefined && value.startAt >= value.endAt) clauses.push('0 = 1')
   }
   addListFilter(clauses, parameters, 'providerId', value.providerIds, isBoundedId)
   addListFilter(clauses, parameters, 'upstreamModel', value.models, isBoundedId)

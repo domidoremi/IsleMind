@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "usage-archive-bounds",
+  "createdAtMs": 1798621952410,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts",
+    "src/modules/diagnostics/application/usageStatistics.ts",
+    "src/modules/diagnostics/contracts.ts"
+  ],
+  "texts": {
+    "en": "Empty or reversed usage intervals no longer count a whole archived day in statistics or exports.",
+    "zh-CN": "查询用量的时间范围为空或起止颠倒时，统计和导出不再误计一整天的归档用量。",
+    "ja": "使用量の期間が空の場合や開始と終了が逆の場合に、統計とエクスポートにアーカイブされた丸一日分が含まれる問題を修正しました。"
+  }
+}

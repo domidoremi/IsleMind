@@ -156,6 +156,9 @@ async function readUsageStatisticsProjection(
   completeSource: boolean,
 ) {
   const [rawRecords, rollups] = await Promise.all([repository.listAll(request.filter), repository.listRollups(request.filter)])
+  const { startAt, endAt } = request.filter ?? {}
+  const partialArchiveDay = rollups.some(({ dayStart }) =>
+    (startAt !== undefined && dayStart < startAt) || (endAt !== undefined && dayStart + USAGE_DAY_MS > endAt))
   const recordPage = pageUsageRecords(rawRecords, request)
   const records = deduplicateUsageAttempts(rawRecords)
   const requestPages = prepareUsageRequestPages(records)
@@ -185,6 +188,7 @@ async function readUsageStatisticsProjection(
     rawRecords, requestPages, routeBatchByRequest, matchingSwitches,
     statistics: {
       summary: summarizeUsageRecords(records, rollups, routeSwitchIds),
+      ...(partialArchiveDay ? { partialArchiveDay } : {}),
       requestOutcomes: {
         requestCount: latest.length,
         successCount: latest.filter(value => value.status === 'success').length,

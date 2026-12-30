@@ -732,6 +732,74 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
     } finally { fixture.close() }
   })
 
+  it('does not expand empty or reversed windows into an archived UTC day', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const noon = Date.UTC(2028, 1, 29, 12)
+      await repository.append(callAttempt('archived', { execution: undefined, occurredAt: noon - 1, completedAt: noon,
+        totalCostNanodollars: 42, costProvenance: 'supplier-known' }))
+      await repository.compactBefore(Date.UTC(2028, 2, 1))
+
+      for (const endAt of [noon, noon - 1]) {
+        const filter = { startAt: noon, endAt }
+        expect(await service.snapshot({ filter })).toMatchObject({ summary: { requestCount: 0 }, trends: [] })
+        expect(JSON.parse(await service.export(filter, 'json'))).toMatchObject({ records: [], dailyRollups: [] })
+        expect((await service.export(filter, 'csv')).split('\n')).toHaveLength(1)
+      }
+      // A non-empty partial-day window still includes the whole overlapping rollup.
+      expect(await repository.listRollups({ startAt: noon, endAt: noon + 1 })).toMatchObject([
+        { dayStart: Date.UTC(2028, 1, 29), requestCount: 1, totalCostNanodollars: 42 },
+      ])
+      for (const filter of [{ startAt: noon }, { endAt: noon }, { startAt: noon, endAt: noon + 1 }]) {
+        expect(await service.snapshot({ filter })).toMatchObject({
+          partialArchiveDay: true, summary: { requestCount: 1, totalCostNanodollars: 42 },
+        })
+      }
+      expect((await service.snapshot({ filter: { startAt: Date.UTC(2028, 1, 29), endAt: Date.UTC(2028, 2, 1) } })).partialArchiveDay).toBeFalsy()
+      await expect(repository.listRollups({ startAt: noon, endAt: -1 })).rejects.toThrow(UsageRecordRepositoryDataError)
+    } finally { fixture.close() }
+  })
+
+  it('attributes costs to adjacent UTC months by request start before and after retention, including exports', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const march = Date.UTC(2028, 2, 1)
+      const april = Date.UTC(2028, 3, 1)
+      const execution = { schema: 'islemind.request-execution.v1' as const, logicalRequestId: 'leap-day', requestStartedAt: march - 1 }
+      for (const [id, occurredAt, dollars] of [['initial', march - 1, 1], ['retry', march + 1, 2], ['midnight', march, 4]] as const) {
+        await repository.append(callAttempt(id, {
+          occurredAt, completedAt: occurredAt + 1, execution: id === 'midnight' ? undefined : execution,
+          attempt: id === 'retry' ? 1 : 0, attemptReason: id === 'retry' ? 'retry' : 'initial',
+          totalCostNanodollars: dollars * 1_000_000_000, costProvenance: 'supplier-known',
+        }))
+      }
+
+      for (const archived of [false, true]) {
+        if (archived) await service.runRetention(april + DEFAULT_USAGE_RETENTION_MS)
+        for (const { filter, dayStart, ids, dollars } of [
+          { filter: { startAt: Date.UTC(2028, 1, 1), endAt: march }, dayStart: Date.UTC(2028, 1, 29), ids: ['retry', 'initial'], dollars: 3 },
+          { filter: { startAt: march, endAt: april }, dayStart: march, ids: ['midnight'], dollars: 4 },
+        ]) {
+          const totals = { requestCount: ids.length, costSampleCount: ids.length, totalCostNanodollars: dollars * 1_000_000_000 }
+          expect(await service.snapshot({ filter })).toMatchObject({
+            summary: { ...totals, archivedAttemptCount: archived ? ids.length : 0 },
+            trends: [{ ...totals, bucketStart: dayStart }],
+          })
+          const json = JSON.parse(await service.export(filter, 'json'))
+          expect(json.records.map((record: UsageRecord) => record.id)).toEqual(archived ? [] : ids)
+          expect(json.dailyRollups).toMatchObject(archived ? [{ ...totals, dayStart }] : [])
+          const [header, ...rows] = (await service.export(filter, 'csv')).split('\n')
+          const costColumn = header!.split(',').indexOf('cost_usd')
+          expect(rows.reduce((sum, row) => sum + Number(row.split(',')[costColumn]), 0)).toBe(dollars)
+        }
+      }
+    } finally { fixture.close() }
+  })
+
   it('keeps the same 90-day snapshot after retaining the partially elapsed cutoff day', async () => {
     const fixture = createBunSqliteFixture()
     try {
