@@ -43,6 +43,24 @@ it('puts a current routing alias first without merging it with its upstream entr
   expect(candidates.map((item) => item.id)).toEqual(['routing-alias', 'upstream-shared'])
 })
 
+it('checks the final display name within a connection, retaining the requested ID for every collision', () => {
+  const a = provider('a', { manualModels: ['third', 'upstream-shared'] })
+  const candidates = build([a, provider('b')], { displayAliases: [
+    { providerId: a.id, modelId: 'routing-alias', displayName: 'UPSTREAM VENDOR /   Shared model' },
+    { providerId: a.id, modelId: 'third', displayName: 'Upstream Vendor / Shared model' },
+  ] })
+  const matches = filterChatModelPickerCandidates({ candidates, query: 'routing-alias', scope: { kind: 'provider', providerId: a.id } })
+  expect(matches).toHaveLength(1)
+  expect(matches[0]).toMatchObject({ id: 'routing-alias', upstreamModel: 'upstream-shared',
+    displayName: 'UPSTREAM VENDOR / Shared model', subtitle: 'routing-alias' })
+  expect(candidates.find(item => item.provider.id === a.id && item.id === 'upstream-shared'))
+    .toMatchObject({ displayName: 'Upstream Vendor / Shared model', subtitle: 'upstream-shared' })
+  expect(candidates.find(item => item.id === 'third')).toMatchObject({ subtitle: 'third' })
+  for (const item of candidates.filter(item => item.provider.id === 'b')) {
+    expect(item).not.toHaveProperty('subtitle')
+  }
+})
+
 it('retains the exact saved model identity under its resolved source filter', () => {
   const requested = ' ROUTING-ALIAS '
   const candidates = build([provider('a'), provider('b')], { currentProviderId: 'a', currentModel: requested })

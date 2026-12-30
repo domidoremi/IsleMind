@@ -38,7 +38,7 @@ import { resolveConversationGenerationParameterRanges } from '@/bootstrap/provid
 import { providerSupportsNativeSearch } from '@/bootstrap/conversationProviderNativeSearchAdmission'
 import { providerSupportsVisionInput, resolveProviderNativeToolSupport } from '@/services/chatProviderNativeToolUtils'
 import { resolveGenerationParameterSources, type GenerationParameterKey } from '@/core'
-import { getChatModelCanonicalDisplayName, resolveChatModelDisplayName } from './chatIdentityPresentation'
+import { getChatModelCanonicalDisplayName } from './chatIdentityPresentation'
 import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { groupProviderModelsBySource } from '@/utils/providerModelSources'
 import { ProviderModelSourceFilter, ProviderModelPagination, PROVIDER_MODEL_PAGE_SIZE } from '@/components/providers/ProviderModelSourceFilter'
@@ -150,7 +150,7 @@ export function ChatOptionsPanel({
   const allModelCandidates = useMemo(() => buildChatModelPickerCandidates({
     providers: orderedProviders, currentProviderId: conversation.providerId, currentModel: conversation.model,
     displayAliases: modelDisplayAliases, providerFallbackName,
-  }), [orderedProviders, conversation.providerId, conversation.model, modelDisplayAliases, providerFallbackName])
+  }), [orderedProviders, conversation.providerId, conversation.model, modelDisplayAliases, providerFallbackName, catalogRevision])
   const allQueryMatches = useMemo(() => filterChatModelPickerCandidates({
     candidates: allModelCandidates, scope: { kind: 'all' }, query: normalizedQuery,
   }), [allModelCandidates, normalizedQuery])
@@ -221,10 +221,9 @@ export function ChatOptionsPanel({
   }, [availabilityRequest])
   const availabilityRows = availabilitySnapshot.request === availabilityRequest ? availabilitySnapshot.rows : []
   const favoriteKeys = useMemo(() => new Set(modelFavorites?.map((item) => getSettingsModelIdentityKey(item.providerId, item.modelId))), [modelFavorites])
-  const selectedModels = useMemo(() => disambiguateModelPickerItems(pageModelCandidates
-      .map(({ key, provider: modelProvider, id, upstreamModel }) => {
+  const selectedModels = useMemo(() => pageModelCandidates
+      .map(({ key, provider: modelProvider, id, upstreamModel, displayName, subtitle }) => {
         const config = getModelConfig(upstreamModel, modelProvider.type, modelProvider)
-        const displayName = resolveChatModelDisplayName(modelProvider, id, modelDisplayAliases)
         const adapter = resolveProviderProtocolAdapter({ provider: modelProvider, model: upstreamModel, requestedModel: id, messages: [], generationParameterSources: {} })
         const endpointVariant = resolveProviderEndpointVariant(modelProvider)
         const current = selectModelAvailabilityEvidence({ provider: modelProvider, modelId: upstreamModel,
@@ -247,7 +246,7 @@ export function ChatOptionsPanel({
         const blockedReason = projection.blockedReason ? t(`modelStatus.${projection.blockedReason}`)
           : lockReason ?? (noEligibleGroup ? t('apiKeyPanel.modelKeyUnavailable') : undefined)
         return {
-          key, provider: modelProvider, id, favorite: favoriteKeys.has(key), name: displayName,
+          key, provider: modelProvider, id, favorite: favoriteKeys.has(key), name: displayName, subtitle,
           connectionLabel: resolveProviderConnectionLabel(modelProvider, orderedProviders, providerFallbackName),
           capabilities: getModelCapabilityLabels(modelProvider, upstreamModel, config, t),
           availabilityLabel: [blockedReason, projection.advertisement === 'not-advertised' ? t('modelStatus.notAdvertised') : '',
@@ -256,7 +255,7 @@ export function ChatOptionsPanel({
             t(`modelStatus.${projection.availability}`), evidenceLabel].filter(Boolean).join(' · '),
           blockedReason,
         }
-      })), [pageModelCandidates, modelDisplayAliases, favoriteKeys, availabilityRows, availabilitySnapshot, availabilityRequest, network.isConnected, network.isInternetReachable, settings, activeReply, lockReason, orderedProviders, providerFallbackName, t, evidenceLocale, catalogRevision])
+      }), [pageModelCandidates, favoriteKeys, availabilityRows, availabilitySnapshot, availabilityRequest, network.isConnected, network.isInternetReachable, settings, activeReply, lockReason, orderedProviders, providerFallbackName, t, evidenceLocale, catalogRevision])
   const selectedModelGroups = useMemo(() => orderedProviders.flatMap((item) => {
     const groups = groupModelPickerItemsByToken(item, selectedModels.filter((model) => model.provider.id === item.id), t)
     const isCurrent = (model: ModelPickerItem) => model.provider.id === conversation.providerId && model.id === conversation.model
@@ -848,20 +847,6 @@ function getModelCapabilityLabels(provider: AIProvider, model: string, config: A
   if (providerSupportsVisionInput(provider, config)) labels.push(t('chat.modelCapability.vision'))
   if (resolveProviderNativeToolSupport(provider, config).supported) labels.push(t('chat.modelCapability.tools'))
   return labels
-}
-
-function disambiguateModelPickerItems(models: ModelPickerItem[]): ModelPickerItem[] {
-  const nameCounts = new Map<string, number>()
-  for (const model of models) {
-    const key = getSettingsModelIdentityKey(model.provider.id, normalizeSearchText(model.name))
-    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
-  }
-  return models.map((model) => {
-    const key = getSettingsModelIdentityKey(model.provider.id, normalizeSearchText(model.name))
-    return (nameCounts.get(key) ?? 0) > 1 && model.name !== model.id
-      ? { ...model, subtitle: model.id }
-      : model
-  })
 }
 
 function groupModelPickerItemsByToken(provider: AIProvider, models: ModelPickerItem[], t: TFunction): ModelPickerGroup[] {

@@ -2,9 +2,9 @@
 id: "models"
 slug: "models"
 title: "Models & answers"
-updatedAt: "2026-11-06"
-reviewedAt: "2026-11-06"
-reviewedSourceHash: "40070c76cf2275fc6dd26f8341a066358188aae143df67313c3af9ef95377834"
+updatedAt: "2026-12-30"
+reviewedAt: "2026-12-30"
+reviewedSourceHash: "2f14c4e1f57fe9fa99e70f162a7cf88383345914e1e288faac943d2dfb9f7000"
 ---
 # Models & answers
 
@@ -22,7 +22,9 @@ Configure providers and generation parameters.
 
 2. After saving, choose a model for new chats on the Models page. Add a model ID manually if necessary; no health probe is required.
 
-3. For daily switching, use the model selector on Home. Connection contains the name, address and credential editor; advanced settings and batch management stay out of the main flow.
+3. Use the model selector on Home to switch models. If models on one connection share a name, check the model ID before switching or adding a favorite. The ID stays visible across pages, in search results and in Favorites.
+
+4. To edit the name, address or credentials, open the connection. Open advanced settings or batch management only when needed.
 
 <a id="success"></a>
 ## Success

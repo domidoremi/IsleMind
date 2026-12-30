@@ -1,0 +1,26 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-model-picker-duplicate-names",
+  "createdAtMs": 1798636260535,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "docs/user-guide/en/models.md",
+    "docs/user-guide/ja/models.md",
+    "docs/user-guide/zh-CN/models.md",
+    "src/components/chat/ChatOptionsPanel.tsx",
+    "src/components/chat/chatModelPickerPresentation.ts",
+    "src/generated/userGuide.ts"
+  ],
+  "texts": {
+    "en": "Models with the same name on one connection keep their model IDs visible across pages, in search results and in Favorites. Screen readers also announce the ID when selecting or favoriting a model.",
+    "zh-CN": "同一连接中有重名模型时，模型选择器在翻页、搜索和只看收藏时都会显示对应的模型 ID。选择和收藏按钮的读屏标签也会带上 ID，方便确认操作对象。",
+    "ja": "同じ接続に同名のモデルがある場合は、ページを移動しても、検索結果やお気に入りでもモデル ID を確認できます。選択ボタンとお気に入りボタンの読み上げラベルにも ID が含まれます。"
+  }
+}

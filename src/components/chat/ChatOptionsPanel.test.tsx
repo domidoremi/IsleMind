@@ -45,7 +45,7 @@ const mockGetConversationReasoningEffortOptions = jest.fn()
 const mockCaptureScene = jest.fn()
 const mockI18n = { language: 'en', resolvedLanguage: undefined as string | undefined }
 jest.mock('react-i18next', () => {
-  const t = (key: string) => key
+  const t = (key: string, values?: { model?: string }) => key === 'chat.addModelFavorite' ? `${key}:${values?.model}` : key
   return { useTranslation: () => ({ t, i18n: mockI18n }) }
 })
 jest.mock('expo-router', () => {
@@ -839,6 +839,43 @@ it('renders at most one 24-model page and resets pagination when the query chang
   await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'model-59')
   expect(rows()).toHaveLength(1)
   expect(view.queryByLabelText('providerSettings.nextModelPage')).toBeNull()
+})
+
+it('keeps same-named choices distinct across pages, a single favorite and a one-row search', async () => {
+  const models = Array.from({ length: 26 }, (_, index) => `writer-${index + 1}`)
+  const connection = provider(a.id, { models, manualModels: [], modelAliases: [], modelConfigs: [] })
+  const [first, last] = [models[1], models[25]]
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: [first, last].map(modelId => ({
+    providerId: connection.id, modelId, displayName: 'Writing assistant',
+  })) } }))
+  const { view, onSwitchModel } = await panel({ providers: [connection], chat: conversation({ model: models[0] }) })
+  const checkChoice = (id: string) => {
+    const option = view.getByTestId(optionId(connection.id, id))
+    expect(option.props.accessibilityLabel).toContain(`Writing assistant · ${id}`)
+    expect(within(option).getByText(id)).toBeTruthy()
+    expect(view.queryByTestId(detailsId(connection.id, id))).toBeNull()
+    return option
+  }
+  checkChoice(first)
+  expect(view.queryByTestId(optionId(connection.id, last))).toBeNull()
+  await waitFor(() => expect(mockListModels).toHaveBeenCalledTimes(24))
+  expect(mockListModels.mock.calls.map(([target]) => target.modelId)).not.toContain(last)
+  await fireEvent.press(view.getByLabelText('providerSettings.nextModelPage'))
+  checkChoice(last)
+  const star = view.getByTestId(favoriteId(connection.id, last))
+  expect(star.props.accessibilityLabel).toContain(`Writing assistant · ${last}`)
+  await fireEvent.press(star)
+  await flushPersistedSettings()
+  expect(useSettingsStore.getState().settings.modelFavorites).toEqual([{ providerId: connection.id, modelId: last }])
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('chat-model-scope-favorites'))
+  expect(view.queryByTestId(optionId(connection.id, first))).toBeNull()
+  checkChoice(last)
+  await fireEvent.press(view.getByTestId('chat-model-scope-all'))
+  await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), last)
+  expect(view.queryByTestId(optionId(connection.id, first))).toBeNull()
+  await fireEvent.press(checkChoice(last))
+  expect(onSwitchModel).toHaveBeenCalledWith(connection, last)
 })
 
 it('keeps policy, disabled-connection, and active-reply selection blocks while allowing favorites', async () => {

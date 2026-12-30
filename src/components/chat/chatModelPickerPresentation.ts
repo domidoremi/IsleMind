@@ -2,7 +2,7 @@ import { getPolicyAllowedProviderModels } from '@/bootstrap/providerModelAccess'
 import { getSettingsModelIdentityKey, normalizeSettingsModelDisplayAliases, normalizeSettingsModelFavorites } from '@/modules/settings'
 import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias, SettingsModelFavorite } from '@/types/settingsContracts'
-import { createProviderModelAliasResolver } from '@/utils/providerModels'
+import { createProviderModelAliasResolver, createProviderModelDisplay } from '@/utils/providerModels'
 import { normalizeSearchText } from '@/utils/text'
 import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
@@ -17,6 +17,8 @@ export interface ChatModelPickerCandidate {
   id: string
   upstreamModel: string
   sourceId: string
+  displayName: string
+  subtitle?: string
   searchText: string
 }
 
@@ -56,6 +58,8 @@ export function buildChatModelPickerCandidates(input: {
     }
     const configs = new Map(provider.modelConfigs?.map((config) => [config.id, config]))
     const resolveAlias = createProviderModelAliasResolver(provider)
+    const displayModel = createProviderModelDisplay(provider)
+    const firstByName = new Map<string, ChatModelPickerCandidate>()
     const providerSearchText = `${resolveProviderDisplayName(provider, input.providerFallbackName)} ${provider.name} ${provider.id} ${provider.baseUrl ?? ''}`
     for (const id of modelIds) {
       const key = getSettingsModelIdentityKey(provider.id, id)
@@ -65,12 +69,22 @@ export function buildChatModelPickerCandidates(input: {
       const upstreamModel = resolveAlias(id)
       const config = configs.get(upstreamModel)
       const source = config?.upstreamProvider
-      candidates.push({
-        key, provider, id, upstreamModel, sourceId: source?.id ?? '',
+      const displayName = displayAliases.get(displayAliasKey) ?? displayModel(id)
+      const candidate: ChatModelPickerCandidate = {
+        key, provider, id, upstreamModel, sourceId: source?.id ?? '', displayName,
         searchText: normalizeSearchText(
-          `${providerSearchText} ${id} ${upstreamModel} ${config?.name ?? ''} ${displayAliases.get(displayAliasKey) ?? ''} ${source?.id ?? ''} ${source?.name ?? ''}`,
+          `${providerSearchText} ${id} ${upstreamModel} ${config?.name ?? ''} ${displayName} ${source?.id ?? ''} ${source?.name ?? ''}`,
         ),
-      })
+      }
+      // Disambiguate before any filtering or pagination. Only labels are normalized;
+      // the subtitle, selection and favorite all refer to the exact requested model.
+      const nameKey = normalizeSearchText(displayName.normalize('NFC'))
+      const first = firstByName.get(nameKey)
+      if (first) {
+        if (first.displayName !== first.id) first.subtitle = first.id
+        if (displayName !== id) candidate.subtitle = id
+      } else firstByName.set(nameKey, candidate)
+      candidates.push(candidate)
     }
   }
   return candidates
